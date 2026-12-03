@@ -44,7 +44,7 @@
 set -Eeuo pipefail
 umask 077
 
-readonly RF_ATTEST_VERSION="1.2.0"
+readonly RF_ATTEST_VERSION="1.2.1"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly REPORT_SCHEMA="rf.node-attestation.v1"
 
@@ -216,9 +216,11 @@ readonly LEDGER_IDS=(ledger.integrity ledger.pinned ledger.pin_age keys.sealed k
 # Emits "id<TAB>status<TAB>detail" lines. Reads only: the ledger is opened
 # read-only and the pin check exports its bundle to a temporary directory.
 read -r -d '' PY_LEDGER <<'PY' || true
+import contextlib
 import datetime as dt
 import json
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -249,8 +251,18 @@ pins_shown = tilde(pins_file)
 
 # ledger.integrity: hash chain and anchor signatures, public keys only.
 ledger_ok = False
+def has_ledger_table():
+    uri = rf_core.DB_PATH.as_uri() + '?mode=ro'
+    with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
+        return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                            "AND name = 'ledger_entries'").fetchone() is not None
+
+
 if not rf_core.DB_PATH.exists():
     out('ledger.integrity', 'fail', f'no ledger.db in {tilde(data)}')
+elif not has_ledger_table():
+    out('ledger.integrity', 'fail', f'{tilde(rf_core.DB_PATH)} is not a RightsFrames ledger '
+        '(no ledger_entries table); point RF_DATA_DIR at the right directory')
 else:
     try:
         chain, anchors = rf_core.verify_existing_ledger()

@@ -300,6 +300,19 @@ def test_ledger_without_anchors_or_keys_warns_instead_of_failing(node, tmp_path)
         'a read-only check must not create keys'
 
 
+def test_foreign_sqlite_file_is_named_not_a_ledger_and_left_untouched(node, tmp_path):
+    other = tmp_path / 'other'
+    other.mkdir(mode=0o700)
+    with sqlite3.connect(other / 'ledger.db') as conn:
+        conn.execute('CREATE TABLE events (id INTEGER PRIMARY KEY)')
+    before = (other / 'ledger.db').read_bytes()
+    proc, _, checks = node.attest(RF_DATA_DIR=str(other))
+    assert proc.returncode == 4
+    assert checks['ledger.integrity']['status'] == 'fail'
+    assert 'is not a RightsFrames ledger' in checks['ledger.integrity']['detail']
+    assert (other / 'ledger.db').read_bytes() == before
+
+
 def test_loose_permissions_and_passphrase_inside_data_dir(node):
     (node.data / 'signing_key.pem').chmod(0o644)
     node.data.chmod(0o755)
