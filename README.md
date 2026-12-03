@@ -275,9 +275,13 @@ that file in `~/.bashrc`, so interactive `rf-attest` checks the same pins.
 
 Exit codes: 0 done, 4 needs attention (pins or ledger refused, or an attestation
 failure), 5 anchored and pinned on the phone but not pushed, 1 usage or setup error. A
-non-zero run also posts a Termux:API notification. Protecting `rf-node-pins` on GitHub
-against force-pushes and deletion makes the published copy append-only, even to someone
-holding the phone's GitHub credential.
+non-zero run also posts a Termux:API notification.
+
+A repository ruleset that blocks force-pushes and deletion on `rf-node-pins` makes the
+published copy append-only. It holds against someone with the phone's GitHub credential
+only when that credential cannot change repository settings: use a fine-grained token
+limited to Contents read and write on this repository for the phone's pushes, not an
+administrator's login, which can delete the ruleset first.
 
 ## Honest Limitations
 
