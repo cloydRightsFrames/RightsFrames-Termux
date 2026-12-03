@@ -186,7 +186,7 @@ def buyer(github, tmp_path) -> Buyer:
 def test_an_honest_record_verifies_and_the_report_says_what_was_checked(buyer, github):
     proc = buyer.check()
     assert proc.returncode == 0, proc.out
-    assert 'VERIFIED: 4 consecutive daily append-only proofs verify (anchors #1 to #5' in proc.out
+    assert 'VERIFIED: 4 consecutive append-only proofs verify (anchors #1 to #5, signed on 1 day)' in proc.out
     proc.out.encode('ascii')  # the console summary is plain ASCII, for any Windows code page
     report = buyer.report()
     assert report['schema'] == 'rf.buyer-check.v1' and report['verdict'] == 'VERIFIED'
@@ -412,7 +412,7 @@ def test_the_powershell_script_runs_the_check(buyer, github, shell):
     proc = _run(cmd, buyer.env, check=False)
     out = proc.stdout.decode('utf-8', 'replace') + proc.stderr.decode('utf-8', 'replace')
     assert proc.returncode == 0, out
-    assert 'VERIFIED: 4 consecutive daily append-only proofs' in out
+    assert 'VERIFIED: 4 consecutive append-only proofs' in out
     report = buyer.report()
     assert report['next_check'] == ('powershell -ExecutionPolicy Bypass -File tools\\rf-buyer-check.ps1 '
                                     f'-Since {github.tip()}')

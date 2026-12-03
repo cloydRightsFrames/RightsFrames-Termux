@@ -487,9 +487,10 @@ def headline(record: dict[str, Any], verdict: str) -> str:
         return ('No check failed, but no append-only proof is published yet, so the record '
                 'cannot be verified. Check again after the node\'s next daily run.')
     if record.get('longest_run'):
-        return (f'{record["longest_run"]} consecutive daily append-only proofs verify '
-                f'(anchors #{record["run_first_anchor"]} to #{record["run_last_anchor"]}, '
-                f'{record["days_covered"]} days), hybrid Ed25519 + ML-DSA-65, no rewrites.')
+        days = record['days_covered']
+        return (f'{record["longest_run"]} consecutive append-only proofs verify '
+                f'(anchors #{record["run_first_anchor"]} to #{record["run_last_anchor"]}, signed on '
+                f'{days} day{"" if days == 1 else "s"}), hybrid Ed25519 + ML-DSA-65, no rewrites.')
     return 'The published record verifies.'
 
 
@@ -504,7 +505,7 @@ def write_html(path: Path, data: dict[str, Any]) -> None:
                     f'</span></td><td>{e(check["name"])}</td><td>{e(check["summary"])}'
                     f'{"<ul>" + details + "</ul>" if details else ""}</td></tr>')
     stats = []
-    for label, key in (('Daily proofs verified', 'proofs_verified'), ('Longest unbroken run', 'longest_run'),
+    for label, key in (('Proofs verified', 'proofs_verified'), ('Longest unbroken run', 'longest_run'),
                        ('Days covered', 'days_covered'), ('Pins', 'pins'),
                        ('Ledger entries (latest)', 'ledger_entries_end')):
         if record.get(key) is not None:
@@ -545,13 +546,14 @@ h1 {{ font-size:22px; margin:0 0 4px; }} h2 {{ font-size:17px; margin:28px 0 8px
 .stat .n {{ font-size:26px; font-weight:650; }} .stat .l {{ color:var(--dim); font-size:13px; }}
 table {{ width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line);
   border-radius:10px; overflow:hidden; }}
-td {{ padding:8px 10px; border-top:1px solid var(--line); vertical-align:top; }}
+td {{ padding:8px 10px; border-top:1px solid var(--line); vertical-align:top; overflow-wrap:anywhere; }}
 tr:first-child td {{ border-top:0; }} td:first-child {{ width:60px; }} td:nth-child(2) {{ white-space:nowrap; }}
 ul {{ margin:6px 0 0; padding-left:18px; color:var(--dim); }}
 .tag {{ font-size:12px; font-weight:650; }} .ok {{ color:var(--ok); }} .warn {{ color:var(--warn); }}
 .bad {{ color:var(--bad); }} .dim {{ color:var(--dim); }}
 code {{ font-size:13px; word-break:break-all; }}
-pre {{ background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; overflow-x:auto; }}
+pre {{ background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px;
+  white-space:pre-wrap; overflow-wrap:anywhere; }}
 @media (max-width:600px) {{ td:nth-child(2) {{ white-space:normal; }} }}
 </style></head><body><main>
 <h1>RightsFrames record check</h1>
