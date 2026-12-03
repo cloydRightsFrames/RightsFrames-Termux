@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'termux' / 'rf-daily.sh'
 GITHUB_URL = 'https://github.com/cloydRightsFrames/RightsFrames-Termux.git'
 BRANCH = 'rf-node-pins'
+TAG = '# RightsFrames-Termux rf-daily'
 BASH = shutil.which('bash')
 pytestmark = pytest.mark.skipif(
     sys.platform not in ('linux', 'android') or BASH is None or shutil.which('git') is None,
@@ -327,11 +328,11 @@ def test_install_is_idempotent_and_keeps_other_cron_jobs(phone):
         assert proc.returncode == 0, proc.out
     jobs = phone.crontab.read_text().splitlines()
     assert jobs[0] == '0 * * * * echo other-job'
-    ours = [line for line in jobs if line.endswith('# rf-daily')]
+    ours = [line for line in jobs if line.endswith(TAG)]
     assert len(ours) == 1
     assert ours[0].startswith(f'17 3 * * * {BASH} {SCRIPT} >>')
     bashrc = (phone.home / '.bashrc').read_text().splitlines()
-    assert bashrc.count('export RF_PINS_FILE="$HOME/.rightsframes/node-pins.jsonl" # rf-daily') == 1
+    assert bashrc.count(f'export RF_PINS_FILE="$HOME/.rightsframes/node-pins.jsonl" {TAG}') == 1
     assert bashrc[0] == 'alias ll=ls'
     link = phone.prefix / 'bin' / 'rf-daily'
     assert link.is_symlink() and link.resolve() == SCRIPT.resolve()
@@ -339,8 +340,40 @@ def test_install_is_idempotent_and_keeps_other_cron_jobs(phone):
 
     proc = phone.run('--install', RF_DAILY_SCHEDULE='5 22 * * *')
     assert proc.returncode == 0, proc.out
-    ours = [line for line in phone.crontab.read_text().splitlines() if line.endswith('# rf-daily')]
+    ours = [line for line in phone.crontab.read_text().splitlines() if line.endswith(TAG)]
     assert len(ours) == 1 and ours[0].startswith('5 22 * * * ')
+
+
+def test_install_replaces_only_its_own_lines_never_another_tools_rf_daily(phone):
+    # The phone's real crontab: another tool's daily job with the same "# rf-daily" tag,
+    # plus this script's line as rf-daily 1.0.0 wrote it.
+    foreign = ('7 8 * * * /data/data/com.termux/files/usr/bin/bash '
+               '/data/data/com.termux/files/home/rf_scripts/rf-daily.sh now >/dev/null 2>&1 # rf-daily')
+    legacy = f'17 3 * * * {BASH} {SCRIPT} >>{phone.daily}/cron.out 2>&1 # rf-daily'
+    phone.crontab.write_text(f'{foreign}\n{legacy}\n')
+    (phone.home / '.bashrc').write_text(
+        'alias rfd="bash ~/rf_scripts/rf-daily.sh now" # rf-daily\n'
+        'export RF_PINS_FILE="$HOME/.rightsframes/node-pins.jsonl" # rf-daily\n')
+
+    proc = phone.run('--install')
+    assert proc.returncode == 0, proc.out
+    jobs = phone.crontab.read_text().splitlines()
+    assert jobs[0] == foreign, "another tool's job is kept as it was"
+    assert legacy not in jobs
+    assert [line for line in jobs if line.endswith(TAG)] == [
+        f'17 3 * * * {BASH} {SCRIPT} >>{phone.daily}/cron.out 2>&1 {TAG}']
+    assert len(jobs) == 2
+    assert 'kept 1 other job(s)' in proc.out
+    (backup,) = phone.daily.glob('crontab.before-*')
+    assert backup.read_text() == f'{foreign}\n{legacy}\n'
+    assert backup.stat().st_mode & 0o777 == 0o600
+    bashrc = (phone.home / '.bashrc').read_text().splitlines()
+    assert bashrc == ['alias rfd="bash ~/rf_scripts/rf-daily.sh now" # rf-daily',
+                      f'export RF_PINS_FILE="$HOME/.rightsframes/node-pins.jsonl" {TAG}']
+
+    # status reads this script's line even though the other tool's job comes first.
+    proc = phone.run('status')
+    assert '17 3 * * * (cron)' in proc.out and '7 8 * * *' not in proc.out
 
 
 def test_status_reports_the_last_run_and_schedule(phone):

@@ -41,10 +41,16 @@
 set -Eeuo pipefail
 umask 077
 
-readonly RF_DAILY_VERSION="1.0.0"
+readonly RF_DAILY_VERSION="1.0.1"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly PINS_NAME="node-pins.jsonl"
-readonly CRON_TAG="# rf-daily"
+# Marks the cron and ~/.bashrc lines this script owns. Other tools also tag lines
+# "# rf-daily", so ownership is never decided by that tag alone.
+readonly CRON_TAG="# RightsFrames-Termux rf-daily"
+# This script's cron line: the current tag, or a 1.0.0 line (old tag, this script's path).
+readonly OURS_CRON_RE=' # RightsFrames-Termux rf-daily$|/termux/rf-daily\.sh .* # rf-daily$'
+# Its ~/.bashrc line: the RF_PINS_FILE export, with either tag.
+readonly OURS_RC_RE='^export RF_PINS_FILE=.* # (RightsFrames-Termux rf-daily|rf-daily)$'
 
 SELF="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
 CODE_DIR="$(cd -- "$(dirname -- "$SELF")/.." && pwd -P)"
@@ -488,7 +494,7 @@ do_status() {
     note "last run" "none yet"
   fi
   local line
-  line="$( (crontab -l 2>/dev/null || true) | grep -- " $CRON_TAG\$" | sed -n '1p' || true)"
+  line="$( (crontab -l 2>/dev/null || true) | grep -E -- "$OURS_CRON_RE" | sed -n '1p' || true)"
   if [[ -n $line ]]; then ok "schedule" "$(printf '%s' "$line" | awk '{print $1, $2, $3, $4, $5}') (cron)"; else warn "schedule" "not scheduled; run: bash $(tilde "$SELF") --install"; fi
   if pgrep -x crond >/dev/null 2>&1; then ok "crond" "running"; else warn "crond" "not running; run: sv-enable crond"; fi
   local tip=""
@@ -532,19 +538,29 @@ do_install() {
 
   local job="$RF_DAILY_SCHEDULE $BASH $SELF >>$CRON_OUT 2>&1 $CRON_TAG"
   [[ $job != *%* ]] || die "a path contains %, which cron cannot run"
-  # Read the whole crontab before writing it back: other jobs are kept as they are.
-  local current
-  current="$( (crontab -l 2>/dev/null || true) | grep -v -- " $CRON_TAG\$" || true)"
-  { if [[ -n $current ]]; then printf '%s\n' "$current"; fi; printf '%s\n' "$job"; } | crontab - \
+  # Read the whole crontab before writing it back. Only this script's own line is
+  # replaced; every other job is kept as it is, and the old crontab is saved first.
+  local previous others kept backup
+  previous="$(crontab -l 2>/dev/null || true)"
+  if [[ -n $previous ]]; then
+    backup="$RF_DAILY_HOME/crontab.before-$(date -u +%Y%m%dT%H%M%SZ)"
+    printf '%s\n' "$previous" >"$backup"
+  fi
+  others="$(printf '%s\n' "$previous" | grep -vE -- "$OURS_CRON_RE" | grep -v '^$' || true)"
+  { if [[ -n $others ]]; then printf '%s\n' "$others"; fi; printf '%s\n' "$job"; } | crontab - \
     || die "crontab could not be written"
   ok "schedule" "$RF_DAILY_SCHEDULE (cron, phone's local time)"
+  kept="$(printf '%s\n' "$others" | grep -cvE '^(#|$)' || true)"
+  if [[ -n ${backup:-} ]]; then
+    note "cron" "kept ${kept:-0} other job(s); previous crontab saved to $(tilde "$backup")"
+  fi
   start_crond
 
   # Interactive rf-attest should check the same pins file the daily job keeps.
   local rc_file="$HOME/.bashrc" value=$RF_PINS_FILE
   [[ $value == "$HOME"/* ]] && value="\$HOME/${value#"$HOME"/}"
   if [[ -f $rc_file ]]; then
-    sed -i "/ $CRON_TAG\$/d" "$rc_file"
+    sed -i -E "/$OURS_RC_RE/d" "$rc_file"
   fi
   printf 'export RF_PINS_FILE="%s" %s\n' "$value" "$CRON_TAG" >>"$rc_file"
   ok "bashrc" "RF_PINS_FILE=$(tilde "$RF_PINS_FILE") (open a new shell or: source ~/.bashrc)"
