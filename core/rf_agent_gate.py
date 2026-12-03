@@ -88,6 +88,9 @@ def verify(token: Any, trusted_public: Ed25519PublicKey, policy: dict, event: di
         if not isinstance(token["signature"], str) or len(token["signature"]) > 256:
             raise GateDenied("invalid signature encoding")
         sig = base64.b64decode(token["signature"], validate=True)
+        # One spelling per signature: reject non-zero padding bits in the last character.
+        if base64.b64encode(sig).decode("ascii") != token["signature"]:
+            raise GateDenied("invalid signature encoding")
         trusted_public.verify(sig, DOMAIN + _canonical(body))
         if not all(isinstance(x, str) and LABEL.fullmatch(x) for x in (agent, action, resource)):
             raise GateDenied("invalid requested operation")

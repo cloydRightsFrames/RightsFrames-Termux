@@ -7,6 +7,7 @@ functions did not get the documented error. Found by the fuzz targets in fuzz/.
 """
 from __future__ import annotations
 
+import base64
 import importlib.util
 import io
 import json
@@ -208,6 +209,65 @@ def test_consistency_proof_with_unencodable_content_is_rejected(world, anchor, f
     proof[anchor][field] = value
     text = json.dumps(proof).replace('"@@INF@@"', '1e999')
     _rejects(world, 'proof.json', text.encode('ascii'), verifier.verify_consistency, match, '--consistency')
+    assert INTERNAL not in capsys.readouterr().out
+
+
+_B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+
+def _respell(text: str) -> str:
+    """The same bytes in another base64 spelling: flip an unused padding bit of the last character.
+
+    b64decode(validate=True) accepts both spellings. An Ed25519 signature (64 bytes) always
+    ends in '==', which leaves four unused bits; ML-DSA-65's 3309 bytes leave none.
+    """
+    body = text.rstrip('=')
+    assert len(text) - len(body) in (1, 2), 'needs padding to have unused bits'
+    respelled = body[:-1] + _B64[_B64.index(body[-1]) ^ 1] + text[len(body):]
+    assert respelled != text and base64.b64decode(respelled) == base64.b64decode(text)
+    return respelled
+
+
+def test_bundle_anchor_with_respelled_signature_is_rejected(world, capsys):
+    """Found by fuzz/fuzz_receipt.py and fuzz/fuzz_consistency.py: a signed anchor could be
+    rewritten into different bytes that still verified."""
+    lines = world['members']['anchors.jsonl'].decode('utf-8').split('\n')
+    anchor = json.loads(lines[0])
+    lines[0] = json.dumps({**anchor, 'signature': _respell(anchor['signature'])})
+    members = _with_manifest({**world['members'], 'anchors.jsonl': '\n'.join(lines).encode('utf-8')})
+    _rejects(world, 'respelled.zip', _zip(members), verifier.verify_bundle,
+             'signature is not base64 in canonical form')
+    assert INTERNAL not in capsys.readouterr().out
+
+
+def test_rf_core_rejects_a_ledger_anchor_with_respelled_signature(world):
+    assert rf_core.verify_existing_ledger()[1][0] is True
+    path = world['base'] / 'anchors.jsonl'
+    lines = path.read_text(encoding='utf-8').splitlines()
+    anchor = json.loads(lines[-1])
+    anchor['signature'] = _respell(anchor['signature'])
+    lines[-1] = json.dumps(anchor, sort_keys=True, separators=(',', ':'))
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    ok, detail = rf_core.verify_existing_ledger()[1]
+    assert ok is False and 'anchor 2' in detail
+
+
+@needs_pq
+def test_receipt_with_respelled_anchor_signature_is_rejected(world, capsys):
+    receipt = rf_receipt.build_receipt(world['base'], 3)
+    receipt['anchor']['signature'] = _respell(receipt['anchor']['signature'])
+    _rejects(world, 'receipt.json', json.dumps(receipt).encode('ascii'), verifier.verify_receipt,
+             'signature is not base64 in canonical form', '--receipt')
+    assert INTERNAL not in capsys.readouterr().out
+
+
+@needs_pq
+@pytest.mark.parametrize('which', ['first_anchor', 'second_anchor'])
+def test_consistency_proof_with_respelled_anchor_signature_is_rejected(world, which, capsys):
+    proof = rf_consistency.build_consistency_proof(world['base'], 1, 2)
+    proof[which]['signature'] = _respell(proof[which]['signature'])
+    _rejects(world, 'proof.json', json.dumps(proof).encode('ascii'), verifier.verify_consistency,
+             'signature is not base64 in canonical form', '--consistency')
     assert INTERNAL not in capsys.readouterr().out
 
 

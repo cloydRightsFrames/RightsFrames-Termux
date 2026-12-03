@@ -95,6 +95,21 @@ def _fail(message: str) -> None:
     raise VerificationError(message)
 
 
+def _b64_canonical(text: Any) -> bytes:
+    """Decode base64 only in the one form base64.b64encode produces.
+
+    b64decode(validate=True) still accepts non-zero padding bits in the last character,
+    so one signature has several spellings. Accepting only the canonical one keeps every
+    verified anchor byte-identical to the anchor that was signed.
+    """
+    if not isinstance(text, str):
+        raise ValueError('base64 text must be a string')
+    raw = base64.b64decode(text, validate=True)
+    if base64.b64encode(raw).decode('ascii') != text:
+        raise ValueError('base64 is not in canonical form')
+    return raw
+
+
 def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -453,9 +468,9 @@ def _check_anchor(anchor: dict[str, Any], index: int, public_key: Ed25519PublicK
     if not hmac.compare_digest(sha256_hex(material), anchor['anchor_hash']):
         _fail(f'anchor hash mismatch at {index}')
     try:
-        signature = base64.b64decode(anchor['signature'], validate=True)
+        signature = _b64_canonical(anchor['signature'])
     except ValueError:
-        _fail(f'anchor {index} signature is not base64')
+        _fail(f'anchor {index} signature is not base64 in canonical form')
     try:
         public_key.verify(signature, anchor['anchor_hash'].encode('ascii'))
     except InvalidSignature:
@@ -468,9 +483,9 @@ def _check_anchor(anchor: dict[str, Any], index: int, public_key: Ed25519PublicK
         if not isinstance(anchor['pq_signature'], str):
             _fail(f'anchor {index} has malformed pq_signature')
         try:
-            pq_signature = base64.b64decode(anchor['pq_signature'], validate=True)
+            pq_signature = _b64_canonical(anchor['pq_signature'])
         except ValueError:
-            _fail(f'anchor {index} pq_signature is not base64')
+            _fail(f'anchor {index} pq_signature is not base64 in canonical form')
         try:
             pq[0].verify(pq_signature, anchor['anchor_hash'].encode('ascii'), PQ_CONTEXTS[schema])
         except InvalidSignature:

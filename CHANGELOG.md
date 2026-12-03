@@ -88,6 +88,14 @@ every release is an annotated tag built, reproduced and attested by
   for GitHub.
 
 ### Security
+- Anchor signatures were accepted in more than one base64 spelling. `b64decode(validate=True)`
+  ignores the unused padding bits of the last character, so an Ed25519 signature (always
+  ending `==`) could be rewritten into different text with the same bytes, and the anchor
+  still verified. Nothing signed could change; the anchor's bytes could. The independent
+  verifier, `rf_core`'s ledger verification and agent-gate tokens now accept only the
+  canonical encoding. Found by `fuzz/fuzz_receipt.py` and `fuzz/fuzz_consistency.py`;
+  regression tests in `tests/test_verifier_hostile_input.py` and
+  `tests/test_rf_agent_gate.py` fail on the old code.
 - The independent verifier raised exceptions other than `VerificationError` for five
   kinds of malformed input: a number that overflows to infinity (`1e999`) in an entry
   payload or an anchor; a lone surrogate (`"\ud800"`) in `entry_type` or in an anchor's
