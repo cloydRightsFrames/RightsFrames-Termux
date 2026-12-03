@@ -44,7 +44,7 @@
 set -Eeuo pipefail
 umask 077
 
-readonly RF_ATTEST_VERSION="1.1.0"
+readonly RF_ATTEST_VERSION="1.2.0"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly REPORT_SCHEMA="rf.node-attestation.v1"
 
@@ -266,6 +266,12 @@ else:
 if not ledger_ok:
     out('ledger.pinned', 'skip', 'ledger did not verify')
     out('ledger.pin_age', 'skip', 'ledger did not verify')
+elif not rf_core._read_anchors():
+    # Nothing is signed yet, so there is nothing to pin (and no public key to export).
+    out('ledger.pinned', 'warn', 'no anchors yet: entries are hash-chained but unsigned, so a '
+        'database-level attacker could rewrite them. Create and pin the first anchor: python '
+        f'tools/rf_pin_anchor.py pin --create-anchor --pins {pins_shown}')
+    out('ledger.pin_age', 'skip', 'no anchors yet')
 else:
     proc = subprocess.run([sys.executable, 'tools/rf_pin_anchor.py', 'check', '--pins', pins_file],
                           capture_output=True, text=True, timeout=600, check=False)
@@ -506,7 +512,9 @@ check_secrets() {
 # ---------------------------------------------------------------- termux ---
 check_termux() {
   section "Termux"
-  local lists="$PREFIX/var/lib/apt/lists" newest=0 f t age upgradable
+  local lists="$PREFIX/var/lib/apt/lists" newest=0 f t age pkg pending=0
+  local -a kept=()
+  local -A held=()
   if [[ -d $lists ]] && command -v apt >/dev/null 2>&1; then
     for f in "$lists"/*; do
       [[ -f $f ]] || continue
@@ -517,14 +525,22 @@ check_termux() {
       warn termux.packages "package lists never downloaded; run: pkg upgrade"
     else
       age=$(( (NOW - newest) / 86400 ))
-      upgradable="$(apt list --upgradable 2>/dev/null | grep -c 'upgradable from' || true)"
-      upgradable="${upgradable:-0}"
+      # Packages held on purpose (apt-mark hold) are reported, not counted as pending.
+      while IFS= read -r pkg; do
+        [[ -n $pkg ]] && held[$pkg]=1
+      done < <(apt-mark showhold 2>/dev/null || true)
+      while IFS= read -r pkg; do
+        [[ -n $pkg ]] || continue
+        if [[ -n ${held[$pkg]:-} ]]; then kept+=("$pkg"); else pending=$((pending + 1)); fi
+      done < <(apt list --upgradable 2>/dev/null | grep 'upgradable from' | cut -d/ -f1 || true)
+      local note=""
+      ((${#kept[@]} > 0)) && note=" (held: ${kept[*]})"
       if ((age > RF_ATTEST_MAX_AGE_DAYS)); then
         warn termux.packages "package lists are ${age} days old; run: pkg upgrade"
-      elif ((upgradable > 0)); then
-        warn termux.packages "$upgradable package(s) have updates pending; run: pkg upgrade"
+      elif ((pending > 0)); then
+        warn termux.packages "$pending package(s) have updates pending; run: pkg upgrade$note"
       else
-        pass termux.packages "lists ${age}d old, no pending upgrades"
+        pass termux.packages "lists ${age}d old, no pending upgrades$note"
       fi
     fi
   else

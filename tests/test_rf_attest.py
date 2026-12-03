@@ -81,6 +81,7 @@ class Node:
             RF_REPO_DIR=str(self.repo))
         # sshd -T reads host keys; a failing stand-in makes the config-file fallback the default.
         self.stub('sshd', 'exit 1\n')
+        self.stub('apt-mark', 'exit 0\n')
         self.repo.mkdir()
         self.git('init', '-q', '-b', 'main')
         (self.repo / 'README.md').write_text('node\n')
@@ -280,6 +281,25 @@ def test_unpinned_ledger_warns_and_stale_pin_warns(node):
     assert checks['ledger.pin_age']['status'] == 'pass'
 
 
+def test_ledger_without_anchors_or_keys_warns_instead_of_failing(node, tmp_path):
+    evidence = tmp_path / 'evidence'
+    evidence.mkdir(mode=0o700)
+    node.env['RF_DATA_DIR'] = str(evidence)
+    node.python('-c', "import sys; sys.path.insert(0, '.'); from core import rf_core; "
+                "rf_core.init_db(); rf_core.append_entry('evidence.event', {'n': 1})")
+    for key in evidence.glob('signing_key*'):
+        key.unlink()
+    proc, _, checks = node.attest(RF_PINS_FILE=str(tmp_path / 'node-pins.jsonl'))
+    assert proc.returncode == 0, checks
+    assert checks['ledger.integrity']['status'] == 'pass'
+    assert checks['ledger.pinned']['status'] == 'warn'
+    assert 'no anchors yet' in checks['ledger.pinned']['detail']
+    assert '--create-anchor' in checks['ledger.pinned']['detail']
+    assert checks['keys.sealed']['status'] == 'skip'
+    assert sorted(p.name for p in evidence.iterdir() if p.name.startswith('signing')) == [], \
+        'a read-only check must not create keys'
+
+
 def test_loose_permissions_and_passphrase_inside_data_dir(node):
     (node.data / 'signing_key.pem').chmod(0o644)
     node.data.chmod(0o755)
@@ -375,6 +395,16 @@ def test_package_freshness_and_pending_upgrades(node):
     _, _, checks = node.attest()
     assert checks['termux.packages']['status'] == 'warn'
     assert '2 package(s)' in checks['termux.packages']['detail']
+
+    node.stub('apt-mark', 'echo openssl\n')
+    _, _, checks = node.attest()
+    assert checks['termux.packages']['status'] == 'warn'
+    assert checks['termux.packages']['detail'].startswith('1 package(s)')
+    assert '(held: openssl)' in checks['termux.packages']['detail']
+    node.stub('apt-mark', 'echo openssl\necho curl\n')
+    _, _, checks = node.attest()
+    assert checks['termux.packages']['status'] == 'pass'
+    assert 'held: openssl curl' in checks['termux.packages']['detail']
 
     old = time.time() - 30 * 86400
     os.utime(packages, (old, old))
