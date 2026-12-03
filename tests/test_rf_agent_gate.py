@@ -36,6 +36,17 @@ class AgentGateTests(unittest.TestCase):
         with self.assertRaises(g.GateDenied):
             self.checked(token=token, resource="invoice/43")
 
+    def test_respelled_signature(self):
+        # Same signature bytes, another base64 spelling (a flipped unused padding bit).
+        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        token = copy.deepcopy(self.token)
+        sig = token["signature"]
+        body = sig.rstrip("=")
+        token["signature"] = body[:-1] + alphabet[alphabet.index(body[-1]) ^ 1] + sig[len(body):]
+        self.assertNotEqual(token["signature"], sig)
+        with self.assertRaises(g.GateDenied):
+            self.checked(token=token)
+
     def test_wrong_operation(self):
         with self.assertRaises(g.GateDenied):
             self.checked(action="delete")

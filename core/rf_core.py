@@ -120,6 +120,21 @@ def _payload_bytes(payload: dict[str, Any]) -> bytes:
     return encoded
 
 
+def _b64_canonical(text: Any) -> bytes:
+    """Decode base64 only in the one form base64.b64encode produces.
+
+    b64decode(validate=True) still accepts non-zero padding bits in the last character,
+    so one signature has several spellings. Accepting only the canonical one keeps every
+    verified anchor byte-identical to the anchor that was signed.
+    """
+    if not isinstance(text, str):
+        raise ValueError('base64 text must be a string')
+    raw = base64.b64decode(text, validate=True)
+    if base64.b64encode(raw).decode('ascii') != text:
+        raise ValueError('base64 is not in canonical form')
+    return raw
+
+
 def _sha256(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
@@ -849,10 +864,7 @@ def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
             ledger_heads.append(str(anchor['ledger_head']))
             previous_hash = str(anchor['prev_anchor_hash'])
             anchor_hash = str(anchor['anchor_hash'])
-            signature = base64.b64decode(
-                anchor['signature'],
-                validate=True,
-            )
+            signature = _b64_canonical(anchor['signature'])
         except Exception:
             return False, f'anchor {index} malformed'
 
@@ -926,7 +938,7 @@ def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
             if anchor.get('pq_key_id') != pq_public[1]:
                 return False, f'post-quantum key identity mismatch at anchor {index}'
             try:
-                pq_signature = base64.b64decode(anchor['pq_signature'], validate=True)
+                pq_signature = _b64_canonical(anchor['pq_signature'])
                 pq_public[0].verify(pq_signature, anchor_hash.encode('ascii'),
                                     PQ_CONTEXTS[schema])
             except Exception:
