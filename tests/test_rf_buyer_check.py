@@ -365,6 +365,43 @@ def test_the_report_never_carries_a_credential_from_the_remote_url(buyer):
     assert secret not in proc.out
 
 
+def _load_tool():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('rf_buyer_check_under_test', TOOL)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize('url', ['file:///etc/passwd', 'ftp://example.invalid/x',
+                                 'http://example.invalid/', 'data:text/plain,hi'])
+def test_the_github_check_can_only_fetch_https(url):
+    import urllib.error
+    with pytest.raises(urllib.error.URLError, match='unknown url type'):
+        _load_tool().https_only_opener().open(url, timeout=5)
+
+
+@pytest.mark.parametrize('remote, branch', [
+    ('https://github.com/example/record.git', '../../users'),
+    ('https://github.com/example/record.git', 'pins?x=1'),
+    ('https://github.com/exa%2fmple/record.git', 'rf-node-pins'),
+])
+def test_odd_names_never_reach_the_github_api(remote, branch):
+    tool = _load_tool()
+
+    class FakeGit:
+        def text(self, *args, check=True):
+            return remote
+
+    def refuse(*args, **kwargs):
+        raise AssertionError('the GitHub API must not be called')
+
+    tool.https_only_opener = refuse
+    report = tool.Report()
+    tool.check_github(FakeGit(), 'origin', branch, report)
+    assert report.checks[0]['status'] == 'skip'
+
+
 def test_bad_since_is_a_usage_error(buyer):
     proc = buyer.check('--since', 'HEAD; rm -rf /')
     assert proc.returncode == 2

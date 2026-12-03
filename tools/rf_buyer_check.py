@@ -60,17 +60,24 @@ HEX64 = re.compile(r'^[0-9a-f]{64}\Z')
 GITHUB_URL = re.compile(r'github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/*\Z')
 ATTACK_FREE = 0  # rf_demo expectations with expected_exit 0 are honest inputs, not attacks
 
-CAVEATS = [
-    'Anchor times are signed by the node, but the node sets its own clock. They show when '
-    'the node says each anchor was made, not an independent timestamp.',
-    'Each proof shows the ledger was only appended to between two anchors. It does not '
-    'disclose or judge what the entries say.',
-    'Anyone holding the node\'s private keys could start a different record. What they '
-    'cannot do is change this one: every published pin and proof is fixed in a branch '
-    'whose history this check verifies, and --since catches a rewrite between two checks.',
-    'The GitHub check reads the repository\'s current rules; it cannot show what the '
-    'rules were in the past.',
-]
+GITHUB_NAME = re.compile(r'[A-Za-z0-9_.-]+\Z')
+GITHUB_BRANCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]*\Z')
+
+# One caveat per paragraph.
+CAVEATS = [' '.join(paragraph.split()) for paragraph in """
+Anchor times are signed by the node, but the node sets its own clock. They show when
+the node says each anchor was made, not an independent timestamp.
+
+Each proof shows the ledger was only appended to between two anchors. It does not
+disclose or judge what the entries say.
+
+Anyone holding the node's private keys could start a different record. What they
+cannot do is change this one: every published pin and proof is fixed in a branch
+whose history this check verifies, and --since catches a rewrite between two checks.
+
+The GitHub check reads the repository's current rules; it cannot show what the
+rules were in the past.
+""".strip().split('\n\n')]
 
 
 class CheckError(Exception):
@@ -431,6 +438,17 @@ def check_chain(pins: list[dict[str, Any]], verified: dict[tuple[int, int], dict
     return record
 
 
+def https_only_opener() -> urllib.request.OpenerDirector:
+    """An opener that can fetch only https:// URLs (never file://, ftp:// or data:),
+    through the system proxy when one is configured. Redirects are not followed."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (urllib.request.ProxyHandler(), urllib.request.HTTPSHandler(),
+                    urllib.request.UnknownHandler(),  # any other scheme: URLError
+                    urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPErrorProcessor()):
+        opener.add_handler(handler)
+    return opener
+
+
 def check_github(git: Git, remote: str, branch: str, report: Report) -> None:
     url = git.text('config', '--get', f'remote.{remote}.url', check=False)
     match = GITHUB_URL.search(url)
@@ -438,12 +456,17 @@ def check_github(git: Git, remote: str, branch: str, report: Report) -> None:
         report.add('github', 'skip', 'the remote is not a GitHub repository')
         return
     owner, repo = match.group(1), match.group(2)
+    if not (GITHUB_NAME.match(owner) and GITHUB_NAME.match(repo) and GITHUB_BRANCH.match(branch)
+            and '..' not in branch):
+        report.add('github', 'skip', 'the repository or branch name is not one GitHub allows')
+        return
+    # Fixed scheme and host; the path holds only the validated names above.
     api = f'https://api.github.com/repos/{owner}/{repo}/rules/branches/{branch}'
     request = urllib.request.Request(api, headers={
         'Accept': 'application/vnd.github+json', 'User-Agent': 'rf-buyer-check',
         'X-GitHub-Api-Version': '2022-11-28'})
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        with https_only_opener().open(request, timeout=15) as response:
             rules = json.loads(response.read(1_000_000))
     except (urllib.error.URLError, OSError, ValueError) as exc:
         report.add('github', 'skip', f'could not read GitHub\'s rules for {branch} ({exc})')
