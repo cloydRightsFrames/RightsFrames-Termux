@@ -215,6 +215,74 @@ service restarts run only after the checks pass. The sync command uses
 Exit codes: 0 synced, 2 local edits conflict (rolled back), 3 histories diverged,
 4 code updated but post-sync verification needs attention, 1 any other error.
 
+## Termux Node: Security Attestation
+
+`termux/rf-attest.sh` checks the phone against the properties this README claims and
+says how to fix each gap. It is read-only and makes no network requests. It checks that:
+
+- the checkout's origin is this repository, no tracked file is edited, and HEAD is
+  current with the last fetched `main`;
+- the ledger's chain and anchors verify, the ledger verifies against the off-device
+  pins file, and the newest pin is recent;
+- the signing keys are sealed, `RF_REQUIRE_SEALED_KEYS=1` is set, the data directory,
+  private keys and passphrase file are owner-only, and the data directory is not on
+  Android shared storage;
+- no plaintext credentials sit in shell start-up or history files, Termux:Boot or runit
+  scripts, or `.env` files, and none are exported in the shell. Findings name the file,
+  line and kind, never the value;
+- Termux packages are up to date and sshd accepts key logins only.
+
+Each run saves an owner-only JSON report. `--record` appends the report's SHA-256 and
+per-check statuses to the ledger, so the node's security history becomes tamper-evident
+itself; nothing is appended to a ledger that fails verification.
+
+    bash ~/RightsFrames-Termux/termux/rf-attest.sh --install   # once: adds the rf-attest command
+    RF_DATA_DIR=~/rightsframes-data rf-attest                   # all checks, report saved
+    RF_DATA_DIR=~/rightsframes-data rf-attest --record          # also record the result in the ledger
+    rf-attest --json --strict                                   # for scripts: warnings fail too
+
+Exit codes: 0 no failures, 4 a failure (a warning too with `--strict`, or a refused
+`--record`), 1 usage or internal error. A node an attacker fully controls can lie to its
+own attestation: this finds drift and mistakes on an honest node, and off-device pins
+remain what detects rewritten history.
+
+## Termux Node: Daily Anchor and Pin
+
+`termux/rf-daily.sh` runs once a day from cron. It records an attestation in the ledger,
+signs an anchor that covers it, pins the anchor, and pushes the pins file to the
+`rf-node-pins` branch of this repository on GitHub. That copy grows by one pin a day and
+lives off the phone. Each run:
+
+1. fetches `rf-node-pins` and stops unless the phone's pins file extends GitHub's copy
+   byte for byte. A missing file is restored from GitHub; the first run starts from
+   `pins/node-pins.jsonl` in the checkout;
+2. stops unless the ledger verifies against every pin;
+3. runs `rf-attest --record`. A failing check is reported, and the day is still
+   anchored;
+4. appends an audit entry, signs a new anchor and pins it;
+5. commits the pins file to `rf-node-pins` as a fast-forward of GitHub's copy, never
+   forced, and pushes it with retries. A pin that could not be pushed is kept and goes
+   out with the next run.
+
+Cron reads none of `~/.bashrc`, so the defaults match the node's layout:
+`~/rightsframes-data`, `~/.rightsframes/secrets/rf_key_passphrase`, sealed keys required,
+and pins in `~/.rightsframes/node-pins.jsonl`. `--install` also points `RF_PINS_FILE` at
+that file in `~/.bashrc`, so interactive `rf-attest` checks the same pins.
+
+    bash ~/RightsFrames-Termux/termux/rf-daily.sh --install   # once: rf-daily command, cron job at 03:17
+    rf-daily                                                   # run now
+    rf-daily status                                            # last run, schedule, crond, pins
+
+Exit codes: 0 done, 4 needs attention (pins or ledger refused, or an attestation
+failure), 5 anchored and pinned on the phone but not pushed, 1 usage or setup error. A
+non-zero run also posts a Termux:API notification.
+
+A repository ruleset that blocks force-pushes and deletion on `rf-node-pins` makes the
+published copy append-only. It holds against someone with the phone's GitHub credential
+only when that credential cannot change repository settings: use a fine-grained token
+limited to Contents read and write on this repository for the phone's pushes, not an
+administrator's login, which can delete the ruleset first.
+
 ## Honest Limitations
 
 This proves the ledger's integrity, not the security of whatever system
