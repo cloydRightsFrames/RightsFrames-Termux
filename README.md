@@ -246,6 +246,39 @@ Exit codes: 0 no failures, 4 a failure (a warning too with `--strict`, or a refu
 own attestation: this finds drift and mistakes on an honest node, and off-device pins
 remain what detects rewritten history.
 
+## Termux Node: Daily Anchor and Pin
+
+`termux/rf-daily.sh` runs once a day from cron. It records an attestation in the ledger,
+signs an anchor that covers it, pins the anchor, and pushes the pins file to the
+`rf-node-pins` branch of this repository on GitHub. That copy grows by one pin a day and
+lives off the phone. Each run:
+
+1. fetches `rf-node-pins` and stops unless the phone's pins file extends GitHub's copy
+   byte for byte. A missing file is restored from GitHub; the first run starts from
+   `pins/node-pins.jsonl` in the checkout;
+2. stops unless the ledger verifies against every pin;
+3. runs `rf-attest --record`. A failing check is reported, and the day is still
+   anchored;
+4. appends an audit entry, signs a new anchor and pins it;
+5. commits the pins file to `rf-node-pins` as a fast-forward of GitHub's copy, never
+   forced, and pushes it with retries. A pin that could not be pushed is kept and goes
+   out with the next run.
+
+Cron reads none of `~/.bashrc`, so the defaults match the node's layout:
+`~/rightsframes-data`, `~/.rightsframes/secrets/rf_key_passphrase`, sealed keys required,
+and pins in `~/.rightsframes/node-pins.jsonl`. `--install` also points `RF_PINS_FILE` at
+that file in `~/.bashrc`, so interactive `rf-attest` checks the same pins.
+
+    bash ~/RightsFrames-Termux/termux/rf-daily.sh --install   # once: rf-daily command, cron job at 03:17
+    rf-daily                                                   # run now
+    rf-daily status                                            # last run, schedule, crond, pins
+
+Exit codes: 0 done, 4 needs attention (pins or ledger refused, or an attestation
+failure), 5 anchored and pinned on the phone but not pushed, 1 usage or setup error. A
+non-zero run also posts a Termux:API notification. Protecting `rf-node-pins` on GitHub
+against force-pushes and deletion makes the published copy append-only, even to someone
+holding the phone's GitHub credential.
+
 ## Honest Limitations
 
 This proves the ledger's integrity, not the security of whatever system

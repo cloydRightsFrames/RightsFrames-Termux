@@ -1,0 +1,370 @@
+"""termux/rf-daily.sh against a real sealed ledger and a local stand-in for GitHub.
+
+The ledger is built, sealed and pinned with the project's own tools; GitHub is a bare
+repository reached through url.<path>.insteadOf, so the origin pin is checked exactly as on
+the phone. The run environment carries no RF_DATA_DIR, RF_PINS_FILE or
+RF_KEY_PASSPHRASE_FILE, as under cron, so the script's own defaults are what is tested.
+Termux:API, crontab and termux-services are stand-ins on PATH.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / 'termux' / 'rf-daily.sh'
+GITHUB_URL = 'https://github.com/cloydRightsFrames/RightsFrames-Termux.git'
+BRANCH = 'rf-node-pins'
+BASH = shutil.which('bash')
+pytestmark = pytest.mark.skipif(
+    sys.platform not in ('linux', 'android') or BASH is None or shutil.which('git') is None,
+    reason='rf-daily targets Termux (Linux or Android, with bash and git)')
+
+CREDENTIAL_VARS = ('ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GITHUB_TOKEN', 'GH_TOKEN',
+                   'AWS_SECRET_ACCESS_KEY', 'RF_KEY_PASSPHRASE')
+FAKE_AWS = 'AK' + 'IA' + 'Z3K9' * 4
+
+MAKE_LEDGER = """
+import sys
+sys.path.insert(0, '.')
+from core import rf_core
+rf_core.init_db()
+for n in range(3):
+    rf_core.append_entry('test.event', {'n': n})
+rf_core.create_anchor()
+"""
+
+
+class Phone:
+    def __init__(self, tmp: Path):
+        self.tmp = tmp
+        self.home = tmp / 'home'
+        self.stubs = tmp / 'stubs'
+        self.prefix = tmp / 'prefix'
+        self.bare = tmp / 'github.git'
+        self.repo = tmp / 'checkout'
+        self.data = self.home / 'rightsframes-data'
+        self.secrets = self.home / '.rightsframes' / 'secrets'
+        self.pins = self.home / '.rightsframes' / 'node-pins.jsonl'
+        self.daily = self.home / '.rightsframes' / 'daily'
+        self.notes = tmp / 'notifications.log'
+        self.crontab = tmp / 'crontab.txt'
+        for path in (self.home, self.stubs, self.prefix / 'bin'):
+            path.mkdir(parents=True)
+        self.data.mkdir(mode=0o700)
+        self.secrets.mkdir(parents=True, mode=0o700)
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(('GIT_', 'RF_')) and k not in CREDENTIAL_VARS}
+        self.env.update(
+            HOME=str(self.home), PREFIX=str(self.prefix), PATH=f'{self.stubs}:{os.environ["PATH"]}',
+            GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+            GIT_AUTHOR_NAME='node', GIT_AUTHOR_EMAIL='node@example.invalid',
+            GIT_COMMITTER_NAME='node', GIT_COMMITTER_EMAIL='node@example.invalid',
+            RF_PQ_SIGNING='off', RF_REPO_DIR=str(self.repo), RF_DAILY_RETRY_DELAYS='0')
+        self.stub('sshd', 'exit 1\n')
+        self.stub('apt-mark', 'exit 0\n')
+        self.stub('termux-notification', f'printf "%s\\n" "$*" >> {self.notes}\n')
+        self.stub('termux-notification-remove', f'echo "remove $*" >> {self.notes}\n')
+        self.stub('crontab', f"""
+if [ "$1" = "-l" ]; then
+  [ -f {self.crontab} ] || {{ echo "no crontab for node" >&2; exit 1; }}
+  cat {self.crontab}
+elif [ "$1" = "-" ]; then
+  cat > {self.crontab}
+else
+  exit 2
+fi
+""")
+        self.stub('pgrep', 'exit 1\n')
+        self.stub('sv-enable', f'echo "sv-enable $*" >> {self.tmp / "sv.log"}\n')
+
+        subprocess.run(['git', 'init', '-q', '--bare', '-b', 'main', str(self.bare)],
+                       env=self.env, check=True, capture_output=True)
+        self.repo.mkdir()
+        self.git('init', '-q', '-b', 'main')
+        (self.repo / 'README.md').write_text('node\n')
+        self.git('remote', 'add', 'origin', GITHUB_URL)
+        self.git('config', f'url.{self.bare}.insteadOf', GITHUB_URL)
+
+        # The phone today: a sealed ledger with one anchor, pinned into the checkout.
+        passphrase = self.secrets / 'rf_key_passphrase'
+        passphrase.write_text('correct horse battery staple\n')
+        passphrase.chmod(0o600)
+        build = {**self.env, 'RF_DATA_DIR': str(self.data), 'RF_KEY_PASSPHRASE_FILE': str(passphrase)}
+        # With a passphrase configured, rf_core seals the keys as it creates them.
+        self.python(build, '-c', MAKE_LEDGER)
+        (self.repo / 'pins').mkdir()
+        self.python({**build, 'RF_REQUIRE_SEALED_KEYS': '1'}, 'tools/rf_pin_anchor.py', 'pin',
+                    '--pins', str(self.repo / 'pins' / 'node-pins.jsonl'))
+        self.git('add', 'README.md', 'pins/node-pins.jsonl')
+        self.git('commit', '-q', '-m', 'init')
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(['git', *args], cwd=self.repo, env=self.env, check=True,
+                              text=True, capture_output=True).stdout.strip()
+
+    def github(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+        return subprocess.run(['git', '--git-dir', str(self.bare), *args], env=self.env,
+                              check=check, capture_output=True)
+
+    def python(self, env: dict, *args: str) -> str:
+        return subprocess.run([sys.executable, *args], cwd=ROOT, env=env, check=True,
+                              text=True, capture_output=True).stdout
+
+    def stub(self, name: str, body: str) -> None:
+        path = self.stubs / name
+        path.write_text(f'#!{BASH}\n' + body)
+        path.chmod(0o755)
+
+    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+        proc = subprocess.run([BASH, str(SCRIPT), *args], cwd=self.tmp, env={**self.env, **env},
+                              text=True, capture_output=True, timeout=600)
+        proc.out = proc.stdout + proc.stderr
+        return proc
+
+    def tip(self) -> str | None:
+        proc = self.github('rev-parse', '-q', '--verify', f'refs/heads/{BRANCH}', check=False)
+        return proc.stdout.decode().strip() or None
+
+    def published(self) -> bytes:
+        return self.github('show', f'{BRANCH}:node-pins.jsonl').stdout
+
+    def parents(self, commit: str) -> list[str]:
+        return self.github('rev-list', '--parents', '-n', '1', commit).stdout.decode().split()[1:]
+
+    def anchors(self) -> list[dict]:
+        path = self.data / 'anchors.jsonl'
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+    def pin_seqs(self) -> list[int]:
+        return [json.loads(line)['seq'] for line in self.pins.read_text().splitlines() if line.strip()]
+
+    def entry_types(self) -> list[str]:
+        with sqlite3.connect(self.data / 'ledger.db') as conn:
+            return [row[0] for row in conn.execute('SELECT entry_type FROM ledger_entries ORDER BY id')]
+
+    def status(self) -> dict:
+        return json.loads((self.daily / 'last-run.json').read_text())
+
+    def notifications(self) -> str:
+        return self.notes.read_text() if self.notes.exists() else ''
+
+    def log(self) -> str:
+        return (self.daily / 'rf-daily.log').read_text()
+
+
+@pytest.fixture
+def phone(tmp_path):
+    return Phone(tmp_path)
+
+
+def test_first_run_migrates_checkout_pins_anchors_and_creates_the_branch(phone):
+    migrated = (phone.repo / 'pins' / 'node-pins.jsonl').read_bytes()
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    assert phone.pin_seqs() == [1, 2]
+    local = phone.pins.read_bytes()
+    assert local.startswith(migrated), 'the checkout pins are carried over byte for byte'
+    assert phone.published() == local
+    tip = phone.tip()
+    assert phone.parents(tip) == [], 'the first publish is a root commit'
+    message = phone.github('log', '-1', '--format=%B', tip).stdout.decode()
+    assert message.startswith('pins: node anchor #2')
+    tree = phone.github('ls-tree', '--name-only', tip).stdout.decode().split()
+    assert tree == ['node-pins.jsonl']
+
+    # The attestation is recorded first, so the new anchor covers it.
+    types = phone.entry_types()
+    assert types[-2:] == ['node.attestation', 'audit.cli']
+    assert phone.anchors()[-1]['ledger_count'] == len(types)
+
+    status = phone.status()
+    assert status['result'] == 'ok' and status['exit_code'] == 0
+    assert status['anchor_seq'] == 2 and status['published_commit'] == tip
+    assert status['attestation_entry'] == len(types) - 1
+    assert (phone.daily / 'last-run.json').stat().st_mode & 0o777 == 0o600
+    assert phone.notifications().strip() == 'remove rf-daily', 'success clears, never posts'
+    assert 'published' in proc.out and 'fast-forward' in proc.out
+
+
+def test_next_run_fast_forwards_the_published_branch(phone):
+    assert phone.run().returncode == 0
+    first = phone.tip()
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    second = phone.tip()
+    assert second != first
+    assert phone.parents(second) == [first]
+    assert phone.pin_seqs() == [1, 2, 3]
+    assert phone.published() == phone.pins.read_bytes()
+    assert 'extends GitHub\'s 2' in proc.out
+
+
+@pytest.mark.parametrize('damage', ['rewrite', 'truncate'])
+def test_pins_that_do_not_extend_github_are_refused_before_anything_is_signed(phone, damage):
+    assert phone.run().returncode == 0
+    assert phone.run().returncode == 0
+    lines = phone.pins.read_text().splitlines(keepends=True)
+    if damage == 'rewrite':
+        record = json.loads(lines[0])
+        record['pinned_at'] = '2026-01-01T00:00:00.000000Z'
+        lines[0] = json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n'
+    else:
+        lines = lines[:1]
+    phone.pins.write_text(''.join(lines))
+    anchors, tip, entries = len(phone.anchors()), phone.tip(), len(phone.entry_types())
+
+    proc = phone.run()
+    assert proc.returncode == 4, proc.out
+    assert 'does not extend GitHub' in proc.out and 'nothing anchored or pushed' in proc.out
+    assert len(phone.anchors()) == anchors and phone.tip() == tip
+    assert len(phone.entry_types()) == entries, 'not even the attestation is recorded'
+    assert phone.status()['result'] == 'attention'
+    assert 'attention' in phone.notifications()
+
+
+def test_a_missing_pins_file_is_restored_from_github(phone):
+    assert phone.run().returncode == 0
+    published = phone.published()
+    phone.pins.unlink()
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    assert 'restored 2 pin(s) from GitHub' in proc.out
+    assert phone.pins.read_bytes().startswith(published)
+    assert phone.pin_seqs() == [1, 2, 3]
+
+
+def test_a_tampered_ledger_stops_the_run_before_anchoring(phone):
+    assert phone.run().returncode == 0
+    with sqlite3.connect(phone.data / 'ledger.db') as conn:
+        # Canonical JSON, so only the hash chain can catch it.
+        conn.execute('UPDATE ledger_entries SET payload = ? WHERE id = 2',
+                     (json.dumps({'n': 99}, sort_keys=True, separators=(',', ':')),))
+    anchors, tip = len(phone.anchors()), phone.tip()
+    proc = phone.run()
+    assert proc.returncode == 4, proc.out
+    assert 'does not verify' in proc.out and 'nothing anchored or pushed' in proc.out
+    assert len(phone.anchors()) == anchors and phone.tip() == tip
+    assert 'attention --content does not verify: verification against pins failed' in phone.notifications()
+
+
+def test_unreachable_github_keeps_the_pin_and_the_next_run_pushes_it(phone):
+    assert phone.run().returncode == 0
+    before = phone.tip()
+    phone.git('config', '--unset', f'url.{phone.bare}.insteadOf')
+    phone.git('config', f'url.{phone.tmp / "offline.git"}.insteadOf', GITHUB_URL)
+    proc = phone.run()
+    assert proc.returncode == 5, proc.out
+    assert 'GitHub unreachable' in proc.out
+    assert phone.pin_seqs() == [1, 2, 3], 'the pin is kept on the phone'
+    assert phone.tip() == before
+    assert phone.status()['result'] == 'not_pushed'
+    assert 'not_pushed' in phone.notifications()
+
+    phone.git('config', '--unset', f'url.{phone.tmp / "offline.git"}.insteadOf')
+    phone.git('config', f'url.{phone.bare}.insteadOf', GITHUB_URL)
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    assert phone.pin_seqs() == [1, 2, 3, 4]
+    assert phone.published() == phone.pins.read_bytes()
+    assert phone.parents(phone.tip()) == [before]
+
+
+def test_a_branch_rf_daily_did_not_write_is_never_pushed_over(phone):
+    other = phone.tmp / 'other'
+    subprocess.run(['git', 'init', '-q', '-b', BRANCH, str(other)], env=phone.env, check=True)
+    (other / 'notes.txt').write_text('someone else\n')
+    subprocess.run(['git', 'add', 'notes.txt'], cwd=other, env=phone.env, check=True)
+    subprocess.run(['git', 'commit', '-q', '-m', 'other'], cwd=other, env=phone.env, check=True)
+    subprocess.run(['git', 'push', '-q', str(phone.bare), f'{BRANCH}:{BRANCH}'], cwd=other,
+                   env=phone.env, check=True, capture_output=True)
+    tip, anchors = phone.tip(), len(phone.anchors())
+    proc = phone.run()
+    assert proc.returncode == 4, proc.out
+    assert 'has no node-pins.jsonl' in proc.out
+    assert phone.tip() == tip and len(phone.anchors()) == anchors
+
+
+def test_a_failing_attestation_check_is_reported_but_the_day_is_still_anchored(phone):
+    env_file = phone.home / 'app' / '.env'
+    env_file.parent.mkdir()
+    env_file.write_text(f'AWS_ACCESS_KEY_ID={FAKE_AWS}\n')
+    env_file.chmod(0o644)
+    proc = phone.run()
+    assert proc.returncode == 4, proc.out
+    assert 'secrets.files' in proc.out
+    assert phone.published() == phone.pins.read_bytes(), 'anchored and published anyway'
+    status = phone.status()
+    assert status['result'] == 'attention' and status['anchor_seq'] == 2
+    assert any('secrets.files' in line for line in status['attention'])
+    assert 'secrets.files' in phone.notifications()
+    for text in (proc.out, phone.log(), json.dumps(status), phone.notifications()):
+        assert FAKE_AWS not in text
+
+
+def test_a_missing_passphrase_is_a_setup_error_that_notifies(phone):
+    proc = phone.run(RF_KEY_PASSPHRASE_FILE=str(phone.tmp / 'nowhere'))
+    assert proc.returncode == 1, proc.out
+    assert 'is not readable' in proc.out
+    assert phone.status()['result'] == 'error'
+    assert 'error' in phone.notifications()
+    assert phone.tip() is None
+
+
+def test_install_is_idempotent_and_keeps_other_cron_jobs(phone):
+    phone.crontab.write_text('0 * * * * echo other-job\n')
+    (phone.home / '.bashrc').write_text('alias ll=ls\n')
+    for _ in range(2):
+        proc = phone.run('--install')
+        assert proc.returncode == 0, proc.out
+    jobs = phone.crontab.read_text().splitlines()
+    assert jobs[0] == '0 * * * * echo other-job'
+    ours = [line for line in jobs if line.endswith('# rf-daily')]
+    assert len(ours) == 1
+    assert ours[0].startswith(f'17 3 * * * {BASH} {SCRIPT} >>')
+    bashrc = (phone.home / '.bashrc').read_text().splitlines()
+    assert bashrc.count('export RF_PINS_FILE="$HOME/.rightsframes/node-pins.jsonl" # rf-daily') == 1
+    assert bashrc[0] == 'alias ll=ls'
+    link = phone.prefix / 'bin' / 'rf-daily'
+    assert link.is_symlink() and link.resolve() == SCRIPT.resolve()
+    assert 'sv-enable crond' in (phone.tmp / 'sv.log').read_text()
+
+    proc = phone.run('--install', RF_DAILY_SCHEDULE='5 22 * * *')
+    assert proc.returncode == 0, proc.out
+    ours = [line for line in phone.crontab.read_text().splitlines() if line.endswith('# rf-daily')]
+    assert len(ours) == 1 and ours[0].startswith('5 22 * * * ')
+
+
+def test_status_reports_the_last_run_and_schedule(phone):
+    proc = phone.run('status')
+    assert proc.returncode == 0, proc.out
+    assert 'none yet' in proc.out and 'not scheduled' in proc.out
+    assert phone.run().returncode == 0
+    assert phone.run('--install').returncode == 0
+    proc = phone.run('status')
+    assert proc.returncode == 0, proc.out
+    assert 'ok (exit 0)' in proc.out and 'anchor     #2' in proc.out
+    assert '17 3 * * * (cron)' in proc.out
+    assert f'{BRANCH} ' in proc.out
+
+
+@pytest.mark.parametrize('env', [
+    {'RF_DAILY_SCHEDULE': '* * *'},
+    {'RF_DAILY_SCHEDULE': '17 3 * * * rm -rf ~'},
+    {'RF_DAILY_BRANCH': '../main'},
+    {'RF_DAILY_BRANCH': '-rf'},
+    {'RF_DAILY_RETRY_DELAYS': '30;reboot'},
+])
+def test_bad_settings_are_usage_errors(phone, env):
+    proc = phone.run(**env)
+    assert proc.returncode == 1, proc.out
+    assert 'internal error' not in proc.out
+    assert phone.tip() is None

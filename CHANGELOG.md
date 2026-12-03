@@ -75,6 +75,15 @@ every release is an annotated tag built, reproduced and attested by
   `node.attestation` entry, and only when the ledger verifies. Covered by
   `tests/test_rf_attest.py` against a real ledger, pinned and sealed with the project's
   own tools.
+- `termux/rf-daily.sh`: daily job for the Termux node. Records an attestation,
+  signs and pins an anchor that covers it, and publishes the pins file to the
+  `rf-node-pins` branch as a fast-forward commit, never forced. Refuses to sign anything
+  when the local pins file does not extend the published copy byte for byte or the ledger
+  fails verification against the pins. Restores a missing pins file from GitHub, keeps an
+  unpushed pin for the next run, and notifies through Termux:API on any non-zero exit.
+  `--install` schedules it with cron, keeping other jobs; `status` shows the last run.
+  Covered by `tests/test_rf_daily.py` against a real sealed ledger and a local stand-in
+  for GitHub.
 
 ### Security
 - The independent verifier raised exceptions other than `VerificationError` for five
