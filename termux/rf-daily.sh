@@ -1,0 +1,575 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# =============================================================================
+#  rf-daily.sh — daily attest, anchor, pin and publish for the Termux node
+# =============================================================================
+#  Once a day: attests the node and records the result in the ledger, signs a
+#  new anchor that covers it, pins that anchor, and publishes the pins file to
+#  GitHub, so the copy the phone cannot quietly rewrite grows every day.
+#
+#    bash termux/rf-daily.sh --install   # make `rf-daily` a command, schedule it with cron
+#    rf-daily                            # run it now
+#    rf-daily status                     # last run, schedule, cron daemon, pins
+#
+#  Each run:
+#    1  fetches the rf-node-pins branch from origin (the pinned GitHub repository)
+#    2  stops unless the local pins file extends the published copy byte for
+#       byte; a missing local file is restored from GitHub, and the very first
+#       run starts from the checkout's pins/node-pins.jsonl
+#    3  stops unless the ledger verifies against every pin
+#    4  runs rf-attest --record (a failing check is reported, not fatal)
+#    5  appends an audit entry, signs a new anchor and pins it
+#    6  commits the pins file to rf-node-pins as a fast-forward (never forced)
+#       and pushes it, retrying; a pin that could not be pushed goes out with
+#       the next run
+#
+#  Settings (environment; cron reads none of ~/.bashrc, so the defaults matter):
+#    RF_DATA_DIR             ledger directory       default ~/rightsframes-data
+#    RF_KEY_PASSPHRASE_FILE  key passphrase file    default ~/.rightsframes/secrets/rf_key_passphrase
+#    RF_REQUIRE_SEALED_KEYS  refuse plaintext keys  default 1
+#    RF_PINS_FILE            local pins file        default ~/.rightsframes/node-pins.jsonl
+#    RF_REPO_DIR             checkout to push from  default: the checkout holding this script
+#    RF_DAILY_BRANCH         published branch       default rf-node-pins
+#    RF_DAILY_SCHEDULE       cron schedule          default "17 3 * * *" (03:17 every day)
+#    RF_DAILY_RETRY_DELAYS   seconds between pushes default "30 120 600"
+#
+#  Exit codes: 0 done; 4 needs attention (pins or ledger refused, or a failing
+#  attestation check); 5 anchored and pinned on the phone but not pushed;
+#  1 usage or setup error. A non-zero run also posts a Termux:API notification.
+#  Log: ~/.rightsframes/daily/rf-daily.log  Last run: ~/.rightsframes/daily/last-run.json
+# =============================================================================
+
+set -Eeuo pipefail
+umask 077
+
+readonly RF_DAILY_VERSION="1.0.1"
+readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
+readonly PINS_NAME="node-pins.jsonl"
+# Marks the cron and ~/.bashrc lines this script owns. Other tools also tag lines
+# "# rf-daily", so ownership is never decided by that tag alone.
+readonly CRON_TAG="# RightsFrames-Termux rf-daily"
+# This script's cron line: the current tag, or a 1.0.0 line (old tag, this script's path).
+readonly OURS_CRON_RE=' # RightsFrames-Termux rf-daily$|/termux/rf-daily\.sh .* # rf-daily$'
+# Its ~/.bashrc line: the RF_PINS_FILE export, with either tag.
+readonly OURS_RC_RE='^export RF_PINS_FILE=.* # (RightsFrames-Termux rf-daily|rf-daily)$'
+
+SELF="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+CODE_DIR="$(cd -- "$(dirname -- "$SELF")/.." && pwd -P)"
+
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+# cron starts jobs with a bare PATH; Termux's own tools come first.
+[[ -d $PREFIX/bin ]] && PATH="$PREFIX/bin:$PATH"
+export PATH PREFIX
+# Nor does it set TMPDIR, and Android has no writable /tmp.
+if [[ -z ${TMPDIR:-} && -d $PREFIX/tmp ]]; then export TMPDIR="$PREFIX/tmp"; fi
+# Never wait for a password prompt nobody will see.
+export GIT_TERMINAL_PROMPT=0
+
+export RF_DATA_DIR="${RF_DATA_DIR:-$HOME/rightsframes-data}"
+export RF_REQUIRE_SEALED_KEYS="${RF_REQUIRE_SEALED_KEYS:-1}"
+if [[ -z ${RF_KEY_PASSPHRASE_FILE:-} && -z ${RF_KEY_PASSPHRASE:-} \
+      && -f $HOME/.rightsframes/secrets/rf_key_passphrase ]]; then
+  export RF_KEY_PASSPHRASE_FILE="$HOME/.rightsframes/secrets/rf_key_passphrase"
+fi
+RF_PINS_FILE="${RF_PINS_FILE:-$HOME/.rightsframes/node-pins.jsonl}"
+RF_REPO_DIR="${RF_REPO_DIR:-$CODE_DIR}"
+RF_DAILY_BRANCH="${RF_DAILY_BRANCH:-rf-node-pins}"
+RF_DAILY_SCHEDULE="${RF_DAILY_SCHEDULE:-17 3 * * *}"
+RF_DAILY_RETRY_DELAYS="${RF_DAILY_RETRY_DELAYS-30 120 600}"
+RF_DAILY_HOME="${RF_DAILY_HOME:-$HOME/.rightsframes/daily}"
+PYTHON="${PYTHON:-python3}"
+LOG_FILE="$RF_DAILY_HOME/rf-daily.log"
+STATUS_FILE="$RF_DAILY_HOME/last-run.json"
+CRON_OUT="$RF_DAILY_HOME/cron.out"
+readonly MAX_LOG_BYTES=1048576
+
+MODE="run"
+REMOTE_TIP=""
+ONLINE=0
+SEQ=""
+LEDGER_COUNT=""
+ATTEST_SUMMARY=""
+ATTEST_ENTRY=""
+PUBLISHED=""
+PINS_LOCAL=0
+PINS_GITHUB=0
+declare -a ATTENTION=()
+
+# ---------------------------------------------------------------- output ---
+die() { printf 'rf-daily: %s\n' "$1" >&2; exit 1; }
+
+usage() {
+  sed -n '/^#  Once a day/,/^#  Log:/p' "$SELF" | sed 's/^#  \{0,1\}//'
+}
+
+while (($#)); do
+  case "$1" in
+    run) MODE="run" ;;
+    status) MODE="status" ;;
+    --install) MODE="install" ;;
+    --repo)
+      [[ $# -ge 2 && -n $2 ]] || die "--repo needs a directory"
+      RF_REPO_DIR="$2"; shift ;;
+    --data-dir)
+      [[ $# -ge 2 && -n $2 ]] || die "--data-dir needs a directory"
+      RF_DATA_DIR="$2"; shift ;;
+    --pins)
+      [[ $# -ge 2 && -n $2 ]] || die "--pins needs a file"
+      RF_PINS_FILE="$2"; shift ;;
+    --version) printf 'rf-daily %s\n' "$RF_DAILY_VERSION"; exit 0 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument: $1 (see --help)" ;;
+  esac
+  shift
+done
+
+[[ $RF_DAILY_BRANCH =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && $RF_DAILY_BRANCH != *..* \
+   && $RF_DAILY_BRANCH != */ && $RF_DAILY_BRANCH != *.lock ]] \
+  || die "RF_DAILY_BRANCH is not a valid branch name"
+[[ $RF_DAILY_SCHEDULE =~ ^[0-9*/,-]+( [0-9*/,-]+){4}$ ]] \
+  || die "RF_DAILY_SCHEDULE must be five cron fields, e.g. \"17 3 * * *\""
+[[ $RF_DAILY_RETRY_DELAYS =~ ^[0-9\ ]*$ ]] || die "RF_DAILY_RETRY_DELAYS must be whole seconds separated by spaces"
+[[ $RF_PINS_FILE == /* ]] || RF_PINS_FILE="$PWD/$RF_PINS_FILE"
+[[ $RF_DATA_DIR == /* ]] || RF_DATA_DIR="$PWD/$RF_DATA_DIR"
+export RF_DATA_DIR
+
+if [[ -t 1 ]]; then
+  C_OK=$'\e[32m'; C_WARN=$'\e[33m'; C_ERR=$'\e[31m'; C_DIM=$'\e[2m'; C_OFF=$'\e[0m'
+else
+  C_OK=""; C_WARN=""; C_ERR=""; C_DIM=""; C_OFF=""
+fi
+
+ok()    { printf '  %s●%s %-10s %s\n' "$C_OK" "$C_OFF" "$1" "$2"; }
+warn()  { printf '  %s▲%s %-10s %s\n' "$C_WARN" "$C_OFF" "$1" "$2"; }
+bad()   { printf '  %s✖%s %-10s %s\n' "$C_ERR" "$C_OFF" "$1" "$2"; }
+note()  { printf '  %s○ %-10s %s%s\n' "$C_DIM" "$1" "$2" "$C_OFF"; }
+log()   { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$LOG_FILE"; }
+# shellcheck disable=SC2088  # a literal ~ for display, never expanded
+tilde() { local p=$1; [[ $p == "$HOME"/* ]] && p="~/${p#"$HOME"/}"; printf '%s' "$p"; }
+g()     { git -C "$RF_REPO_DIR" "$@"; }
+# Network git: give up on a stalled connection instead of hanging the job.
+gnet()  { g -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 "$@"; }
+# The last error line of a Python tool's output, without its FAILED: prefix.
+reason() {
+  local line
+  line="$(printf '%s\n' "$1" | grep -E 'FAILED|Error' | tail -n 1 || true)"
+  line="${line#FAILED: }"
+  printf '%s' "${line:-unknown error}"
+}
+count_pins() { local n; n="$(grep -c . -- "$1" 2>/dev/null)" || n=0; printf '%s' "$n"; }
+with_timeout() {
+  local secs=$1; shift
+  if command -v timeout >/dev/null 2>&1; then timeout "$secs" "$@"; else "$@"; fi
+}
+
+# Termux:API commands hang when the Termux:API app is missing, hence the timeout.
+notify() {
+  command -v termux-notification >/dev/null 2>&1 || return 0
+  with_timeout 20 termux-notification --id rf-daily --priority high \
+    --title "RightsFrames daily: $1" --content "$2" >/dev/null 2>&1 || true
+}
+clear_notification() {
+  command -v termux-notification-remove >/dev/null 2>&1 || return 0
+  with_timeout 20 termux-notification-remove rf-daily >/dev/null 2>&1 || true
+}
+
+PY_STATUS=$(cat <<'PY'
+import json, os, sys
+path = sys.argv[1]
+ints = {'exit_code', 'anchor_seq', 'ledger_count', 'pins_local', 'pins_github', 'attestation_entry'}
+data = {'schema': 'rf.daily-run.v1'}
+for arg in sys.argv[2:]:
+    key, _, value = arg.partition('=')
+    if value == '':
+        data[key] = None
+    elif key in ints and value.isdigit():
+        data[key] = int(value)
+    elif key == 'attention':
+        data[key] = [line for line in value.split('\n') if line]
+    else:
+        data[key] = value
+tmp = path + '.tmp'
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+    json.dump(data, handle, indent=2, sort_keys=True)
+    handle.write('\n')
+os.replace(tmp, path)
+PY
+)
+
+PY_SHOW=$(cat <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+print(f"  last run   {d.get('finished_at')}  {d.get('result')} (exit {d.get('exit_code')})")
+if d.get('message'):
+    print(f"  message    {d['message']}")
+for line in d.get('attention') or []:
+    print(f"  attention  {line}")
+if d.get('anchor_seq') is not None:
+    print(f"  anchor     #{d['anchor_seq']} over {d.get('ledger_count')} ledger entries")
+if d.get('attestation'):
+    entry = d.get('attestation_entry')
+    print(f"  attest     {d['attestation']}" + (f"; ledger entry #{entry}" if entry else ''))
+if d.get('published_commit'):
+    print(f"  published  {d.get('branch')} {d['published_commit'][:12]}")
+PY
+)
+
+# ------------------------------------------------------------- run state ---
+finish() {
+  local rc=$1 message=${2:-} result attention=""
+  trap - ERR
+  case $rc in
+    0) result="ok" ;;
+    4) result="attention" ;;
+    5) result="not_pushed" ;;
+    *) result="error" ;;
+  esac
+  ((${#ATTENTION[@]})) && attention="$(printf '%s\n' "${ATTENTION[@]}")"
+  if command -v "$PYTHON" >/dev/null 2>&1; then
+    "$PYTHON" -c "$PY_STATUS" "$STATUS_FILE" \
+      "version=$RF_DAILY_VERSION" "finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      "exit_code=$rc" "result=$result" "message=$message" "attention=$attention" \
+      "branch=$RF_DAILY_BRANCH" "anchor_seq=$SEQ" "ledger_count=$LEDGER_COUNT" \
+      "attestation=$ATTEST_SUMMARY" "attestation_entry=$ATTEST_ENTRY" \
+      "pins_local=$PINS_LOCAL" "pins_github=$PINS_GITHUB" "published_commit=$PUBLISHED" \
+      2>>"$LOG_FILE" || true
+  fi
+  log "END rc=$rc result=$result seq=${SEQ:-none} published=${PUBLISHED:-none} ${message}"
+  if ((rc == 0)); then
+    clear_notification
+    printf '\n── %sdone%s ──\n' "$C_OK" "$C_OFF"
+  else
+    local content=$message
+    [[ -z $content ]] && content="${ATTENTION[*]}"
+    notify "$result" "$content"
+    printf '\n── %s%s (exit %d)%s ──\n' "$C_ERR" "$result" "$rc" "$C_OFF"
+  fi
+  exit "$rc"
+}
+
+stop() { bad "$2" "$3"; finish "$1" "$3"; }
+
+on_err() {
+  # A failing command substitution reports in its own subshell; the parent reports once.
+  ((BASH_SUBSHELL == 0)) || exit 1
+  finish 1 "internal error at line $1 (see $(tilde "$LOG_FILE"))"
+}
+
+rotate() {
+  local file=$1 size
+  [[ -f $file ]] || return 0
+  size="$(stat -c %s -- "$file" 2>/dev/null || printf '0')"
+  if ((size > MAX_LOG_BYTES)); then
+    mv -f -- "$file" "$file.1"
+  fi
+}
+
+acquire_lock() {
+  command -v flock >/dev/null 2>&1 || return 0
+  exec {lock_fd}>"$RF_DAILY_HOME/lock"
+  flock -n "$lock_fd" || die "another rf-daily is running"
+}
+
+# --------------------------------------------------------------- 0 setup ---
+check_setup() {
+  command -v git >/dev/null 2>&1 || stop 1 "setup" "git is not installed (pkg install git)"
+  command -v "$PYTHON" >/dev/null 2>&1 || stop 1 "setup" "$PYTHON is not installed (pkg install python)"
+  g rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+    || stop 1 "origin" "$RF_REPO_DIR is not a git checkout (set RF_REPO_DIR)"
+  # The configured URL, not `git remote get-url` (which expands insteadOf rewrites).
+  local url normalized expected
+  url="$(g config --get remote.origin.url 2>/dev/null || true)"
+  normalized="$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]' | sed -E 's#^(https?://|ssh://)?([^/@]*@)?##; s#^github\.com[:/]#github.com/#; s#\.git$##; s#/+$##')"
+  expected="github.com/${EXPECTED_REPO,,}"
+  [[ $url =~ ^https?://[^/]*@ ]] && stop 1 "origin" "origin URL embeds a credential; use a credential helper instead"
+  [[ $normalized == "$expected" ]] || stop 1 "origin" "origin is '$url', expected https://github.com/$EXPECTED_REPO"
+  ok "origin" "$expected"
+
+  [[ -f $RF_DATA_DIR/ledger.db ]] \
+    || stop 1 "ledger" "no ledger at $(tilde "$RF_DATA_DIR")/ledger.db (set RF_DATA_DIR)"
+  case ${RF_REQUIRE_SEALED_KEYS,,} in
+    1|true|yes|on)
+      if [[ -n ${RF_KEY_PASSPHRASE_FILE:-} ]]; then
+        [[ -r $RF_KEY_PASSPHRASE_FILE ]] \
+          || stop 1 "keys" "passphrase file $(tilde "$RF_KEY_PASSPHRASE_FILE") is not readable"
+      elif [[ -z ${RF_KEY_PASSPHRASE:-} ]]; then
+        stop 1 "keys" "sealed keys need RF_KEY_PASSPHRASE_FILE; none set and ~/.rightsframes/secrets/rf_key_passphrase does not exist"
+      fi ;;
+  esac
+}
+
+# --------------------------------------------------------- 1 GitHub copy ---
+fetch_published() {
+  local ref="refs/remotes/origin/$RF_DAILY_BRANCH" rc=0
+  gnet ls-remote --exit-code origin "refs/heads/$RF_DAILY_BRANCH" >/dev/null 2>>"$LOG_FILE" || rc=$?
+  case $rc in
+    0)
+      if gnet fetch -q --no-tags origin "+refs/heads/$RF_DAILY_BRANCH:$ref" 2>>"$LOG_FILE"; then
+        ONLINE=1
+      fi ;;
+    2) ONLINE=1 ;;
+  esac
+  REMOTE_TIP="$(g rev-parse -q --verify "$ref^{commit}" 2>/dev/null || true)"
+  if ((ONLINE)) && ((rc == 2)); then
+    if [[ -n $REMOTE_TIP ]]; then
+      warn "github" "$RF_DAILY_BRANCH is gone from GitHub; republishing from the last fetched copy"
+      ATTENTION+=("$RF_DAILY_BRANCH was missing on GitHub and is being republished")
+    else
+      note "github" "$RF_DAILY_BRANCH does not exist yet; this run creates it"
+    fi
+  elif ((ONLINE)); then
+    ok "github" "$RF_DAILY_BRANCH at ${REMOTE_TIP:0:12}"
+  elif [[ -n $REMOTE_TIP ]]; then
+    warn "github" "GitHub unreachable; checking against the copy fetched $(g log -1 --format=%cr "$REMOTE_TIP")"
+  else
+    warn "github" "GitHub unreachable and $RF_DAILY_BRANCH never fetched; nothing to check against"
+  fi
+  if [[ -n $REMOTE_TIP ]] && ! g cat-file -e "$REMOTE_TIP:$PINS_NAME" 2>/dev/null; then
+    stop 4 "github" "$RF_DAILY_BRANCH has no $PINS_NAME; it was not written by rf-daily, so nothing is pushed over it"
+  fi
+}
+
+# ------------------------------------------------------------ 2 pins file ---
+check_pins() {
+  local shown checkout_pins="$RF_REPO_DIR/pins/$PINS_NAME" tmp
+  shown="$(tilde "$RF_PINS_FILE")"
+  if [[ ! -s $RF_PINS_FILE ]]; then
+    mkdir -p -- "$(dirname -- "$RF_PINS_FILE")"
+    tmp="$RF_PINS_FILE.tmp.$$"
+    if [[ -n $REMOTE_TIP ]]; then
+      g cat-file blob "$REMOTE_TIP:$PINS_NAME" >"$tmp"
+      mv -f -- "$tmp" "$RF_PINS_FILE"
+      warn "pins" "$shown was missing; restored $(count_pins "$RF_PINS_FILE") pin(s) from GitHub"
+    elif [[ -s $checkout_pins ]]; then
+      cp -- "$checkout_pins" "$tmp"
+      mv -f -- "$tmp" "$RF_PINS_FILE"
+      note "pins" "started $shown from $(tilde "$checkout_pins")"
+    else
+      note "pins" "no pins yet; this run writes the first"
+    fi
+  fi
+  PINS_LOCAL="$(count_pins "$RF_PINS_FILE")"
+  if [[ -z $REMOTE_TIP ]]; then
+    ok "pins" "$shown: $PINS_LOCAL pin(s)"
+    return 0
+  fi
+  local rsize lsize rsum lsum
+  rsize="$(g cat-file -s "$REMOTE_TIP:$PINS_NAME")"
+  lsize="$(stat -c %s -- "$RF_PINS_FILE" 2>/dev/null || printf '0')"
+  rsum="$(g cat-file blob "$REMOTE_TIP:$PINS_NAME" | sha256sum | cut -d' ' -f1)"
+  lsum="$(head -c "$rsize" -- "$RF_PINS_FILE" 2>/dev/null | sha256sum | cut -d' ' -f1)"
+  PINS_GITHUB="$(g cat-file blob "$REMOTE_TIP:$PINS_NAME" | grep -c .)" || PINS_GITHUB=0
+  if ((lsize < rsize)) || [[ $lsum != "$rsum" ]]; then
+    local why="$shown ($PINS_LOCAL pin(s)) does not extend GitHub's copy ($PINS_GITHUB pin(s)): rewritten or truncated; nothing anchored or pushed"
+    ATTENTION+=("pins file does not extend the copy on GitHub")
+    bad "pins" "$why"
+    printf '             compare: git -C %s show origin/%s:%s | diff - %s\n' \
+      "$(tilde "$RF_REPO_DIR")" "$RF_DAILY_BRANCH" "$PINS_NAME" "$shown"
+    finish 4 "$why"
+  fi
+  ok "pins" "$shown: $PINS_LOCAL pin(s), extends GitHub's $PINS_GITHUB"
+}
+
+# --------------------------------------------------------------- 3 ledger ---
+check_ledger() {
+  local out rc=0 trust
+  out="$(cd "$CODE_DIR" && "$PYTHON" tools/rf_pin_anchor.py check --pins "$RF_PINS_FILE" 2>&1)" || rc=$?
+  printf '%s\n' "$out" | sed 's/^/  check: /' >>"$LOG_FILE"
+  if ((rc != 0 && rc != 10)); then
+    ATTENTION+=("ledger does not verify against the pins")
+    stop 4 "ledger" "does not verify: $(reason "$out"); nothing anchored or pushed"
+  fi
+  trust="$(printf '%s\n' "$out" | sed -n 's/^trust_level: //p')"
+  ok "ledger" "verifies against $PINS_LOCAL pin(s) (${trust:-unknown})"
+}
+
+# --------------------------------------------------------------- 4 attest ---
+run_attest() {
+  local out rc=0 fails
+  out="$("$BASH" "$CODE_DIR/termux/rf-attest.sh" --repo "$RF_REPO_DIR" --data-dir "$RF_DATA_DIR" \
+    --pins "$RF_PINS_FILE" --record 2>&1)" || rc=$?
+  printf '%s\n' "$out" | sed 's/^/  attest: /' >>"$LOG_FILE"
+  ATTEST_SUMMARY="$(printf '%s\n' "$out" | sed -n 's/^── \(.* skip\) ──$/\1/p')"
+  ATTEST_ENTRY="$(printf '%s\n' "$out" | sed -n 's/.*recorded as ledger entry #\([0-9][0-9]*\).*/\1/p')"
+  fails="$(printf '%s\n' "$out" | grep '✖' || true)"
+  if [[ -n $ATTEST_ENTRY ]]; then
+    ok "attest" "${ATTEST_SUMMARY:-done}; recorded as ledger entry #$ATTEST_ENTRY"
+  else
+    bad "attest" "${ATTEST_SUMMARY:-rf-attest exited $rc}; not recorded"
+    ATTENTION+=("attestation was not recorded (rf-attest exit $rc)")
+  fi
+  if [[ -n $fails ]]; then
+    printf '%s\n' "$fails" | sed 's/^ */             /'
+    while IFS= read -r line; do
+      line="$(printf '%s' "$line" | sed -E 's/^ *✖ *//; s/  +/ /g')"
+      ATTENTION+=("attest: $line")
+    done <<<"$fails"
+  fi
+}
+
+# --------------------------------------------------------- 5 anchor, pin ---
+anchor_and_pin() {
+  local out rc=0
+  out="$(cd "$CODE_DIR" && "$PYTHON" tools/rf_pin_anchor.py pin --create-anchor --pins "$RF_PINS_FILE" 2>&1)" || rc=$?
+  printf '%s\n' "$out" | sed 's/^/  pin: /' >>"$LOG_FILE"
+  if ((rc != 0)); then
+    ATTENTION+=("anchor or pin failed")
+    stop 4 "anchor" "anchor or pin failed: $(reason "$out") (see $(tilde "$LOG_FILE"))"
+  fi
+  SEQ="$(printf '%s\n' "$out" | sed -n 's/^seq: \([0-9][0-9]*\)$/\1/p')"
+  LEDGER_COUNT="$(printf '%s\n' "$out" | sed -n 's/^ledger_count: \([0-9][0-9]*\)$/\1/p')"
+  PINS_LOCAL="$(count_pins "$RF_PINS_FILE")"
+  ok "anchor" "#${SEQ:-?} signed over ${LEDGER_COUNT:-?} ledger entries and pinned"
+}
+
+# -------------------------------------------------------------- 6 publish ---
+ensure_identity() {
+  g config --get user.email >/dev/null 2>&1 && return 0
+  [[ -n ${GIT_COMMITTER_EMAIL:-} ]] && return 0
+  export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-rf-daily}" GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME:-rf-daily}"
+  export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-rf-daily@node.invalid}" GIT_COMMITTER_EMAIL="rf-daily@node.invalid"
+}
+
+publish() {
+  local blob tree remote_tree="" commit delay pushed=0
+  blob="$(g hash-object -w -- "$RF_PINS_FILE")"
+  tree="$(printf '100644 blob %s\t%s\n' "$blob" "$PINS_NAME" | g mktree)"
+  [[ -n $REMOTE_TIP ]] && remote_tree="$(g rev-parse "$REMOTE_TIP^{tree}")"
+  if [[ $tree == "$remote_tree" ]]; then
+    ok "published" "GitHub already has these $PINS_LOCAL pin(s)"
+    return 0
+  fi
+  ensure_identity
+  local -a parents=()
+  [[ -n $REMOTE_TIP ]] && parents=(-p "$REMOTE_TIP")
+  commit="$(printf 'pins: node anchor #%s\n\nledger_count: %s\npins: %s\nrf-daily %s\n' \
+    "${SEQ:-?}" "${LEDGER_COUNT:-?}" "$PINS_LOCAL" "$RF_DAILY_VERSION" | g commit-tree "$tree" "${parents[@]}")"
+  for delay in 0 $RF_DAILY_RETRY_DELAYS; do
+    if ((delay > 0)); then
+      note "push" "retrying in ${delay}s"
+      sleep "$delay"
+    fi
+    # A plain push: GitHub refuses anything but a fast-forward, and rf-daily never forces.
+    if gnet push -q origin "$commit:refs/heads/$RF_DAILY_BRANCH" >>"$LOG_FILE" 2>&1; then
+      pushed=1
+      break
+    fi
+  done
+  if ((pushed == 0)); then
+    ATTENTION+=("pins not pushed to GitHub; the next run retries")
+    stop 5 "published" "push to $RF_DAILY_BRANCH failed (see $(tilde "$LOG_FILE")); pin #${SEQ:-?} is kept on the phone and goes out with the next run"
+  fi
+  g update-ref "refs/remotes/origin/$RF_DAILY_BRANCH" "$commit"
+  PUBLISHED="$commit"
+  PINS_GITHUB="$PINS_LOCAL"
+  ok "published" "$RF_DAILY_BRANCH ${commit:0:12} ($PINS_LOCAL pin(s), fast-forward)"
+}
+
+do_run() {
+  acquire_lock
+  rotate "$LOG_FILE"
+  rotate "$CRON_OUT"
+  trap 'on_err $LINENO' ERR
+  printf '%s\n' "── RightsFrames daily $RF_DAILY_VERSION ── $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+  log "START rf-daily $RF_DAILY_VERSION data=$RF_DATA_DIR pins=$RF_PINS_FILE repo=$RF_REPO_DIR"
+  check_setup
+  fetch_published
+  check_pins
+  check_ledger
+  run_attest
+  anchor_and_pin
+  publish
+  if ((${#ATTENTION[@]})); then
+    finish 4 "anchor #${SEQ:-?} published; ${ATTENTION[0]}"
+  fi
+  finish 0 "anchor #${SEQ:-?} published"
+}
+
+# ---------------------------------------------------------------- status ---
+do_status() {
+  printf '%s\n' "── RightsFrames daily $RF_DAILY_VERSION ── status"
+  if [[ -f $STATUS_FILE ]] && command -v "$PYTHON" >/dev/null 2>&1; then
+    "$PYTHON" -c "$PY_SHOW" "$STATUS_FILE" || warn "last run" "$(tilde "$STATUS_FILE") is unreadable"
+  else
+    note "last run" "none yet"
+  fi
+  local line
+  line="$( (crontab -l 2>/dev/null || true) | grep -E -- "$OURS_CRON_RE" | sed -n '1p' || true)"
+  if [[ -n $line ]]; then ok "schedule" "$(printf '%s' "$line" | awk '{print $1, $2, $3, $4, $5}') (cron)"; else warn "schedule" "not scheduled; run: bash $(tilde "$SELF") --install"; fi
+  if pgrep -x crond >/dev/null 2>&1; then ok "crond" "running"; else warn "crond" "not running; run: sv-enable crond"; fi
+  local tip=""
+  tip="$(g rev-parse -q --verify "refs/remotes/origin/$RF_DAILY_BRANCH^{commit}" 2>/dev/null || true)"
+  printf '  %-12s %s: %s pin(s)\n' "pins" "$(tilde "$RF_PINS_FILE")" "$(count_pins "$RF_PINS_FILE")"
+  if [[ -n $tip ]]; then
+    printf '  %-12s %s %s, %s\n' "github" "$RF_DAILY_BRANCH" "${tip:0:12}" "$(g log -1 --format=%cr "$tip")"
+  fi
+}
+
+# --------------------------------------------------------------- install ---
+start_crond() {
+  if pgrep -x crond >/dev/null 2>&1; then ok "crond" "running"; return 0; fi
+  if command -v sv-enable >/dev/null 2>&1 && sv-enable crond >/dev/null 2>&1; then
+    sleep 1
+    pgrep -x crond >/dev/null 2>&1 && { ok "crond" "enabled with termux-services"; return 0; }
+  fi
+  if command -v crond >/dev/null 2>&1 && crond >/dev/null 2>&1; then
+    ok "crond" "started; restart Termux once so termux-services keeps it running"
+    return 0
+  fi
+  warn "crond" "not running; restart Termux, then run: sv-enable crond"
+}
+
+do_install() {
+  local link_dir="$PREFIX/bin"
+  [[ -d $link_dir && -w $link_dir ]] || link_dir="$HOME/bin"
+  mkdir -p -- "$link_dir"
+  ln -sfn -- "$SELF" "$link_dir/rf-daily"
+  chmod 0700 -- "$SELF"
+  ok "installed" "$link_dir/rf-daily -> $SELF (updates with every pull)"
+  [[ :$PATH: == *":$link_dir:"* ]] || warn "PATH" "add $link_dir to PATH"
+
+  if ! command -v crontab >/dev/null 2>&1; then
+    command -v pkg >/dev/null 2>&1 || die "crontab not found (install cronie)"
+    note "cron" "installing cronie and termux-services"
+    pkg install -y cronie termux-services >/dev/null || die "pkg install cronie termux-services failed"
+    hash -r
+    command -v crontab >/dev/null 2>&1 || die "crontab still not found after installing cronie"
+  fi
+
+  local job="$RF_DAILY_SCHEDULE $BASH $SELF >>$CRON_OUT 2>&1 $CRON_TAG"
+  [[ $job != *%* ]] || die "a path contains %, which cron cannot run"
+  # Read the whole crontab before writing it back. Only this script's own line is
+  # replaced; every other job is kept as it is, and the old crontab is saved first.
+  local previous others kept backup
+  previous="$(crontab -l 2>/dev/null || true)"
+  if [[ -n $previous ]]; then
+    backup="$RF_DAILY_HOME/crontab.before-$(date -u +%Y%m%dT%H%M%SZ)"
+    printf '%s\n' "$previous" >"$backup"
+  fi
+  others="$(printf '%s\n' "$previous" | grep -vE -- "$OURS_CRON_RE" | grep -v '^$' || true)"
+  { if [[ -n $others ]]; then printf '%s\n' "$others"; fi; printf '%s\n' "$job"; } | crontab - \
+    || die "crontab could not be written"
+  ok "schedule" "$RF_DAILY_SCHEDULE (cron, phone's local time)"
+  kept="$(printf '%s\n' "$others" | grep -cvE '^(#|$)' || true)"
+  if [[ -n ${backup:-} ]]; then
+    note "cron" "kept ${kept:-0} other job(s); previous crontab saved to $(tilde "$backup")"
+  fi
+  start_crond
+
+  # Interactive rf-attest should check the same pins file the daily job keeps.
+  local rc_file="$HOME/.bashrc" value=$RF_PINS_FILE
+  [[ $value == "$HOME"/* ]] && value="\$HOME/${value#"$HOME"/}"
+  if [[ -f $rc_file ]]; then
+    sed -i -E "/$OURS_RC_RE/d" "$rc_file"
+  fi
+  printf 'export RF_PINS_FILE="%s" %s\n' "$value" "$CRON_TAG" >>"$rc_file"
+  ok "bashrc" "RF_PINS_FILE=$(tilde "$RF_PINS_FILE") (open a new shell or: source ~/.bashrc)"
+}
+
+# ------------------------------------------------------------------ main ---
+mkdir -p -- "$RF_DAILY_HOME"
+case $MODE in
+  install) do_install ;;
+  status) do_status ;;
+  run) do_run ;;
+esac
