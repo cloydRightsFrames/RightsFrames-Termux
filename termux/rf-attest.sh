@@ -44,7 +44,7 @@
 set -Eeuo pipefail
 umask 077
 
-readonly RF_ATTEST_VERSION="1.0.0"
+readonly RF_ATTEST_VERSION="1.1.0"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly REPORT_SCHEMA="rf.node-attestation.v1"
 
@@ -197,8 +197,10 @@ check_checkout() {
     age=$(( (NOW - $(mtime "$git_dir/FETCH_HEAD")) / 86400 ))
     when=", fetched ${age}d ago"
   fi
+  local branch
+  branch="$(g symbolic-ref --short -q HEAD 2>/dev/null || printf 'detached HEAD')"
   if ((ahead > 0)); then
-    warn checkout.current "$ahead local commit(s) not on origin/$RF_ATTEST_BRANCH (HEAD $head$when)"
+    warn checkout.current "$ahead commit(s) on $branch not yet on origin/$RF_ATTEST_BRANCH (HEAD $head$when)"
   elif ((behind > 0)); then
     warn checkout.current "$behind commit(s) behind origin/$RF_ATTEST_BRANCH$when; run rf-sync"
   elif [[ -n $age ]] && ((age > RF_ATTEST_MAX_AGE_DAYS)); then
@@ -388,7 +390,7 @@ check_ledger() {
     return 0
   fi
   if [[ ! -d $RF_DATA_DIR ]]; then
-    fail ledger.integrity "data dir $(tilde "$RF_DATA_DIR") does not exist"
+    fail ledger.integrity "data dir $(tilde "$RF_DATA_DIR") does not exist; point RF_DATA_DIR at the directory that holds ledger.db"
     for id in "${LEDGER_IDS[@]:1}"; do skip "$id" "no data dir"; done
     return 0
   fi
@@ -435,9 +437,9 @@ readonly CREDENTIAL_VARS=(ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_ADMIN
 
 check_secrets() {
   section "Secrets"
-  local -a files=() findings=()
+  local -a files=() exposed=() findings=()
   local -A seen=()
-  local f name i line mode severe=0
+  local f name i line mode why
   shopt -s nullglob
   for f in "$HOME"/.bashrc "$HOME"/.bash_profile "$HOME"/.bash_login "$HOME"/.profile \
            "$HOME"/.zshrc "$HOME"/.zprofile "$HOME"/.zshenv "$HOME"/.git-credentials "$HOME"/.netrc \
@@ -456,27 +458,37 @@ check_secrets() {
       while IFS= read -r line; do
         [[ -n $line && -z ${seen[$f:$line]:-} ]] || continue
         seen[$f:$line]=1
-        findings+=("$(tilde "$f"):$line ${SECRET_KINDS[i]}")
+        # Exposed: already written to a log (shell history) or readable by others.
         name="${f##*/}"
         mode="$(stat -c %a -- "$f" 2>/dev/null || printf '0')"
-        if [[ " ${HISTORY_FILES[*]} " == *" $name "* ]] || (( (8#$mode & 8#077) != 0 )); then
-          severe=1
+        why=""
+        if [[ " ${HISTORY_FILES[*]} " == *" $name "* ]]; then
+          why=" [shell history]"
+        elif (( (8#$mode & 8#077) != 0 )); then
+          why=" [mode $mode]"
+        fi
+        if [[ -n $why ]]; then
+          exposed+=("$(tilde "$f"):$line ${SECRET_KINDS[i]}$why")
+        else
+          findings+=("$(tilde "$f"):$line ${SECRET_KINDS[i]}")
         fi
       done < <(grep -naE -e "${SECRET_RES[i]}" -- "$f" 2>/dev/null | cut -d: -f1 || true)
     done
   done
 
-  if ((${#findings[@]} == 0)); then
+  local total=$(( ${#exposed[@]} + ${#findings[@]} ))
+  if ((total == 0)); then
     pass secrets.files "no plaintext credentials in ${#files[@]} shell, boot, service and .env file(s)"
   else
+    # Exposed findings first, so the cap of five never hides one.
     local shown
+    findings=(${exposed[@]+"${exposed[@]}"} ${findings[@]+"${findings[@]}"})
     shown="$(printf '%s\n' "${findings[@]:0:5}" | paste -sd ',' - | sed 's/,/, /g')"
-    ((${#findings[@]} > 5)) && shown+=", +$(( ${#findings[@]} - 5 )) more"
-    local advice="keep credentials in owner-only files outside shell start-up files"
-    if ((severe)); then
-      fail secrets.files "${#findings[@]} plaintext credential(s) in shell history or files others can read: $shown; revoke and reissue them, then $advice"
+    ((total > 5)) && shown+=", +$(( total - 5 )) more"
+    if ((${#exposed[@]} > 0)); then
+      fail secrets.files "$total plaintext credential(s), ${#exposed[@]} exposed: $shown; revoke and reissue the exposed ones (marked), and keep the rest in owner-only files outside shell start-up files"
     else
-      warn secrets.files "${#findings[@]} plaintext credential(s): $shown; $advice, and prefer short-lived keys"
+      warn secrets.files "$total plaintext credential(s) in owner-only files: $shown; keep them out of shell start-up files and prefer short-lived keys"
     fi
   fi
 
@@ -519,21 +531,30 @@ check_termux() {
     skip termux.packages "no Termux package database under $PREFIX"
   fi
 
-  local cfg="$PREFIX/etc/ssh/sshd_config" pw empty includes=""
+  local cfg="$PREFIX/etc/ssh/sshd_config" pw="" empty="" effective="" source=""
   if [[ ! -f $cfg ]]; then
     skip termux.sshd "OpenSSH server not installed"
     return 0
   fi
-  # sshd uses the first value it reads for a keyword; Match blocks are per-connection.
-  pw="$(awk 'tolower($1)=="match"{exit} tolower($1)=="passwordauthentication"{print tolower($2); exit}' "$cfg" 2>/dev/null || true)"
-  empty="$(awk 'tolower($1)=="match"{exit} tolower($1)=="permitemptypasswords"{print tolower($2); exit}' "$cfg" 2>/dev/null || true)"
-  grep -qiE '^[[:space:]]*include[[:space:]]' "$cfg" && includes=" (Include files not inspected)"
+  # Prefer sshd's own view (`sshd -T`): it follows Include files and applies defaults.
+  if command -v sshd >/dev/null 2>&1 && effective="$(sshd -T -f "$cfg" 2>/dev/null)"; then
+    pw="$(printf '%s\n' "$effective" | awk '$1=="passwordauthentication"{print $2; exit}')"
+    empty="$(printf '%s\n' "$effective" | awk '$1=="permitemptypasswords"{print $2; exit}')"
+    [[ -n $pw ]] && source="sshd -T"
+  fi
+  if [[ -z $source ]]; then
+    # sshd uses the first value it reads for a keyword; Match blocks are per-connection.
+    pw="$(awk 'tolower($1)=="match"{exit} tolower($1)=="passwordauthentication"{print tolower($2); exit}' "$cfg" 2>/dev/null || true)"
+    empty="$(awk 'tolower($1)=="match"{exit} tolower($1)=="permitemptypasswords"{print tolower($2); exit}' "$cfg" 2>/dev/null || true)"
+    source="$(tilde "$cfg")"
+    grep -qiE '^[[:space:]]*include[[:space:]]' "$cfg" && source+="; Include files not inspected"
+  fi
   if [[ $empty == yes ]]; then
-    fail termux.sshd "PermitEmptyPasswords yes in $(tilde "$cfg")$includes"
+    fail termux.sshd "empty passwords accepted (PermitEmptyPasswords yes, from $source)"
   elif [[ $pw == no ]]; then
-    pass termux.sshd "key-only logins (PasswordAuthentication no)$includes"
+    pass termux.sshd "key-only logins (PasswordAuthentication no, from $source)"
   else
-    warn termux.sshd "password logins allowed (PasswordAuthentication ${pw:-yes by default}); after installing your key set PasswordAuthentication no in $(tilde "$cfg")$includes"
+    warn termux.sshd "password logins allowed (PasswordAuthentication ${pw:-yes by default}, from $source); once your key works, put PasswordAuthentication no at the top of $(tilde "$cfg") (sshd keeps the first value it reads) and restart sshd"
   fi
 }
 

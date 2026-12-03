@@ -79,6 +79,8 @@ class Node:
             GIT_COMMITTER_NAME='node', GIT_COMMITTER_EMAIL='node@example.invalid',
             RF_PQ_SIGNING='off', RF_DATA_DIR=str(self.data), RF_PINS_FILE=str(self.pins),
             RF_REPO_DIR=str(self.repo))
+        # sshd -T reads host keys; a failing stand-in makes the config-file fallback the default.
+        self.stub('sshd', 'exit 1\n')
         self.repo.mkdir()
         self.git('init', '-q', '-b', 'main')
         (self.repo / 'README.md').write_text('node\n')
@@ -186,7 +188,11 @@ def test_credentials_are_reported_by_location_and_never_by_value(node):
     assert proc.returncode == 4
     detail = checks['secrets.files']['detail']
     assert checks['secrets.files']['status'] == 'fail'
-    assert '~/.bash_history:2 github_token' in detail
+    assert '~/.bash_history:2 github_token [shell history]' in detail
+    assert '~/app/.env:1 aws_access_key [mode 644]' in detail
+    assert '~/.bashrc:3 anthropic_api_key' in detail and '~/.bashrc:3 anthropic_api_key [' not in detail
+    assert detail.index('[shell history]') < detail.index('~/.bashrc:3'), 'exposed findings first'
+    assert '4 plaintext credential(s), 3 exposed' in detail
     assert '~/app/.env:1 aws_access_key' in detail and '~/app/.env:2 url_password' in detail
     assert detail.count('~/.bash_history:2') == 1, 'one finding per line'
     assert checks['secrets.environment']['status'] == 'warn'
@@ -208,7 +214,7 @@ def test_group_readable_credential_file_fails_and_variable_references_do_not_cou
     proc, _, checks = node.attest()
     assert proc.returncode == 4
     assert checks['secrets.files']['status'] == 'fail'
-    assert '~/.profile:1 inline_passphrase' in checks['secrets.files']['detail']
+    assert '~/.profile:1 inline_passphrase [mode 644]' in checks['secrets.files']['detail']
 
 
 def test_record_appends_the_digest_of_the_saved_report(node):
@@ -319,6 +325,12 @@ def test_checkout_origin_credentials_and_drift(node):
     assert checks['checkout.current']['status'] == 'warn'
     assert '1 commit(s) behind' in checks['checkout.current']['detail']
 
+    node.git('checkout', '-q', '-b', 'feature')
+    node.git('commit', '-q', '-am', 'feature work')
+    _, _, checks = node.attest()
+    assert checks['checkout.current']['status'] == 'warn'
+    assert '1 commit(s) on feature not yet on origin/main' in checks['checkout.current']['detail']
+
 
 @pytest.mark.parametrize('config, expected', [
     ('PasswordAuthentication no\n', 'pass'),
@@ -333,6 +345,20 @@ def test_sshd_configuration(node, config, expected):
     cfg.write_text(config)
     _, _, checks = node.attest()
     assert checks['termux.sshd']['status'] == expected
+
+
+@pytest.mark.parametrize('effective, expected', [('no', 'pass'), ('yes', 'warn')])
+def test_sshd_effective_configuration_wins_over_the_file(node, effective, expected):
+    cfg = node.prefix / 'etc' / 'ssh' / 'sshd_config'
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text('Include sshd_config.d/*.conf\nPasswordAuthentication yes\n' if effective == 'no'
+                   else 'PasswordAuthentication no\n')
+    node.stub('sshd', f'[ "$1" = -T ] && [ "$3" = "{cfg}" ] || exit 1\n'
+                      f'echo "port 8022"\necho "passwordauthentication {effective}"\n'
+                      'echo "permitemptypasswords no"\n')
+    _, _, checks = node.attest()
+    assert checks['termux.sshd']['status'] == expected
+    assert 'from sshd -T' in checks['termux.sshd']['detail']
 
 
 def test_package_freshness_and_pending_upgrades(node):
