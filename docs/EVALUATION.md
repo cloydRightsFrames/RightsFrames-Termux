@@ -21,6 +21,7 @@ third party can verify offline, without trusting the operator.
 | Inclusion receipts | `core/rf_receipt.py`, `tools/rf_export_receipt.py` | `rf.receipt.v1`: proves one entry without the rest |
 | Consistency proofs | `core/rf_consistency.py`, `tools/rf_export_consistency.py` | `rf.consistency.v1`: proves a later anchor only appended to an earlier one, with no entries |
 | Key sealing | `core/rf_keyseal.py`, `tools/rf_seal_keys.py` | `rf.sealed-key.v1`: private keys encrypted at rest |
+| Live record check | `tools/rf_buyer_check.py`, `tools/rf-buyer-check.ps1` | Verifies the node's published daily pins and proofs (`rf-node-pins`) and writes a report |
 | Fuzz targets | `fuzz/`, `.github/workflows/fuzz.yml` | Atheris / libFuzzer runs of the verifier's parsers and of both Merkle implementations |
 | Release provenance | `.github/workflows/slsa-build-l3.yml`, `tools/verify_release_external.sh` | Reproducible release tarball with SLSA provenance |
 
@@ -101,24 +102,37 @@ Strict flags for auditors:
    post-quantum and receipt checks are skipped (eight expectations). Exit status 0 means all held. `--keep DIR` keeps every
    forged bundle for inspection.
 
-2. **Full test suite**:
+2. **The live record** (under a minute): the Termux node publishes a pin and an
+   append-only proof every day to the `rf-node-pins` branch. From a clone:
+
+       powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1      # Windows
+       python tools/rf_buyer_check.py                                         # elsewhere
+
+   Checks that the branch was only ever appended to and verifies every proof pinned to
+   both of its anchors. Reports the unbroken run of daily proofs and the days its signed
+   anchor times cover, reads GitHub's public rules for the branch, and runs the demo
+   above. Writes `.rf-buyer-check/rf-buyer-report.html`. Keep the `--since <tip>`
+   command it prints, and run it at your next review: it fails if anything published up
+   to now was rewritten in between.
+
+3. **Full test suite**:
 
        python -m pip install --require-hashes -r core/requirements.txt -r core/requirements-test.txt
        python -m pytest -q
 
    CI runs the same suite on Ubuntu and Windows (`.github/workflows/verify.yml`).
 
-3. **Coverage**:
+4. **Coverage**:
 
        python -m pip install coverage
        python -m coverage run --source=core,verifier,cli,enterprise,tools -m pytest -q
        python -m coverage report
 
-4. **Release provenance**: follow [EXTERNAL-VERIFICATION.md](EXTERNAL-VERIFICATION.md)
+5. **Release provenance**: follow [EXTERNAL-VERIFICATION.md](EXTERNAL-VERIFICATION.md)
    to verify a release tarball's attestation, checksum, tag object, and
    byte-for-byte reproduction from the public source tree.
 
-5. **Bundle format**: [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md).
+6. **Bundle format**: [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md).
    The verifier, receipts and consistency proofs included, is under 900 lines and can be re-implemented independently.
 
 ## Known limitations

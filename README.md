@@ -31,6 +31,32 @@ edited entry, a quantum-forged receipt and an attacker ledger's receipt are
 rejected. Exit status 0 means every expectation held. See [docs/EVALUATION.md](docs/EVALUATION.md) for the
 threat model, verification paths, and known limitations.
 
+## Check the Live Record (one command)
+
+The demo attacks a ledger it has just made. This checks the real one. Every day the
+Termux node publishes a pin and an append-only proof to the `rf-node-pins` branch, and
+anyone can verify the whole run from a clone of this repository:
+
+    # Windows (PowerShell): installs Python's cryptography package privately, opens a report
+    powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1
+
+    # Linux, macOS, Termux
+    python -m pip install --require-hashes -r tools/requirements-buyer-check.txt
+    python tools/rf_buyer_check.py
+
+The check confirms that the branch was only ever appended to: one root, no merges, the
+pins only grew, and no proof was changed or removed. It verifies every proof with
+`verifier/rf_verify.py`, pinned to both of the proof's anchors (Ed25519 + ML-DSA-65,
+RFC 9162 consistency). It then reports the unbroken run and the days its signed anchor
+times cover. It also reads GitHub's public rules for the branch and runs the tamper
+demo. It writes `.rf-buyer-check/rf-buyer-report.html` and `.json`. No ledger entry is
+needed or disclosed.
+
+It ends with a `--since <tip>` command. Run that later to show that nothing published
+up to the first check was rewritten in between. Anchor times come from the node's own
+clock (see Honest Limitations). Exit status: 0 verified, 1 failed or nothing to verify
+yet, 2 could not run.
+
 ## Commercial Pilot
 
 A fixed-price, 30-day pilot puts RightsFrames on one of your AI-agent or
@@ -250,8 +276,9 @@ remain what detects rewritten history.
 
 `termux/rf-daily.sh` runs once a day from cron. It records an attestation in the ledger,
 signs an anchor that covers it, pins the anchor, and pushes the pins file to the
-`rf-node-pins` branch of this repository on GitHub. That copy grows by one pin a day and
-lives off the phone. Each run:
+`rf-node-pins` branch of this repository on GitHub. It also pushes the proof that the
+newly signed ledger is the previous one with entries appended. That record grows by one
+pin and one proof a day and lives off the phone. Each run:
 
 1. fetches `rf-node-pins` and stops unless the phone's pins file extends GitHub's copy
    byte for byte. A missing file is restored from GitHub; the first run starts from
@@ -260,9 +287,14 @@ lives off the phone. Each run:
 3. runs `rf-attest --record`. A failing check is reported, and the day is still
    anchored;
 4. appends an audit entry, signs a new anchor and pins it;
-5. commits the pins file to `rf-node-pins` as a fast-forward of GitHub's copy, never
-   forced, and pushes it with retries. A pin that could not be pushed is kept and goes
-   out with the next run.
+5. exports the `rf.consistency.v1` proof from the previous pin to the new one with
+   `tools/rf_pin_proofs.py` and checks it with the independent verifier, pinned to both
+   anchors. A proof holds two signed anchors and two public keys, and no ledger entry.
+   Published proofs are never redone. A proof that fails is held back, reported, and
+   exported again by the next run. Ed25519-only anchors cannot be proven and are skipped;
+6. commits the pins file, `proofs/` and a README to `rf-node-pins` as a fast-forward
+   of GitHub's copy, never forced, and pushes it with retries. Anything that could not
+   be pushed is kept and goes out with the next run.
 
 Cron reads none of `~/.bashrc`, so the defaults match the node's layout:
 `~/rightsframes-data`, `~/.rightsframes/secrets/rf_key_passphrase`, sealed keys required,
@@ -271,10 +303,10 @@ that file in `~/.bashrc`, so interactive `rf-attest` checks the same pins.
 
     bash ~/RightsFrames-Termux/termux/rf-daily.sh --install   # once: rf-daily command, cron job at 03:17
     rf-daily                                                   # run now
-    rf-daily status                                            # last run, schedule, crond, pins
+    rf-daily status                                            # last run, schedule, crond, pins, proofs
 
-Exit codes: 0 done, 4 needs attention (pins or ledger refused, or an attestation
-failure), 5 anchored and pinned on the phone but not pushed, 1 usage or setup error. A
+Exit codes: 0 done, 4 needs attention (pins or ledger refused, a proof that did not
+verify, or an attestation failure), 5 anchored and pinned on the phone but not pushed, 1 usage or setup error. A
 non-zero run also posts a Termux:API notification.
 
 A repository ruleset that blocks force-pushes and deletion on `rf-node-pins` makes the
@@ -291,7 +323,9 @@ who holds the operator's signing keys (and, for sealed keys, the passphrase)
 can rewrite history consistently; only
 anchor hashes pinned outside the operator's infrastructure (`pins/`,
 `--pin-anchor`) detect that. Entries written after the newest anchor are not
-covered by any signature until the next anchor. No third-party security
+covered by any signature until the next anchor. Anchor times, including the
+days reported by `tools/rf_buyer_check.py`, come from the node's own clock,
+not from an independent timestamping authority. No third-party security
 audit has been performed yet; [docs/INDEPENDENT-REVIEW-SCOPE.md](docs/INDEPENDENT-REVIEW-SCOPE.md)
 is the statement of work for one. Changes to `main` need two approvals, but
 today those come from the maintainer's second account and one collaborator,

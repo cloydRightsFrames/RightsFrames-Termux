@@ -44,7 +44,7 @@ rf_core.create_anchor()
 
 
 class Phone:
-    def __init__(self, tmp: Path):
+    def __init__(self, tmp: Path, pq: bool = False):
         self.tmp = tmp
         self.home = tmp / 'home'
         self.stubs = tmp / 'stubs'
@@ -68,7 +68,7 @@ class Phone:
             GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
             GIT_AUTHOR_NAME='node', GIT_AUTHOR_EMAIL='node@example.invalid',
             GIT_COMMITTER_NAME='node', GIT_COMMITTER_EMAIL='node@example.invalid',
-            RF_PQ_SIGNING='off', RF_REPO_DIR=str(self.repo), RF_DAILY_RETRY_DELAYS='0')
+            RF_PQ_SIGNING='on' if pq else 'off', RF_REPO_DIR=str(self.repo), RF_DAILY_RETRY_DELAYS='0')
         self.stub('sshd', 'exit 1\n')
         self.stub('apt-mark', 'exit 0\n')
         self.stub('termux-notification', f'printf "%s\\n" "$*" >> {self.notes}\n')
@@ -138,6 +138,12 @@ fi
     def published(self) -> bytes:
         return self.github('show', f'{BRANCH}:node-pins.jsonl').stdout
 
+    def proofs(self, commit: str | None = None) -> dict[str, str]:
+        """Published proof file name -> blob id."""
+        proc = self.github('ls-tree', f'{commit or BRANCH}:proofs', check=False)
+        return {line.split('\t')[1]: line.split()[2]
+                for line in proc.stdout.decode().splitlines() if line}
+
     def parents(self, commit: str) -> list[str]:
         return self.github('rev-list', '--parents', '-n', '1', commit).stdout.decode().split()[1:]
 
@@ -180,7 +186,9 @@ def test_first_run_migrates_checkout_pins_anchors_and_creates_the_branch(phone):
     message = phone.github('log', '-1', '--format=%B', tip).stdout.decode()
     assert message.startswith('pins: node anchor #2')
     tree = phone.github('ls-tree', '--name-only', tip).stdout.decode().split()
-    assert tree == ['node-pins.jsonl']
+    assert tree == ['README.md', 'node-pins.jsonl']
+    # This ledger signs Ed25519-only anchors, which an append-only proof cannot cover.
+    assert 'not hybrid' in proc.out and phone.proofs() == {}
 
     # The attestation is recorded first, so the new anchor covers it.
     types = phone.entry_types()
@@ -401,3 +409,81 @@ def test_bad_settings_are_usage_errors(phone, env):
     assert proc.returncode == 1, proc.out
     assert 'internal error' not in proc.out
     assert phone.tip() is None
+
+
+def buyer_check(phone: Phone, *args: str) -> tuple[subprocess.CompletedProcess, dict]:
+    buyer, out = phone.tmp / 'buyer', phone.tmp / 'report'
+    if not buyer.exists():
+        subprocess.run(['git', 'init', '-q', str(buyer)], env=phone.env, check=True)
+        subprocess.run(['git', '-C', str(buyer), 'remote', 'add', 'origin', str(phone.bare)],
+                       env=phone.env, check=True)
+    proc = subprocess.run([sys.executable, str(ROOT / 'tools' / 'rf_buyer_check.py'), '--repo', str(buyer),
+                           '--out-dir', str(out), '--skip-github', '--skip-demo', *args],
+                          env=phone.env, text=True, capture_output=True, timeout=600)
+    proc.out = proc.stdout + proc.stderr
+    return proc, json.loads((out / 'rf-buyer-report.json').read_text())
+
+
+def test_hybrid_runs_publish_a_verified_proof_a_day_that_the_buyer_check_accepts(tmp_path):
+    phone = Phone(tmp_path, pq=True)
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    first = phone.proofs()
+    assert list(first) == ['00000001-00000002.json']
+    assert '1 new append-only proof(s), each verified against both pins' in proc.out
+    for _ in range(2):
+        proc = phone.run()
+        assert proc.returncode == 0, proc.out
+    proofs = phone.proofs()
+    assert list(proofs) == ['00000001-00000002.json', '00000002-00000003.json', '00000003-00000004.json']
+    assert proofs['00000001-00000002.json'] == first['00000001-00000002.json'], 'never redone'
+    assert phone.pin_seqs() == [1, 2, 3, 4]
+    message = phone.github('log', '-1', '--format=%B', phone.tip()).stdout.decode()
+    assert 'proofs: 3\n' in message
+    assert phone.status()['proofs'] == 3
+    readme = phone.github('show', f'{BRANCH}:README.md').stdout.decode()
+    assert 'rf-buyer-check.ps1' in readme and 'rf_buyer_check.py' in readme
+    assert 'proofs       3 append-only proof(s) on GitHub' in phone.run('status').out
+    # A proof discloses no ledger entry: no payload of the ledger appears in it.
+    for name in proofs:
+        blob = phone.github('show', f'{BRANCH}:proofs/{name}').stdout
+        assert b'payload' not in blob and b'test.event' not in blob
+
+    check, report = buyer_check(phone)
+    assert check.returncode == 0, check.out
+    assert report['verdict'] == 'VERIFIED'
+    record = report['record']
+    assert record['proofs_verified'] == record['longest_run'] == 3
+    assert (record['run_first_anchor'], record['run_last_anchor']) == (1, 4)
+
+    # The next day only grows the branch, which a buyer holding today's tip can confirm.
+    assert phone.run().returncode == 0
+    check, report2 = buyer_check(phone, '--since', report['tip'])
+    assert check.returncode == 0, check.out
+    assert report2['record']['proofs_verified'] == 4
+
+
+def test_a_proof_that_fails_is_held_back_and_published_by_the_next_run(tmp_path):
+    phone = Phone(tmp_path, pq=True)
+    wrapper = phone.stubs / 'python-failing-proofs'
+    wrapper.write_text(f"""#!{BASH}
+for arg in "$@"; do
+  if [ "$arg" = tools/rf_pin_proofs.py ]; then
+    echo "FAILED: 00000001-00000002.json: simulated export failure"; exit 1
+  fi
+done
+exec {sys.executable} "$@"
+""")
+    wrapper.chmod(0o755)
+    proc = phone.run(PYTHON=str(wrapper))
+    assert proc.returncode == 4, proc.out
+    assert 'simulated export failure; that proof is not published' in proc.out
+    assert phone.published() == phone.pins.read_bytes(), 'the pin is published anyway'
+    assert phone.proofs() == {}
+    assert phone.status()['result'] == 'attention'
+    assert 'append-only proof could not be exported' in phone.notifications()
+
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    assert list(phone.proofs()) == ['00000001-00000002.json', '00000002-00000003.json']
+

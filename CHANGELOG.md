@@ -86,6 +86,26 @@ every release is an annotated tag built, reproduced and attested by
   `# rf-daily`. `status` shows the last run.
   Covered by `tests/test_rf_daily.py` against a real sealed ledger and a local stand-in
   for GitHub.
+- `termux/rf-daily.sh` 1.1.0 also publishes, each day, the `rf.consistency.v1` proof
+  from the previous pin to the new one: `proofs/AAAAAAAA-BBBBBBBB.json` on
+  `rf-node-pins`, next to the pins file and a README. Each proof is exported by the new
+  `tools/rf_pin_proofs.py` and checked by the independent verifier, pinned to both
+  anchors, before it is published. A published proof is never exported again or
+  replaced. A failed proof is held back, reported (exit 4) and retried by the next run.
+- `tools/rf_buyer_check.py`: one-command check of the node's published record for anyone
+  evaluating it. It checks that `rf-node-pins` was only ever appended to: one root, no
+  merges, pins grown byte for byte, no proof changed or removed. With `--since`, the tip
+  from an earlier check must still be in the history. It verifies every proof pinned to
+  both anchors and checks that the pins agree with the signed anchors on key, ledger
+  size and time. It reports the unbroken run and the days covered, reads GitHub's
+  public branch rules, and runs the tamper demo. It writes HTML and JSON reports with
+  the caveats stated, and never writes a credential from the remote URL into them.
+  `tools/rf-buyer-check.ps1` runs it on Windows (PowerShell 5.1 or 7): it finds Python
+  3.10+ and installs `tools/requirements-buyer-check.txt` (cryptography only, hashes
+  copied from `core/requirements.txt`) into a private environment, then opens the report.
+  Covered by `tests/test_rf_buyer_check.py`, which also runs on Windows: every way of
+  rewriting, removing or forging published evidence fails the check, and a rewrite that
+  is consistent on its own is caught by `--since`.
 
 ### Security
 - Anchor signatures were accepted in more than one base64 spelling. `b64decode(validate=True)`

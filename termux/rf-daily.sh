@@ -4,7 +4,8 @@
 # =============================================================================
 #  Once a day: attests the node and records the result in the ledger, signs a
 #  new anchor that covers it, pins that anchor, and publishes the pins file to
-#  GitHub, so the copy the phone cannot quietly rewrite grows every day.
+#  GitHub with the proof that today's ledger is yesterday's with entries
+#  appended, so the record the phone cannot quietly rewrite grows every day.
 #
 #    bash termux/rf-daily.sh --install   # make `rf-daily` a command, schedule it with cron
 #    rf-daily                            # run it now
@@ -18,9 +19,15 @@
 #    3  stops unless the ledger verifies against every pin
 #    4  runs rf-attest --record (a failing check is reported, not fatal)
 #    5  appends an audit entry, signs a new anchor and pins it
-#    6  commits the pins file to rf-node-pins as a fast-forward (never forced)
-#       and pushes it, retrying; a pin that could not be pushed goes out with
-#       the next run
+#    6  exports the append-only proof from the previous pin to the new one
+#       (two signed anchors and two public keys, no ledger entry) and checks it
+#       with the independent verifier; published proofs are never redone
+#    7  commits the pins file, the proofs and a README to rf-node-pins as a
+#       fast-forward (never forced) and pushes it, retrying; anything that
+#       could not be pushed goes out with the next run
+#
+#  Anyone can check the published record: python3 tools/rf_buyer_check.py
+#  (Windows: tools\rf-buyer-check.ps1).
 #
 #  Settings (environment; cron reads none of ~/.bashrc, so the defaults matter):
 #    RF_DATA_DIR             ledger directory       default ~/rightsframes-data
@@ -41,7 +48,7 @@
 set -Eeuo pipefail
 umask 077
 
-readonly RF_DAILY_VERSION="1.0.1"
+readonly RF_DAILY_VERSION="1.1.0"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly PINS_NAME="node-pins.jsonl"
 # Marks the cron and ~/.bashrc lines this script owns. Other tools also tag lines
@@ -92,13 +99,15 @@ ATTEST_ENTRY=""
 PUBLISHED=""
 PINS_LOCAL=0
 PINS_GITHUB=0
+PROOFS_DIR=""
+PROOFS_TOTAL=""
 declare -a ATTENTION=()
 
 # ---------------------------------------------------------------- output ---
 die() { printf 'rf-daily: %s\n' "$1" >&2; exit 1; }
 
 usage() {
-  sed -n '/^#  Once a day/,/^#  Log:/p' "$SELF" | sed 's/^#  \{0,1\}//'
+  sed -n '/^#  Once a day/,/^#  Log:/p' "$SELF" | sed -E 's/^# {0,2}//'
 }
 
 while (($#)); do
@@ -175,7 +184,8 @@ clear_notification() {
 PY_STATUS=$(cat <<'PY'
 import json, os, sys
 path = sys.argv[1]
-ints = {'exit_code', 'anchor_seq', 'ledger_count', 'pins_local', 'pins_github', 'attestation_entry'}
+ints = {'exit_code', 'anchor_seq', 'ledger_count', 'pins_local', 'pins_github', 'attestation_entry',
+        'proofs'}
 data = {'schema': 'rf.daily-run.v1'}
 for arg in sys.argv[2:]:
     key, _, value = arg.partition('=')
@@ -218,6 +228,7 @@ PY
 finish() {
   local rc=$1 message=${2:-} result attention=""
   trap - ERR
+  if [[ -n $PROOFS_DIR && -d $PROOFS_DIR ]]; then rm -rf -- "$PROOFS_DIR"; fi
   case $rc in
     0) result="ok" ;;
     4) result="attention" ;;
@@ -232,6 +243,7 @@ finish() {
       "branch=$RF_DAILY_BRANCH" "anchor_seq=$SEQ" "ledger_count=$LEDGER_COUNT" \
       "attestation=$ATTEST_SUMMARY" "attestation_entry=$ATTEST_ENTRY" \
       "pins_local=$PINS_LOCAL" "pins_github=$PINS_GITHUB" "published_commit=$PUBLISHED" \
+      "proofs=$PROOFS_TOTAL" \
       2>>"$LOG_FILE" || true
   fi
   log "END rc=$rc result=$result seq=${SEQ:-none} published=${PUBLISHED:-none} ${message}"
@@ -422,7 +434,69 @@ anchor_and_pin() {
   ok "anchor" "#${SEQ:-?} signed over ${LEDGER_COUNT:-?} ledger entries and pinned"
 }
 
-# -------------------------------------------------------------- 6 publish ---
+# --------------------------------------------------------------- 6 proofs ---
+export_proofs() {
+  local out rc=0 have exported pairs not_hybrid
+  PROOFS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rf-daily.XXXXXX")"
+  have="$PROOFS_DIR/published"
+  : >"$have"
+  if [[ -n $REMOTE_TIP ]] && g cat-file -e "$REMOTE_TIP:proofs" 2>/dev/null; then
+    g ls-tree --name-only "$REMOTE_TIP:proofs" >"$have"
+  fi
+  out="$(cd "$CODE_DIR" && "$PYTHON" tools/rf_pin_proofs.py --data-dir "$RF_DATA_DIR" \
+    --pins "$RF_PINS_FILE" --have-file "$have" --out-dir "$PROOFS_DIR/new" 2>&1)" || rc=$?
+  printf '%s\n' "$out" | sed 's/^/  proofs: /' >>"$LOG_FILE"
+  pairs="$(printf '%s\n' "$out" | sed -n 's/^pairs: \([0-9][0-9]*\)$/\1/p')"
+  exported="$(printf '%s\n' "$out" | sed -n 's/^exported: \([0-9][0-9]*\)$/\1/p')"
+  not_hybrid="$(printf '%s\n' "$out" | sed -n 's/^not_hybrid: \([0-9][0-9]*\)$/\1/p')"
+  if ((rc != 0)); then
+    ATTENTION+=("an append-only proof could not be exported or verified")
+    bad "proofs" "$(reason "$out"); that proof is not published (see $(tilde "$LOG_FILE"))"
+  fi
+  if ((${exported:-0} > 0)); then
+    ok "proofs" "$exported new append-only proof(s), each verified against both pins"
+  elif ((rc == 0 && ${pairs:-0} == 0)); then
+    note "proofs" "first pin; the first proof is published with the next one"
+  elif ((rc == 0 && ${not_hybrid:-0} > 0)); then
+    warn "proofs" "the newest anchors are not hybrid (rf.anchor.v4); no proof to publish"
+  fi
+}
+
+# -------------------------------------------------------------- 7 publish ---
+# The branch README. Static, so it changes only with rf-daily itself.
+branch_readme() {
+  cat <<'MD'
+# rf-node-pins
+
+Written only by `termux/rf-daily.sh` on the RightsFrames Termux node. Every day the
+node signs a new ledger anchor (Ed25519 + ML-DSA-65), pins it here, and publishes the
+proof that the ledger it signs is the previous day's ledger with entries appended.
+
+- `node-pins.jsonl`: one line per daily anchor (seq, anchor_hash, ledger_count,
+  key_id, times). Lines are only ever appended.
+- `proofs/AAAAAAAA-BBBBBBBB.json`: an rf.consistency.v1 append-only proof from pinned
+  anchor A to pinned anchor B: two signed anchors and two public keys, no ledger
+  entry. A published proof is never changed or removed.
+
+The branch only fast-forwards; a repository ruleset makes GitHub refuse rewrites and
+deletion.
+
+## Check it yourself
+
+From a clone of the repository's main branch:
+
+    # Windows (PowerShell)
+    powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1
+
+    # Linux, macOS or Termux
+    python3 -m pip install --require-hashes -r tools/requirements-buyer-check.txt
+    python3 tools/rf_buyer_check.py
+
+It verifies every proof against every pin, checks that this branch's history was only
+ever appended to, runs the tamper demo, and writes an HTML and JSON report.
+MD
+}
+
 ensure_identity() {
   g config --get user.email >/dev/null 2>&1 && return 0
   [[ -n ${GIT_COMMITTER_EMAIL:-} ]] && return 0
@@ -431,19 +505,42 @@ ensure_identity() {
 }
 
 publish() {
-  local blob tree remote_tree="" commit delay pushed=0
+  local blob readme tree remote_tree="" commit delay pushed=0 entries="" proofs_tree="" file sha
   blob="$(g hash-object -w -- "$RF_PINS_FILE")"
-  tree="$(printf '100644 blob %s\t%s\n' "$blob" "$PINS_NAME" | g mktree)"
+  readme="$(branch_readme | g hash-object -w --stdin)"
+  # Every published proof exactly as GitHub has it, plus the new ones.
+  if [[ -n $REMOTE_TIP ]] && g cat-file -e "$REMOTE_TIP:proofs" 2>/dev/null; then
+    entries="$(g ls-tree "$REMOTE_TIP:proofs")"
+  fi
+  if [[ -n $PROOFS_DIR && -d $PROOFS_DIR/new ]]; then
+    for file in "$PROOFS_DIR"/new/*.json; do
+      [[ -f $file ]] || continue
+      sha="$(g hash-object -w -- "$file")"
+      entries+="${entries:+$'\n'}100644 blob $sha"$'\t'"${file##*/}"
+    done
+  fi
+  PROOFS_TOTAL=0
+  if [[ -n $entries ]]; then
+    proofs_tree="$(printf '%s\n' "$entries" | g mktree)"
+    PROOFS_TOTAL="$(printf '%s\n' "$entries" | grep -c .)"
+  fi
+  tree="$(
+    printf '100644 blob %s\t%s\n' "$readme" "README.md"
+    printf '100644 blob %s\t%s\n' "$blob" "$PINS_NAME"
+    if [[ -n $proofs_tree ]]; then printf '040000 tree %s\t%s\n' "$proofs_tree" "proofs"; fi
+  )"
+  tree="$(printf '%s\n' "$tree" | g mktree)"
   [[ -n $REMOTE_TIP ]] && remote_tree="$(g rev-parse "$REMOTE_TIP^{tree}")"
   if [[ $tree == "$remote_tree" ]]; then
-    ok "published" "GitHub already has these $PINS_LOCAL pin(s)"
+    ok "published" "GitHub already has these $PINS_LOCAL pin(s) and $PROOFS_TOTAL proof(s)"
     return 0
   fi
   ensure_identity
   local -a parents=()
   [[ -n $REMOTE_TIP ]] && parents=(-p "$REMOTE_TIP")
-  commit="$(printf 'pins: node anchor #%s\n\nledger_count: %s\npins: %s\nrf-daily %s\n' \
-    "${SEQ:-?}" "${LEDGER_COUNT:-?}" "$PINS_LOCAL" "$RF_DAILY_VERSION" | g commit-tree "$tree" "${parents[@]}")"
+  commit="$(printf 'pins: node anchor #%s\n\nledger_count: %s\npins: %s\nproofs: %s\nrf-daily %s\n' \
+    "${SEQ:-?}" "${LEDGER_COUNT:-?}" "$PINS_LOCAL" "$PROOFS_TOTAL" "$RF_DAILY_VERSION" \
+    | g commit-tree "$tree" "${parents[@]}")"
   for delay in 0 $RF_DAILY_RETRY_DELAYS; do
     if ((delay > 0)); then
       note "push" "retrying in ${delay}s"
@@ -462,7 +559,7 @@ publish() {
   g update-ref "refs/remotes/origin/$RF_DAILY_BRANCH" "$commit"
   PUBLISHED="$commit"
   PINS_GITHUB="$PINS_LOCAL"
-  ok "published" "$RF_DAILY_BRANCH ${commit:0:12} ($PINS_LOCAL pin(s), fast-forward)"
+  ok "published" "$RF_DAILY_BRANCH ${commit:0:12} ($PINS_LOCAL pin(s), $PROOFS_TOTAL proof(s), fast-forward)"
 }
 
 do_run() {
@@ -478,6 +575,7 @@ do_run() {
   check_ledger
   run_attest
   anchor_and_pin
+  export_proofs
   publish
   if ((${#ATTENTION[@]})); then
     finish 4 "anchor #${SEQ:-?} published; ${ATTENTION[0]}"
@@ -502,6 +600,11 @@ do_status() {
   printf '  %-12s %s: %s pin(s)\n' "pins" "$(tilde "$RF_PINS_FILE")" "$(count_pins "$RF_PINS_FILE")"
   if [[ -n $tip ]]; then
     printf '  %-12s %s %s, %s\n' "github" "$RF_DAILY_BRANCH" "${tip:0:12}" "$(g log -1 --format=%cr "$tip")"
+    local proofs=0
+    if g cat-file -e "$tip:proofs" 2>/dev/null; then
+      proofs="$(g ls-tree --name-only "$tip:proofs" | grep -c .)" || proofs=0
+    fi
+    printf '  %-12s %s append-only proof(s) on GitHub\n' "proofs" "$proofs"
   fi
 }
 
