@@ -215,6 +215,37 @@ service restarts run only after the checks pass. The sync command uses
 Exit codes: 0 synced, 2 local edits conflict (rolled back), 3 histories diverged,
 4 code updated but post-sync verification needs attention, 1 any other error.
 
+## Termux Node: Security Attestation
+
+`termux/rf-attest.sh` checks the phone against the properties this README claims and
+says how to fix each gap. It is read-only and makes no network requests. It checks that:
+
+- the checkout's origin is this repository, no tracked file is edited, and HEAD is
+  current with the last fetched `main`;
+- the ledger's chain and anchors verify, the ledger verifies against the off-device
+  pins file, and the newest pin is recent;
+- the signing keys are sealed, `RF_REQUIRE_SEALED_KEYS=1` is set, the data directory,
+  private keys and passphrase file are owner-only, and the data directory is not on
+  Android shared storage;
+- no plaintext credentials sit in shell start-up or history files, Termux:Boot or runit
+  scripts, or `.env` files, and none are exported in the shell. Findings name the file,
+  line and kind, never the value;
+- Termux packages are up to date and sshd accepts key logins only.
+
+Each run saves an owner-only JSON report. `--record` appends the report's SHA-256 and
+per-check statuses to the ledger, so the node's security history becomes tamper-evident
+itself; nothing is appended to a ledger that fails verification.
+
+    bash ~/RightsFrames-Termux/termux/rf-attest.sh --install   # once: adds the rf-attest command
+    RF_DATA_DIR=~/rightsframes-data rf-attest                   # all checks, report saved
+    RF_DATA_DIR=~/rightsframes-data rf-attest --record          # also record the result in the ledger
+    rf-attest --json --strict                                   # for scripts: warnings fail too
+
+Exit codes: 0 no failures, 4 a failure (a warning too with `--strict`, or a refused
+`--record`), 1 usage or internal error. A node an attacker fully controls can lie to its
+own attestation: this finds drift and mistakes on an honest node, and off-device pins
+remain what detects rewritten history.
+
 ## Honest Limitations
 
 This proves the ledger's integrity, not the security of whatever system

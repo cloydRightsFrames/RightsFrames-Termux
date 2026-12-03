@@ -63,6 +63,18 @@ every release is an annotated tag built, reproduced and attested by
   update it reinstalls changed hash-locked dependencies, byte-compiles, checks the anchor
   log and verifies the ledger, and restarts named runit services. Covered by
   `tests/test_rf_sync.py` against real git repositories.
+- `termux/rf-attest.sh`: read-only security attestation of the Termux node. Fourteen
+  checks: checkout origin, edits and drift; ledger chain and anchors, verification
+  against the off-device pins file and the age of the newest pin; signing keys sealed
+  and required sealed, owner-only permissions, passphrase file outside the data
+  directory, data directory off Android shared storage; plaintext credentials in shell
+  start-up and history files, Termux:Boot and runit scripts and `.env` files (reported
+  by file, line and kind only, never by value) and credential variables exported in the
+  shell; Termux package freshness and key-only sshd. Saves an owner-only JSON report;
+  `--record` appends its SHA-256 and per-check statuses to the ledger as a
+  `node.attestation` entry, and only when the ledger verifies. Covered by
+  `tests/test_rf_attest.py` against a real ledger, pinned and sealed with the project's
+  own tools.
 
 ### Security
 - The independent verifier raised exceptions other than `VerificationError` for five
