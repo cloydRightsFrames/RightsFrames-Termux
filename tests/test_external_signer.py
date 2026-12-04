@@ -177,14 +177,6 @@ def test_a_device_key_that_is_not_the_ledger_key_is_refused(device_node):
         rf_core.create_anchor()
 
 
-def test_rotation_tools_refuse_external_signers_for_now(device_node):
-    device_node['use']()
-    with pytest.raises(ValueError, match='external signer'):
-        rf_core.prepare_next_keys(device_node['tmp'] / 'kit')
-    with pytest.raises(ValueError, match='external signer'):
-        rf_core.rotate_keys(device_node['tmp'] / 'kit', device_node['tmp'] / 'kit2')
-
-
 def test_the_signer_request_is_json_without_secrets(device_node, monkeypatch):
     device_node['use']()
     seen = device_node['tmp'] / 'request.json'

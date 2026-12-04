@@ -5,8 +5,10 @@ when RF_KEY_PASSPHRASE is set). With an external signer, the private key never t
 the node. The node keeps only the PUBLIC key file, exported from the device, and runs a
 signer command for each signature:
 
-    RF_ED25519_SIGNER_COMMAND   e.g. "/opt/rf/hsm-sign --key rf-ed25519"
-    RF_MLDSA65_SIGNER_COMMAND   e.g. "/opt/rf/kms-sign --key rf-mldsa65"
+    RF_ED25519_SIGNER_COMMAND     e.g. "/opt/rf/hsm-sign --key rf-ed25519"
+    RF_MLDSA65_SIGNER_COMMAND     e.g. "/opt/rf/kms-sign --key rf-mldsa65"
+    RF_CHECKPOINT_SIGNER_COMMAND  the Ed25519 key that signs witness checkpoints
+                                  (core/rf_checkpoint.py); the same protocol
 
 The command is split like a shell would split it, but run WITHOUT a shell. It receives
 one JSON request on stdin and must print one JSON response on stdout:
@@ -25,9 +27,16 @@ A device that signs a precomputed mu (such as a KMS "external mu" mode) signs it
 directly. A device that takes the message and a context signs those instead. Either
 way the signature is the same standard ML-DSA-65 signature.
 
+`key_id` names the key to sign with. A key rotation asks the same command for
+signatures by two keys of a role, the current one and the next one, so a command that
+holds several keys picks the one whose public key hashes to `key_id`, and fails when it
+holds none.
+
 The node never trusts the device's output. It verifies every returned signature with
 the public key before using it, so a faulty, misconfigured or substituted signer cannot
-put a bad signature in the anchor log. Reads public keys only.
+put a bad signature in the anchor log. Before the node commits to a key held in a
+device (a rotation kit), the device must prove it holds that key by signing a random
+challenge (prove_possession). Reads public keys only.
 """
 from __future__ import annotations
 
@@ -44,10 +53,16 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 SIGN_REQUEST_SCHEMA = 'rf.sign-request.v1'
-COMMAND_VARIABLES = {'ed25519': 'RF_ED25519_SIGNER_COMMAND', 'mldsa65': 'RF_MLDSA65_SIGNER_COMMAND'}
-ALGORITHMS = {'ed25519': 'ed25519', 'mldsa65': 'ml-dsa-65'}
+COMMAND_VARIABLES = {'ed25519': 'RF_ED25519_SIGNER_COMMAND', 'mldsa65': 'RF_MLDSA65_SIGNER_COMMAND',
+                     'checkpoint': 'RF_CHECKPOINT_SIGNER_COMMAND'}
+ALGORITHMS = {'ed25519': 'ed25519', 'mldsa65': 'ml-dsa-65', 'checkpoint': 'ed25519'}
 SIGNER_TIMEOUT_SECONDS = 60
 MAX_RESPONSE_BYTES = 65536
+# Proof of possession: a random challenge, domain-separated from every message RightsFrames
+# signs for the record (an anchor hash is 64 hex characters; a rotation signature is
+# prefixed 'rf.key-rotation.v1:' or uses that ML-DSA context).
+POSSESSION_PREFIX = b'rf.key-possession.v1:'
+POSSESSION_CONTEXT = b'rf.key-possession.v1'
 
 
 class SignerError(RuntimeError):
@@ -86,20 +101,21 @@ class ExternalSigner:
             raise SignerError(f'{COMMAND_VARIABLES[role]} is not set')
         self.argv = shlex.split(command)
         self.role = role
+        self.algorithm = ALGORITHMS[role]
         self._public = public_key
         self.public_raw = public_key.public_bytes(serialization.Encoding.Raw,
                                                   serialization.PublicFormat.Raw)
-        prefix = 'ed25519:' if role == 'ed25519' else 'mldsa65:'
+        prefix = 'ed25519:' if self.algorithm == 'ed25519' else 'mldsa65:'
         self.key_id = prefix + hashlib.sha256(self.public_raw).hexdigest()
 
     def public_key(self) -> Any:
         return self._public
 
     def sign(self, message: bytes, context: bytes | None = None) -> bytes:
-        request: dict[str, Any] = {'schema': SIGN_REQUEST_SCHEMA, 'algorithm': ALGORITHMS[self.role],
+        request: dict[str, Any] = {'schema': SIGN_REQUEST_SCHEMA, 'algorithm': self.algorithm,
                                    'key_id': self.key_id,
                                    'message_b64': base64.b64encode(message).decode('ascii')}
-        if self.role == 'mldsa65':
+        if self.algorithm == 'ml-dsa-65':
             ctx = context or b''
             request['context_b64'] = base64.b64encode(ctx).decode('ascii')
             request['external_mu_b64'] = base64.b64encode(
@@ -126,7 +142,7 @@ class ExternalSigner:
             raise SignerError(f'{self.role} signer returned a malformed response') from exc
         # Never trust the device: the signature must verify with the node's public key.
         try:
-            if self.role == 'ed25519':
+            if self.algorithm == 'ed25519':
                 self._public.verify(signature, message)
             else:
                 self._public.verify(signature, message, context or b'')
@@ -136,11 +152,26 @@ class ExternalSigner:
         return signature
 
 
-def ed25519_signer(public_pem: bytes) -> ExternalSigner:
+def prove_possession(signer: ExternalSigner) -> None:
+    """Have the device sign a fresh random challenge with the signer's key; raise SignerError if not.
+
+    sign() verifies the returned signature with the public key, so this succeeds only when
+    the device really holds the private key of that public key and signs with it.
+    """
+    nonce = os.urandom(32)
+    if signer.algorithm == 'ed25519':
+        signer.sign(POSSESSION_PREFIX + nonce)
+    else:
+        signer.sign(nonce, POSSESSION_CONTEXT)
+
+
+def ed25519_signer(public_pem: bytes, role: str = 'ed25519') -> ExternalSigner:
+    if ALGORITHMS.get(role) != 'ed25519':
+        raise ValueError(f'{role!r} is not an Ed25519 signer role')
     public = serialization.load_pem_public_key(public_pem)
     if not isinstance(public, Ed25519PublicKey):
         raise TypeError('the Ed25519 public key file does not hold an Ed25519 key')
-    return ExternalSigner('ed25519', public)
+    return ExternalSigner(role, public)
 
 
 def mldsa65_signer(public_pem: bytes) -> ExternalSigner:

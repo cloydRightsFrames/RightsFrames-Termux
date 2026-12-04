@@ -7,6 +7,7 @@ file, and the tests check that no credential value reaches the output, report or
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -130,7 +131,7 @@ class Node:
         return path.read_text() if path.exists() else ''
 
     def ledger_rows(self) -> list[tuple[str, str]]:
-        with sqlite3.connect(self.data / 'ledger.db') as conn:
+        with contextlib.closing(sqlite3.connect(self.data / 'ledger.db')) as conn:
             return conn.execute('SELECT entry_type, payload FROM ledger_entries ORDER BY id').fetchall()
 
 
@@ -237,7 +238,7 @@ def test_record_appends_the_digest_of_the_saved_report(node):
 
 
 def test_tampered_ledger_fails_and_nothing_is_recorded(node):
-    with sqlite3.connect(node.data / 'ledger.db') as conn:
+    with contextlib.closing(sqlite3.connect(node.data / 'ledger.db')) as conn, conn:
         conn.execute("UPDATE ledger_entries SET payload = '{\"n\":99}' WHERE id = 2")
     before = node.ledger_rows()
     proc, _, checks = node.attest('--record')
@@ -303,7 +304,7 @@ def test_ledger_without_anchors_or_keys_warns_instead_of_failing(node, tmp_path)
 def test_foreign_sqlite_file_is_named_not_a_ledger_and_left_untouched(node, tmp_path):
     other = tmp_path / 'other'
     other.mkdir(mode=0o700)
-    with sqlite3.connect(other / 'ledger.db') as conn:
+    with contextlib.closing(sqlite3.connect(other / 'ledger.db')) as conn, conn:
         conn.execute('CREATE TABLE events (id INTEGER PRIMARY KEY)')
     before = (other / 'ledger.db').read_bytes()
     proc, _, checks = node.attest(RF_DATA_DIR=str(other))

@@ -46,7 +46,8 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 SEAL_SCHEMA = 'rf.sealed-key.v1'
 PEM_BEGIN = b'-----BEGIN RF SEALED PRIVATE KEY-----'
 PEM_END = b'-----END RF SEALED PRIVATE KEY-----'
-ROLES = ('ed25519', 'mldsa65')
+# 'checkpoint' is the Ed25519 key that signs witness checkpoints (core/rf_checkpoint.py).
+ROLES = ('ed25519', 'mldsa65', 'checkpoint')
 MIN_PASSPHRASE_CHARS = 16
 MAX_PASSPHRASE_BYTES = 4096
 MAX_SEALED_BYTES = 65536

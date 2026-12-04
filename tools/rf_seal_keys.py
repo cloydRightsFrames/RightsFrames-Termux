@@ -12,12 +12,13 @@
     RF_KEY_PASSPHRASE_FILE=/run/secrets/new python tools/rf_seal_keys.py --data-dir /data \
         --old-passphrase-file /run/secrets/old
 
-Both keys (Ed25519 signing_key.pem and ML-DSA-65 signing_key_mldsa65.pem, when present)
-are processed as one unit: every key is opened, re-sealed and round-trip checked in
-memory, and its public key compared with the stored public key file, BEFORE anything is
-written. Each file is then replaced atomically (temp file, fsync, rename, directory fsync)
-with mode 0600 while holding the anchor lock, so no anchor is signed mid-rotation. Key
-material never changes, so key ids, anchors and existing pins stay valid.
+Every key present (Ed25519 signing_key.pem, ML-DSA-65 signing_key_mldsa65.pem and the
+witness checkpoint key checkpoint_key.pem) is processed as one unit: every key is
+opened, re-sealed and round-trip checked in memory, and its public key compared with
+the stored public key file, BEFORE anything is written. Each file is then replaced
+atomically (temp file, fsync, rename, directory fsync) with mode 0600 while holding the
+anchor lock, so no anchor is signed mid-rotation. Key material never changes, so key
+ids, anchors and existing pins stay valid.
 
 Configure the passphrase for the service BEFORE sealing: plaintext keys keep loading
 while a passphrase is configured, sealed keys need it. Losing the passphrase loses the
@@ -42,7 +43,8 @@ from cryptography.hazmat.primitives import serialization  # noqa: E402
 from core import rf_keyseal  # noqa: E402
 
 KEYS = (('ed25519', 'signing_key.pem', 'signing_key.pub.pem'),
-        ('mldsa65', 'signing_key_mldsa65.pem', 'signing_key_mldsa65.pub.pem'))
+        ('mldsa65', 'signing_key_mldsa65.pem', 'signing_key_mldsa65.pub.pem'),
+        ('checkpoint', 'checkpoint_key.pem', 'checkpoint_key.pub.pem'))
 
 
 class SealError(Exception):

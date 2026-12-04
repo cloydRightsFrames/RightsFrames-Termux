@@ -19,7 +19,8 @@ SPDX-License-Identifier = "FSL-1.1-ALv2"
 # specifications needed to write another verifier, and their tests: MIT, so
 # anyone can audit and run them without asking. verifier/tsa-roots.pem and
 # tests/data/tsa/ hold certificates and time-stamp tokens published by the
-# time-stamping authorities named in them.
+# time-stamping authorities named in them. tests/data/c2sp/ holds C2SP test
+# vectors written with the Go reference implementations.
 [[annotations]]
 path = [
     "verifier/**",
@@ -40,6 +41,8 @@ path = [
     "fuzz/fuzz_receipt.py",
     "fuzz/fuzz_consistency.py",
     "fuzz/fuzz_timestamp.py",
+    "fuzz/fuzz_witness.py",
+    "tests/data/c2sp/**",
 ]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Charlie Loyd"

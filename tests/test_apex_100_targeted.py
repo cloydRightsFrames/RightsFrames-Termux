@@ -1,4 +1,5 @@
 import base64
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -765,7 +766,9 @@ def test_cli_module_main_guard_and_return_two():
         "ArgumentParser",
         return_value=FakeParser(),
     ):
-        with patch("sys.argv", ["rf-control", "unsupported"]):
+        # A fresh copy of the module runs as __main__; the imported one is left alone.
+        with patch("sys.argv", ["rf-control", "unsupported"]), patch.dict("sys.modules"):
+            sys.modules.pop("enterprise.control_plane.cli", None)
             with pytest.raises(SystemExit) as exc:
                 runpy.run_module(
                     "enterprise.control_plane.cli",
@@ -778,7 +781,8 @@ def test_cli_module_main_guard_and_return_two():
 def test_verifier_module_main_guard():
     import runpy
 
-    with patch("sys.argv", ["evidence_verifier"]):
+    with patch("sys.argv", ["evidence_verifier"]), patch.dict("sys.modules"):
+        sys.modules.pop("verifier.evidence_verifier", None)
         with pytest.raises(SystemExit) as exc:
             runpy.run_module(
                 "verifier.evidence_verifier",

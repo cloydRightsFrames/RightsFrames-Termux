@@ -1,0 +1,94 @@
+name: Record Check
+
+# Once a day, GitHub's machines, not the node, run the buyer check
+# (tools/rf_buyer_check.py) on the node's published record, the rf-node-pins branch:
+# every proof, time-stamp and witness checkpoint verifies, and nothing published up
+# to the last successful run was rewritten since (--since). The run also fails when
+# the node has published no new signed anchor, or no authority has time-stamped one,
+# for 30 hours (--max-age-hours), and when GitHub stops refusing deletion of the
+# branch or force-pushes to it. GitHub emails the owner about a failed scheduled run.
+# Each run keeps its report for 90 days. The steps are in .github/scripts/record-check.sh.
+# See docs/CONTINUITY.md.
+#
+# Repository variables (Settings > Secrets and variables > Actions > Variables), all
+# optional:
+#   RF_WITNESS_KEYS       verifier keys of the witnesses to require, separated by
+#                         spaces or new lines. Take them from the witness operators,
+#                         never from the node.
+#   RF_WITNESS_QUORUM     how many of those witnesses must have cosigned (default: all)
+#   RF_MAX_AGE_HOURS      how old the newest signed and time-stamped anchor may be
+#                         (default 30)
+#   RF_RECORD_REPOSITORY  owner/name of the repository whose record to check (default:
+#                         this one). A buyer or auditor can copy this workflow and its
+#                         script into a repository of their own and watch the node's
+#                         record from there.
+
+on:
+  schedule:
+    # 20:41 UTC: about twelve hours after the node's default 03:17 run in US Eastern
+    # time (08:17 UTC, 07:17 in summer). With the 30-hour limit, a day the node
+    # missed fails the same day, and a run up to about 17 hours late does not.
+    - cron: '41 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rightsframes-record-check
+  cancel-in-progress: false
+
+jobs:
+  record-check:
+    name: Published record check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Read the report of the last successful run, for the commit it verified.
+      actions: read
+    env:
+      RECORD_REPOSITORY: ${{ vars.RF_RECORD_REPOSITORY || github.repository }}
+      BRANCH: rf-node-pins
+      MAX_AGE_HOURS: ${{ vars.RF_MAX_AGE_HOURS || '30' }}
+      OUT_DIR: rf-record-check
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+
+      - name: Install the verifier's hash-locked dependency
+        run: python -m pip install --disable-pip-version-check --require-hashes -r tools/requirements-buyer-check.txt
+
+      - name: Find the commit the last successful run verified
+        id: last
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash .github/scripts/record-check.sh last-tip
+
+      - name: Check the published record
+        env:
+          SINCE: ${{ steps.last.outputs.tip }}
+          WITNESS_KEYS: ${{ vars.RF_WITNESS_KEYS }}
+          WITNESS_QUORUM: ${{ vars.RF_WITNESS_QUORUM }}
+        run: bash .github/scripts/record-check.sh check
+
+      - name: GitHub still refuses deleting or rewriting the branch
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/record-check.sh branch-rules
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rf-record-check
+          path: ${{ env.OUT_DIR }}/
+          retention-days: 90
+          if-no-files-found: ignore

@@ -477,6 +477,7 @@ def test_sync_checks_only_public_material_and_refuses_corrupted_anchors(world):
 
 
 def test_read_only_check_does_not_initialize_an_empty_database(world):
+    import contextlib
     import sqlite3
 
     data = world.tmp / 'incomplete'
@@ -486,5 +487,5 @@ def test_read_only_check_does_not_initialize_an_empty_database(world):
     result = world.run(RF_DATA_DIR=str(data))
     assert result.returncode == 4
     assert not (data / 'signing_key.pem').exists()
-    with sqlite3.connect(db.as_uri() + '?mode=ro', uri=True) as conn:
+    with contextlib.closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as conn:
         assert conn.execute("SELECT name FROM sqlite_master").fetchall() == []

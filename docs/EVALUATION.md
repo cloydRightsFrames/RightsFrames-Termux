@@ -14,17 +14,21 @@ third party can verify offline, without trusting the operator.
 |---|---|---|
 | Ledger core | `core/rf_core.py` | SQLite-backed hash chain; signed anchor chain |
 | HTTP API | `core/app.py`, `core/rf_api_v1.py`, `core/rf_auth.py` | Append, anchor, scoped per-principal v1 API |
-| Exporter | `tools/rf_export_evidence.py` | Writes `rf.evidence.v1` / `rf.evidence.v2` bundles (zip) |
+| Exporter | `tools/rf_export_evidence.py` | Writes `rf.evidence.v1` / `v2` / `v3` bundles (zip); v3 adds the newest witnessed checkpoint |
 | Independent verifier | `verifier/rf_verify.py` | Verifies bundles; imports nothing from RightsFrames |
 | Anchor pinning | `tools/rf_pin_anchor.py`, `pins/` | Records anchor hashes outside the operator's control |
 | Merkle tree | `core/rf_merkle.py` | RFC 9162 roots and inclusion paths over entry hashes |
 | Inclusion receipts | `core/rf_receipt.py`, `tools/rf_export_receipt.py` | `rf.receipt.v1`: proves one entry without the rest |
 | Consistency proofs | `core/rf_consistency.py`, `tools/rf_export_consistency.py` | `rf.consistency.v1`: proves a later anchor only appended to an earlier one, with no entries |
 | Key sealing | `core/rf_keyseal.py`, `tools/rf_seal_keys.py` | `rf.sealed-key.v1`: private keys encrypted at rest |
+| Key rotation | `core/rf_rotation.py`, `tools/rf_rotate_keys.py` | `rf.anchor.v5`: rotation to next keys committed in advance, planned or after theft |
+| External signers | `core/rf_signer.py`, `tools/rf_pkcs11_signer.py` | Keys held in an HSM, KMS or PKCS#11 token; every signature verified before use |
+| Witnessing | `core/rf_checkpoint.py`, `tools/rf_checkpoint.py`, `verifier/rf_witness.py` | C2SP checkpoints of the anchor log, cosigned by independent witnesses; a reference witness and the checkpoint verifier |
 | Time-stamp verifier | `verifier/rf_timestamp.py`, `verifier/tsa-roots.pem` | Independent RFC 3161 token verification (strict DER, CMS signature, ESS SigningCertificateV2, critical timeStamping EKU, chain to pinned roots at the authority's time); imports nothing from RightsFrames |
 | Daily time-stamps | `tools/rf_timestamp_anchor.py` | Gets and verifies DigiCert and Sectigo tokens over each pinned anchor hash for `rf-daily` |
-| Live record check | `tools/rf_buyer_check.py`, `tools/rf-buyer-check.ps1` | Verifies the node's published daily pins, proofs and time-stamps (`rf-node-pins`) and writes a report |
-| Fuzz targets | `fuzz/`, `.github/workflows/fuzz.yml` | Atheris / libFuzzer runs of the verifier's parsers, of the time-stamp verifier, and of both Merkle implementations |
+| Live record check | `tools/rf_buyer_check.py`, `tools/rf-buyer-check.ps1` | Verifies the node's published daily pins, proofs, time-stamps and witness checkpoints (`rf-node-pins`), and how recent they are, and writes a report |
+| Daily record check | `.github/workflows/record-check.yml` | Runs the live record check every day on GitHub's machines and fails when the record breaks, is rewritten or goes stale |
+| Fuzz targets | `fuzz/`, `.github/workflows/fuzz.yml` | Atheris / libFuzzer runs of the verifier's parsers, of the time-stamp verifier, of both Merkle implementations, and of the reference witness with the checkpoint verifier |
 | Release provenance | `.github/workflows/slsa-build-l3.yml`, `tools/verify_release_external.sh` | Reproducible release tarball with SLSA provenance |
 
 ## Security model
@@ -72,6 +76,7 @@ Trust levels reported by the verifier (exit code in brackets):
 | `internal_only` [10] | Bundle is self-consistent. Anyone holding the operator's data directory, or any attacker key, can produce this. Proves nothing about history on its own. |
 | `key_pinned` [10] | As above, and the signing key matches a key id supplied by the verifier. |
 | `anchor_pinned` [0] | Every supplied `SEQ:HASH` anchor pin, held outside the operator's infrastructure, matches. History is pinned through `pinned_through_entry`; later entries are reported as `entries_beyond_pin`. Pin the newest anchor. |
+| `witnessed` [0] | The witnesses named with `--witness VKEY` (all, or `--witness-quorum N`) cosigned a checkpoint whose root is the root of the bundle's anchors. Witnesses never cosign two diverging histories, so everyone relying on them sees this history; they hold the pin. |
 | `FAILED` [1] | Any inconsistency. The verifier fails closed on unexpected errors. |
 
 Strict flags for auditors:
@@ -81,6 +86,8 @@ Strict flags for auditors:
 | `--require-full-pin` | every entry is covered by a pinned anchor |
 | `--require-pq` | the newest anchor carries a valid ML-DSA-65 signature |
 | `--pin-pq-key-id mldsa65:…` | the bundle's ML-DSA-65 key matches |
+| `--require-witnessed-head` | the witnessed checkpoint covers every anchor in the bundle |
+| `--witness-max-age HOURS` | the cosignatures counted are at most that old |
 
 ## How to check the claims
 
@@ -89,7 +96,7 @@ Strict flags for auditors:
        python -m pip install --require-hashes -r core/requirements.txt
        python tools/rf_demo.py
 
-   Fourteen expectations: an honest bundle verifies as `anchor_pinned`; five
+   Seventeen expectations: an honest bundle verifies as `anchor_pinned`; five
    forgeries are rejected (content edit with stored hashes kept, content edit
    with every hash recomputed, deletion of an anchored entry, stripping of
    all anchors, full history rewrite under an attacker key); the rewrite is
@@ -100,9 +107,13 @@ Strict flags for auditors:
    signatures. Four receipt checks follow: an honest single-entry receipt
    verifies as `anchor_pinned`; a receipt whose entry is edited and re-hashed,
    one re-rooted and re-signed by the quantum forger, and an attacker ledger's
-   receipt against the operator pin are rejected. Without ML-DSA support the
-   post-quantum and receipt checks are skipped (eight expectations). Exit status 0 means all held. `--keep DIR` keeps every
-   forged bundle for inspection.
+   receipt against the operator pin are rejected. Three key-rotation checks close
+   the run: a node that committed to its next keys rotates to them and verifies
+   against a pin of its first key, and a thief holding the stolen keys who rotates
+   the ledger to keys of their own is rejected, whether the forged rotation is
+   planned or a recovery. Without ML-DSA support the post-quantum, receipt and
+   rotation checks are skipped. Exit status 0 means all held. `--keep DIR` keeps
+   every forged bundle for inspection.
 
 2. **The live record** (under a minute): the Termux node publishes a pin and an
    append-only proof every day to the `rf-node-pins` branch. From a clone:
@@ -111,11 +122,16 @@ Strict flags for auditors:
        python tools/rf_buyer_check.py                                         # elsewhere
 
    Checks that the branch was only ever appended to and verifies every proof pinned to
-   both of its anchors. Reports the unbroken run of daily proofs and the days its signed
-   anchor times cover, reads GitHub's public rules for the branch, and runs the demo
-   above. Writes `.rf-buyer-check/rf-buyer-report.html`. Keep the `--since <tip>`
-   command it prints, and run it at your next review: it fails if anything published up
-   to now was rewritten in between.
+   both of its anchors, every time-stamp against the pinned authority roots, and every
+   witness checkpoint against the pins. Reports the unbroken run of daily proofs, the
+   days its signed anchor times cover and the days the authorities vouch for, reads
+   GitHub's public rules for the branch, and runs the demo above. Writes
+   `.rf-buyer-check/rf-buyer-report.html`. Keep the `--since <tip>` command it prints,
+   and run it at your next review: it fails if anything published up to now was
+   rewritten in between. `--witness VKEY` requires cosignatures from witnesses you
+   trust; `--max-age-hours 30` fails a record the node has stopped keeping up.
+   `.github/workflows/record-check.yml` runs this every day; a buyer can run it from a
+   fork of their own ([CONTINUITY.md](CONTINUITY.md)).
 
 3. **Full test suite**:
 
@@ -135,17 +151,19 @@ Strict flags for auditors:
    byte-for-byte reproduction from the public source tree.
 
 6. **Bundle format**: [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md).
-   The verifier, receipts and consistency proofs included, is about 900 lines; the
-   RFC 3161 time-stamp verifier is about 550 more. Each can be re-implemented
-   independently, and `tests/test_rf_timestamp.py` cross-checks the second against
-   `openssl ts -verify` on real tokens.
+   The verifier, receipts and consistency proofs included, is about 1,400 lines; the
+   RFC 3161 time-stamp verifier is about 550 more, and the witness and checkpoint
+   verifier about 700. Each can be re-implemented independently.
+   `tests/test_rf_timestamp.py` cross-checks the time-stamp verifier against
+   `openssl ts -verify` on real tokens, and `tests/test_witness.py` checks the
+   checkpoint code against vectors written with the Go reference implementations.
 
 ## Known limitations
 
 - **No third-party security audit yet.** The claims above are tested by the
   author's adversarial tests and the demo, not by an independent reviewer.
   [INDEPENDENT-REVIEW-SCOPE.md](INDEPENDENT-REVIEW-SCOPE.md) defines the review
-  that would change this, with the thirteen claims it must confirm or refute.
+  that would change this, with the eighteen claims it must confirm or refute.
 - **Key custody.** The operator's Ed25519 and ML-DSA-65 private keys live on
   the operator's host, sealed at rest when a passphrase is configured. An
   attacker with both keys (and, if sealed, the passphrase or the running
@@ -156,8 +174,11 @@ Strict flags for auditors:
   signature the device returns.
   - The ML-DSA-65 external-mu computation is checked against the FIPS 204
     implementation in `cryptography`.
-  - Limit: no real HSM or KMS has been tested.
-  - Limit: rotation does not yet run with keys held in a device.
+  - A key rotation moves a ledger's keys into a device, after the device proves it
+    holds them. CI does this with a real PKCS#11 token (SoftHSM2), signs anchors
+    there, and has the independent verifier accept them.
+  - Limit: no hardware HSM or cloud KMS has been tested, and ML-DSA-65 over
+    PKCS#11 is not supported yet.
   - Limit: a device stops key theft, not misuse of a compromised running node.
 - **Key rotation** (`rf.anchor.v5`, `tools/rf_rotate_keys.py`). Anchors commit
   in advance to the next key pair, which the owner keeps off the node. A
@@ -196,12 +217,21 @@ Strict flags for auditors:
   the fact. It does not prove the writing system recorded events truthfully.
 - **Not yet interoperable** with IETF SCITT transparency services or COSE
   receipts. The Merkle tree and inclusion proofs follow RFC 9162, but bundles
-  and receipts use the project's own JSON formats. Consistency proofs are produced by
-  the operator on request; there is no independent witness that cosigns anchors, so
-  showing different histories to different pin holders is detected only when they
-  compare pins.
+  and receipts use the project's own JSON formats.
+- **Witnesses are supported, not yet in place.** Checkpoints of the anchor log
+  follow the C2SP formats, so independent witnesses can cosign them, and a party
+  relying on a witness sees the same history as everyone else relying on it
+  ([WITNESSING.md](WITNESSING.md)). Until witnesses cosign the live record, showing
+  different histories to different pin holders is detected only when they compare
+  pins. The public witness network is experimental, and witnesses can collude:
+  choose independent ones.
+- **A young record.** The live record's independent time-stamps began on
+  2026-12-04, so the authorities vouch for few days yet. Only time adds more. The
+  daily record check fails within a day when the node stops publishing or
+  time-stamping, so a gap is noticed rather than found later.
 - **Solo maintainer.** Response times reflect a one-person project
-  (see [SECURITY.md](../SECURITY.md)).
+  (see [SECURITY.md](../SECURITY.md)). [CONTINUITY.md](CONTINUITY.md) says what keeps
+  working without the maintainer and what a buyer should keep in advance.
 - **Production Termux stack excluded.** The IDS, threat-intel feeds, backup
   verification, and process supervision used on the author's Android node are
   not in this repository; `termux/rf-pinnacle.sh` is the node installer only.

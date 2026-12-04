@@ -8,6 +8,7 @@ Termux:API, crontab and termux-services are stand-ins on PATH.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -170,7 +171,7 @@ fi
         return [json.loads(line)['seq'] for line in self.pins.read_text().splitlines() if line.strip()]
 
     def entry_types(self) -> list[str]:
-        with sqlite3.connect(self.data / 'ledger.db') as conn:
+        with contextlib.closing(sqlite3.connect(self.data / 'ledger.db')) as conn:
             return [row[0] for row in conn.execute('SELECT entry_type FROM ledger_entries ORDER BY id')]
 
     def status(self) -> dict:
@@ -269,7 +270,7 @@ def test_a_missing_pins_file_is_restored_from_github(phone):
 
 def test_a_tampered_ledger_stops_the_run_before_anchoring(phone):
     assert phone.run().returncode == 0
-    with sqlite3.connect(phone.data / 'ledger.db') as conn:
+    with contextlib.closing(sqlite3.connect(phone.data / 'ledger.db')) as conn, conn:
         # Canonical JSON, so only the hash chain can catch it.
         conn.execute('UPDATE ledger_entries SET payload = ? WHERE id = 2',
                      (json.dumps({'n': 99}, sort_keys=True, separators=(',', ':')),))
@@ -627,3 +628,166 @@ def test_the_buyer_check_confirms_the_time_stamps_rf_daily_publishes(tmp_path, s
     assert record['timestamped_pins'] == 3 and record['timestamped_on_time'] == 3
     assert record['tsa_hosts'] == ['127.0.0.1', 'localhost']
     assert 'independently time-stamped on 1 day)' in check.out
+
+
+# --------------------------------------------------------------- witnesses ---
+def _load_witness():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('rf_witness_daily', ROOT / 'verifier' / 'rf_witness.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Witness:
+    """The reference witness (verifier/rf_witness.py) on 127.0.0.1; it can be stopped and
+    started again on the same port, with its state on disk."""
+
+    def __init__(self, directory: Path, name: str):
+        import threading
+        self.threading = threading
+        self.module = _load_witness()
+        self.dir, self.port, self.server = directory, 0, None
+        self.vkey = self.module.init_witness(directory, name)
+
+    def trust(self, log_vkey: str) -> None:
+        self.module.add_log(self.dir, log_vkey)
+
+    def start(self) -> None:
+        self.server = self.module.make_server(self.module.Witness(self.dir), '127.0.0.1', self.port)
+        self.port = self.server.server_address[1]
+        self.threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @property
+    def url(self) -> str:
+        return f'http://127.0.0.1:{self.port}/'
+
+    def stop(self) -> None:
+        if self.server is not None:
+            self.server.shutdown()
+            self.server.server_close()
+            self.server = None
+
+
+@pytest.fixture
+def witness(tmp_path):
+    service = Witness(tmp_path / 'witness', 'witness.test/daily')
+    yield service
+    service.stop()
+
+
+def _checkpoints(phone: Phone) -> dict[str, str]:
+    proc = phone.github('ls-tree', f'{BRANCH}:checkpoints', check=False)
+    return {line.split('\t')[1]: line.split()[2] for line in proc.stdout.decode().splitlines() if line}
+
+
+def _witnessed_phone(tmp_path: Path, witness: Witness, pq: bool = False) -> Phone:
+    """A phone whose anchor log the witness cosigns, set up as docs/WITNESSING.md says."""
+    phone = Phone(tmp_path, pq=pq)
+    env = {**phone.env, 'RF_DATA_DIR': str(phone.data),
+           'RF_KEY_PASSPHRASE_FILE': str(phone.secrets / 'rf_key_passphrase'), 'RF_REQUIRE_SEALED_KEYS': '1'}
+    tool = ['tools/rf_checkpoint.py', '--data-dir', str(phone.data)]
+    out = phone.python(env, *tool, 'init')
+    assert 'custody: sealed file' in out, 'sealed with the anchor keys\' passphrase'
+    log_vkey = next(line.split(': ', 1)[1] for line in out.splitlines()
+                    if line.startswith('log verifier key: '))
+    witness.trust(log_vkey)
+    witness.start()
+    phone.python(env, *tool, 'add-witness', '--vkey', witness.vkey, '--url', witness.url)
+    return phone
+
+
+def test_witnesses_cosign_the_anchor_log_every_run_and_the_buyer_check_holds_the_pins_to_them(
+        tmp_path, witness):
+    phone = _witnessed_phone(tmp_path, witness, pq=True)
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    assert ('anchors #1 to #2 cosigned by 1 witness(es), quorum 1; publishing 00000002.checkpoint'
+            in proc.out)
+    first = _checkpoints(phone)
+    assert set(first) == {'00000002.checkpoint', '00000002.leaves'}
+    hashes = phone.anchor_hashes()
+    leaves = phone.github('show', f'{BRANCH}:checkpoints/00000002.leaves').stdout.decode()
+    assert leaves == f'1 {hashes[1]}\n2 {hashes[2]}\n'
+    published = phone.github('show', f'{BRANCH}:checkpoints/00000002.checkpoint').stdout
+    assert published == (phone.data / 'witnessed_checkpoint.txt').read_bytes()
+    assert b'\n\xe2\x80\x94 witness.test/daily ' in published
+    message = phone.github('log', '-1', '--format=%B', phone.tip()).stdout.decode()
+    assert 'checkpoints: 1\n' in message and 'rf-daily 1.3.0\n' in message
+    assert phone.status()['checkpoints'] == 1 and phone.status()['witnessed_size'] == 2
+    readme = phone.github('show', f'{BRANCH}:README.md').stdout.decode()
+    assert 'checkpoints/SSSSSSSS.checkpoint' in readme and '--witness VKEY' in readme
+    shown = phone.run('status').out
+    assert 'checkpoints  1 witness-cosigned checkpoint(s) on GitHub' in shown
+    assert 'witnessed  anchors #1 to #2' in shown
+
+    # The witness is down: the day is still anchored, pinned and published, and the
+    # phone says the checkpoint is waiting.
+    witness.stop()
+    proc = phone.run()
+    assert proc.returncode == 4, proc.out
+    assert '0 of 1 required cosignature(s): witness.test/daily unreachable' in proc.out
+    assert phone.published() == phone.pins.read_bytes()
+    assert _checkpoints(phone) == first
+    assert phone.status()['result'] == 'attention'
+    assert 'too few witnesses cosigned anchor #3' in phone.notifications()
+
+    # Back up: one checkpoint covers both days, with the proof from what the witness
+    # cosigned before, and its leaves continue exactly where the published ones end.
+    witness.start()
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    after = _checkpoints(phone)
+    assert set(after) == set(first) | {'00000004.checkpoint', '00000004.leaves'}
+    assert all(after[name] == blob for name, blob in first.items()), 'published files never change'
+    hashes = phone.anchor_hashes()
+    leaves = phone.github('show', f'{BRANCH}:checkpoints/00000004.leaves').stdout.decode()
+    assert leaves == f'3 {hashes[3]}\n4 {hashes[4]}\n'
+
+    check, report = buyer_check(phone, '--witness', witness.vkey)
+    assert check.returncode == 0, check.out
+    assert {c['name']: c['status'] for c in report['checks']}['witnesses'] == 'pass', check.out
+    assert report['record']['witnessed_size'] == 4 and report['record']['witness_checkpoints'] == 2
+    assert 'Witnessed through anchor #4 by 1 witness you named.' in check.out
+    assert report['next_check'].endswith(f'--witness {witness.vkey}')
+    # Without a witness key the cosignatures are listed, never relied on.
+    check, report = buyer_check(phone)
+    assert check.returncode == 0, check.out
+    assert {c['name']: c['status'] for c in report['checks']}['witnesses'] == 'warn'
+    assert 'cosigned by witness.test/daily, but those cosignatures were not checked' in check.out
+
+
+@pytest.mark.parametrize('damage, message', [
+    ('half', '00000002.checkpoint was not written with its leaves; nothing published'),
+    ('crash', 'the witness checkpoint failed'),
+])
+def test_a_checkpoint_pair_that_was_not_written_whole_is_never_published(tmp_path, witness, damage, message):
+    phone = _witnessed_phone(tmp_path, witness)
+    wrapper = phone.stubs / 'python-breaking-checkpoints'
+    wrapper.write_text(f"""#!{BASH}
+case " $* " in
+  *" tools/rf_checkpoint.py "*) ;;
+  *) exec {sys.executable} "$@" ;;
+esac
+out_dir="" prev=""
+for arg in "$@"; do [ "$prev" = --out-dir ] && out_dir=$arg; prev=$arg; done
+{sys.executable} "$@"; rc=$?
+case $RF_TEST_DAMAGE in
+  half) rm -f "$out_dir"/*.checkpoint ;;  # the leaves were written, the checkpoint was not
+  crash) rc=1 ;;  # both were written, then the tool died
+esac
+exit $rc
+""")
+    wrapper.chmod(0o755)
+    proc = phone.run(PYTHON=str(wrapper), RF_TEST_DAMAGE=damage)
+    assert proc.returncode == 4, proc.out
+    assert message in proc.out + phone.notifications()
+    assert _checkpoints(phone) == {}, 'nothing of the pair is published'
+    assert phone.published() == phone.pins.read_bytes(), 'the day is published anyway'
+
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    assert set(_checkpoints(phone)) == {'00000003.checkpoint', '00000003.leaves'}
+    hashes = phone.anchor_hashes()
+    leaves = phone.github('show', f'{BRANCH}:checkpoints/00000003.leaves').stdout.decode()
+    assert leaves == ''.join(f'{seq} {hashes[seq]}\n' for seq in (1, 2, 3))

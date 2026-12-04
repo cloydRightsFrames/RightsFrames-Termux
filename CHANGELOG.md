@@ -4,6 +4,81 @@ All notable changes to this project. Versions follow semantic versioning;
 every release is an annotated tag built, reproduced and attested by
 `.github/workflows/provenance-gate.yml`.
 
+## Unreleased
+
+### Added
+- **Witness cosignatures against split views** (`docs/WITNESSING.md`). Pins show that the
+  history a party saw only grew; witnesses show that every party relying on them saw the
+  same history, without anyone comparing pins. RightsFrames uses the open C2SP formats
+  and protocol (signed-note, tlog-checkpoint, tlog-cosignature `cosignature/v1`,
+  tlog-witness), so any C2SP witness, including the public witness network, can witness
+  a node.
+  - The node's anchor log is the witnessed log: leaf *i* is the hash of anchor *i*, and
+    the origin is derived from anchor 1, so a node has exactly one origin.
+  - `tools/rf_checkpoint.py` (`core/rf_checkpoint.py`): `init` makes a separate,
+    sealed checkpoint key (or uses one held in a device), `request` prints the
+    participation request for the public witness network, `add-witness` and `quorum`
+    configure the witnesses, `submit` signs a checkpoint over a verified anchor log,
+    sends it with consistency proofs, checks every cosignature and publishes it,
+    `show` reports the state.
+  - `verifier/rf_witness.py` (MIT): a complete reference witness, and the checkpoint
+    verifier. It cosigns only extensions of what it cosigned before, keeps every
+    inconsistent request as evidence, and refuses to serve a log whose stored state
+    fails its own cosignature.
+  - Evidence bundle schema `rf.evidence.v3` adds the newest witnessed checkpoint and
+    the checkpoint public key. `verifier/rf_verify.py` checks it with `--witness VKEY`
+    (repeatable), `--witness-quorum N`, `--witness-max-age HOURS`,
+    `--require-witnessed-head`, or a checkpoint fetched elsewhere with
+    `--checkpoint FILE`, and reports the new trust level `witnessed` (exit 0).
+    `tools/rf_export_evidence.py --no-checkpoint` writes v2 for older verifiers. A node
+    without the ML-DSA-65 key leaves the checkpoint out and says so; its checkpoint is
+    checked with `--checkpoint FILE`.
+  - `termux/rf-daily.sh` 1.3.0 submits each new anchor to the witnesses and publishes
+    the cosigned checkpoint with the anchor hashes it adds
+    (`checkpoints/SSSSSSSS.checkpoint` and `.leaves` on `rf-node-pins`), both or
+    neither. A day the quorum is not met is still anchored and published; the run
+    exits 4 and the next run asks again.
+  - Checked against test vectors written with the Go reference implementations
+    (`tests/data/c2sp/`), and by a new coverage-guided fuzz target, `witness`, that
+    attacks the reference witness and the checkpoint verifier.
+- **Buyer check 1.3.0** (`tools/rf_buyer_check.py`, `tools/rf-buyer-check.ps1`):
+  - `witnesses` check: every published checkpoint has the RFC 6962 root of the anchor
+    hashes its `.leaves` files list, every pin agrees with them, and with `--witness`
+    (PowerShell `-Witness`) the newest is cosigned by the witnesses you trust.
+  - `fresh` check, with `--max-age-hours H` (PowerShell `-MaxAgeHours`): fails when the
+    newest signed anchor, or the newest anchor an authority time-stamped, is more than
+    H hours old. A node clock set ahead cannot hide a stale record, because the
+    authorities sign their own times. The report always gives both times.
+- **Daily record check** (`.github/workflows/record-check.yml`): every day GitHub's
+  machines, not the node, run the buyer check on `rf-node-pins` with `--since` the
+  commit the last successful run verified, a 30-hour age limit and the witnesses named
+  in the repository variable `RF_WITNESS_KEYS`. It also fails when GitHub stops
+  refusing deletion of the branch or force-pushes to it. GitHub emails the owner about
+  a failed run, and each run's report is kept for 90 days. A buyer can run the same
+  check from a fork of their own (`RF_RECORD_REPOSITORY`). The steps are in
+  `.github/scripts/record-check.sh`, tested against a stand-in for GitHub's API.
+- **Keys in devices through rotation** (`docs/EXTERNAL-SIGNERS.md`): `rf_rotate_keys.py
+  prepare --device ROLE` and `rotate --new-device ROLE` commit to and install keys held
+  in an HSM, KMS or other device. The device first proves it holds the key by signing a
+  fresh challenge under the context `rf.key-possession.v1`. The signer command is told
+  the key id, so one command serves the current and the next key.
+- **PKCS#11 signer** (`tools/rf_pkcs11_signer.py`, PyKCS11 from the hash-locked
+  `tools/requirements-pkcs11.txt`): generates Ed25519 keys inside a token, never
+  extractable, and signs with the one whose public key matches the requested key id. A
+  new CI job, `PKCS#11 signer on SoftHSM2`, moves a ledger's Ed25519 key into a real
+  PKCS#11 token by a signed rotation, signs anchors there, and has the independent
+  verifier accept them.
+- `docs/CONTINUITY.md`: what keeps working if the maintainer is unavailable, what a
+  buyer should do in advance, and what the maintainer keeps ready.
+
+### Changed
+- `docs/INDEPENDENT-REVIEW-SCOPE.md` covers key rotation, external signers, witnessing
+  and the published-record check (claims 14 to 18), in two phases, with the steps to
+  start an engagement.
+- `tools/rf_seal_keys.py` also seals the checkpoint key. `tools/rf_rotate_keys.py`
+  checks the anchor log with public keys only (`verify_anchor_log`) after a rotation,
+  so the check also passes on a node whose keys are held in devices.
+
 ## v0.5.0
 
 ### Changed

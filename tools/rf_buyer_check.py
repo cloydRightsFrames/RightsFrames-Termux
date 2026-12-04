@@ -27,6 +27,19 @@ that:
            the days the authorities, not the node, vouch for; anchors whose token
            came long after their signed time (their signed time is unconfirmed: a
            backdated record shows up here)
+  witnesses
+           every published checkpoint of the node's anchor log (C2SP signed note)
+           has the RFC 6962 root of the anchor hashes its .leaves files list, every
+           pin agrees with them, and the newest is cosigned by the witnesses you
+           trust (--witness VKEY, repeatable; --witness-quorum N of them, default
+           all). A witness cosigns only extensions of what it cosigned before, so
+           the node cannot show anyone a different history with their cosignatures
+           (docs/WITNESSING.md)
+  fresh    (with --max-age-hours H) the newest signed anchor is at most H hours old,
+           and so is the newest independent time-stamp of an anchor: the node is
+           still publishing, and an authority still confirms it. This is an alarm
+           for whoever watches the record (.github/workflows/record-check.yml runs
+           it every day), not a statement about what the record proves
   github   (best effort, needs the network) GitHub's public rules API shows the
            branch refuses deletion and non-fast-forward pushes
   demo     tools/rf_demo.py builds a fresh ledger and every tampering attack on it
@@ -38,10 +51,12 @@ sets up Python and runs this.
 
     python tools/rf_buyer_check.py [--since COMMIT] [--skip-demo] [--skip-github]
         [--no-fetch] [--repo DIR] [--remote NAME] [--branch NAME] [--tsa-roots PEM]
-        [--out-dir DIR] [--json]
+        [--witness VKEY ...] [--witness-quorum N] [--max-age-hours H] [--out-dir DIR]
+        [--json]
 
-Verdict: VERIFIED, FAILED (a check failed: the record does not verify), or NOTHING TO
-VERIFY YET (no check failed, but no append-only proof is published yet).
+Verdict: VERIFIED, FAILED (a check failed: the record does not verify or, with
+--max-age-hours, is out of date), or NOTHING TO VERIFY YET (no check failed, but no
+append-only proof is published yet).
 Exit status: 0 VERIFIED; 1 FAILED or NOTHING TO VERIFY YET; 2 the check could not run
 (git missing, branch not found, bad arguments).
 """
@@ -52,6 +67,7 @@ import datetime as dt
 import html
 import importlib.util
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -62,17 +78,24 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-TOOL_VERSION = '1.2.0'
+TOOL_VERSION = '1.3.0'
 REPORT_SCHEMA = 'rf.buyer-check.v1'
 ROOT = Path(__file__).resolve().parents[1]
 PINS_NAME = 'node-pins.jsonl'
 PROOF_NAME = re.compile(r'^(\d{8})-(\d{8})\.json\Z')
 TOKEN_NAME = re.compile(r'^(\d{8})-([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)\.tst\Z')
-PUBLISHED_DIRS = ('proofs', 'timestamps')  # files there are published once, never changed
+CHECKPOINT_FILE = re.compile(r'^(\d{8})\.(checkpoint|leaves)\Z')
+LEAF_LINE = re.compile(r'^([1-9][0-9]*) ([0-9a-f]{64})\Z')
+# Files there are published once, never changed.
+PUBLISHED_DIRS = ('proofs', 'timestamps', 'checkpoints')
+# A --witness key that needs no quoting in a POSIX shell or in PowerShell.
+PLAIN_ARGUMENT = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/:+=-]*\Z')
 # A token within this long after its anchor's signed time confirms that time.
 ON_TIME = dt.timedelta(hours=1)
 # How far the node's clock may run ahead of a time-stamping authority's.
 CLOCK_SKEW = dt.timedelta(minutes=5)
+# The largest --max-age-hours (about eleven years); a timedelta cannot hold any amount.
+MAX_AGE_LIMIT = 100_000
 HEX64 = re.compile(r'^[0-9a-f]{64}\Z')
 GITHUB_URL = re.compile(r'github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/*\Z')
 ATTACK_FREE = 0  # rf_demo expectations with expected_exit 0 are honest inputs, not attacks
@@ -224,7 +247,7 @@ def check_history(git: Git, tip: str, since: str | None, report: Report) -> dict
 
     pins_versions: list[tuple[str, str]] = []  # (commit, blob)
     published: dict[str, dict[str, str]] = {d: {} for d in PUBLISHED_DIRS}
-    what = {'proofs': 'proof', 'timestamps': 'time-stamp'}
+    what = {'proofs': 'proof', 'timestamps': 'time-stamp', 'checkpoints': 'checkpoint file'}
     others: set[str] = set()
     for c in commits:
         for status, path, _old, new in c['changes']:
@@ -282,10 +305,11 @@ def check_history(git: Git, tip: str, since: str | None, report: Report) -> dict
         first, last = _day(commits[0]['date']).isoformat(), _day(commits[-1]['date']).isoformat()
         report.add('history', 'pass',
                    f'{len(commits)} commit(s), {first} to {last}, one root, linear: pins only '
-                   'appended, no published proof or time-stamp changed or removed', details)
+                   'appended, no published proof, time-stamp or checkpoint changed or removed',
+                   details)
     final_pins = blobs[pins_versions[-1][1]] if pins_versions else b''
     return {'commits': len(commits), 'pins_blob': final_pins, 'proofs': published['proofs'],
-            'timestamps': published['timestamps'],
+            'timestamps': published['timestamps'], 'checkpoints': published['checkpoints'],
             'first_commit': commits[0]['sha'] if commits else None}
 
 
@@ -492,9 +516,12 @@ def check_chain(pins: list[dict[str, Any]], verified: dict[tuple[int, int], dict
 
 
 def check_timestamps(git: Git, ts_verifier, roots, tokens: dict[str, str], pins: list[dict[str, Any]],
-                     record: dict[str, Any], report: Report) -> None:
+                     record: dict[str, Any], report: Report) -> dict[int, dict[str, Any]]:
     """Verify every published RFC 3161 token over its pin's anchor hash, and say which
-    anchor times the authorities confirm."""
+    anchor times the authorities confirm.
+
+    Returns, for each time-stamped anchor, the earliest time an authority signed for
+    it ('time') and the authorities' hosts; nothing when any token fails."""
     by_seq = {p['seq']: p for p in pins}
     stamped: dict[int, dict[str, Any]] = {}  # seq -> earliest authority time and hosts
     problems: list[str] = []
@@ -520,11 +547,11 @@ def check_timestamps(git: Git, ts_verifier, roots, tokens: dict[str, str], pins:
         entry['hosts'].append(host)
     if problems:
         report.add('timestamps', 'fail', problems[0], problems[1:])
-        return
+        return {}
     if not tokens:
         report.add('timestamps', 'warn', 'no independent time-stamps published yet: anchor times rest '
                    'on the node\'s clock alone (rf-daily 1.2.0 or later publishes them)')
-        return
+        return {}
 
     # When the token came, relative to the anchor's own signed time.
     on_time, late, ahead, unknown = [], [], [], []
@@ -595,6 +622,192 @@ def check_timestamps(git: Git, ts_verifier, roots, tokens: dict[str, str], pins:
                f'pin(s); the authorities vouch for {len(days)} day(s), {days[0]} to {days[-1]}; '
                f'{len(on_time)} anchor time(s) independently confirmed')
     report.add('timestamps', 'warn' if warnings else 'pass', summary, warnings + details)
+    return stamped
+
+
+def check_fresh(verified: dict[tuple[int, int], dict[str, Any]], stamped: dict[int, dict[str, Any]],
+                max_age: float | None, now: dt.datetime, record: dict[str, Any], report: Report) -> None:
+    """How old the newest signed anchor and the newest time-stamped anchor are.
+
+    Only anchors that a verified proof shows the node signed count. The record always
+    gets both times; with `max_age` (hours), the 'fresh' check fails when either is
+    older: the node stopped publishing, or no authority has time-stamped a new anchor
+    since. Authorities sign their own times, so a node clock set ahead cannot hide that.
+    """
+    signed: dict[int, dt.datetime] = {}
+    for (first, second), info in verified.items():
+        signed[first] = _time(info['first_created_at'])
+        signed[second] = _time(info['second_created_at'])
+    if not signed:
+        if max_age is not None:
+            report.add('fresh', 'none', 'no anchor is linked by a verified proof yet, so how recent the '
+                       'record is cannot be told')
+        return
+    newest = max(signed)
+    record.update({'newest_anchor': newest, 'newest_anchor_signed_at': _utc_text(signed[newest])})
+    confirmed = [seq for seq in stamped if seq in signed]
+    if confirmed:
+        last = max(confirmed)
+        record.update({'newest_stamped_anchor': last, 'newest_stamped_at': _utc_text(stamped[last]['time'])})
+    if max_age is None:
+        return
+
+    limit = dt.timedelta(hours=max_age)
+    problems, warnings = [], []
+    age = now - signed[newest]
+    if age > limit:
+        problems.append(f'the newest signed anchor (#{newest}) is {_duration(age)} old, more than '
+                        f'{max_age:g} hours: the node has published no new anchor since '
+                        f'{_utc_text(signed[newest])}')
+    elif age < -CLOCK_SKEW:
+        warnings.append(f'the newest signed anchor (#{newest}) claims a time {_duration(-age)} in the '
+                        f'future ({_utc_text(signed[newest])}): the node\'s clock or this computer\'s '
+                        'is wrong')
+    summary = f'the newest signed anchor (#{newest}) is {_duration(max(age, dt.timedelta(0)))} old'
+    if confirmed:
+        stamp_age = now - stamped[last]['time']
+        if stamp_age > limit:
+            problems.append(f'no new anchor was time-stamped by an independent authority in the last '
+                            f'{max_age:g} hours: the newest time-stamped anchor (#{last}) was '
+                            f'time-stamped {_duration(stamp_age)} ago')
+        summary += (f'; an independent authority time-stamped anchor #{last} '
+                    f'{_duration(max(stamp_age, dt.timedelta(0)))} ago')
+    else:
+        warnings.append('no verified anchor carries an independent time-stamp, so how recent the record '
+                        'is rests on the node\'s clock alone')
+    if problems:
+        report.add('fresh', 'fail', problems[0], problems[1:] + warnings)
+    else:
+        report.add('fresh', 'warn' if warnings else 'pass',
+                   f'{summary}; {"both" if confirmed else "that is"} within {max_age:g} hours', warnings)
+
+
+def _leaves(data: bytes, first: int) -> list[str]:
+    """The anchor hashes of a .leaves file, which must start at anchor `first`."""
+    if not data.endswith(b'\n'):
+        raise ValueError('does not end with a newline')
+    hashes: list[str] = []
+    for line in data[:-1].split(b'\n'):
+        match = LEAF_LINE.match(line.decode('ascii', 'replace'))
+        if not match:
+            raise ValueError('holds a line that is not "SEQ HASH"')
+        if int(match.group(1)) != first + len(hashes):
+            raise ValueError(f'lists anchor {match.group(1)} where anchor {first + len(hashes)} belongs')
+        hashes.append(match.group(2))
+    return hashes
+
+
+def _utc_text(when: dt.datetime) -> str:
+    return when.astimezone(dt.timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')
+
+
+def _utc(seconds: int) -> str:
+    return _utc_text(dt.datetime.fromtimestamp(seconds, dt.timezone.utc))
+
+
+def check_witnesses(git: Git, witness, files: dict[str, str], pins: list[dict[str, Any]],
+                    trusted: list[dict[str, Any]], quorum: int | None, record: dict[str, Any],
+                    report: Report) -> None:
+    """Check the published witness-cosigned checkpoints of the node's anchor log.
+
+    The .leaves files, in order, list every anchor hash; each checkpoint's root must be
+    the RFC 6962 root of the first `size` of them, every pin must agree with them, and
+    the newest checkpoint must be cosigned by the witnesses the buyer trusts (--witness).
+    An honest witness cosigns only extensions of what it cosigned before, so a node
+    cannot show anyone a history other than this one with these witnesses' cosignatures.
+    """
+    if not files:
+        if trusted:
+            report.add('witnesses', 'fail', 'no witness-cosigned checkpoint is published, so none of '
+                       'the witnesses you named (--witness) vouches for this record')
+        else:
+            report.add('witnesses', 'warn', 'no witness-cosigned checkpoint published yet: only '
+                       'comparing pins with other parties would reveal a node showing them a '
+                       'different history (rf-daily 1.3.0 or later publishes checkpoints once '
+                       'witnesses are set up; docs/WITNESSING.md)')
+        return
+    problems: list[str] = []
+    notes: dict[int, str] = {}
+    leaf_files: dict[int, str] = {}
+    for name, sha in files.items():
+        match = CHECKPOINT_FILE.match(name)
+        if not match:
+            problems.append(f'checkpoints/{name} is not a checkpoint or leaves file name')
+            continue
+        (notes if match.group(2) == 'checkpoint' else leaf_files)[int(match.group(1))] = sha
+    for size in sorted(set(notes) ^ set(leaf_files)):
+        missing = 'leaves' if size in notes else 'checkpoint'
+        problems.append(f'checkpoints/{size:08d}.{missing} is missing: a checkpoint and its leaves '
+                        'are published together')
+    sizes = sorted(set(notes) & set(leaf_files))
+    blobs = git.blobs([notes[size] for size in sizes] + [leaf_files[size] for size in sizes])
+    hashes: list[str] = []
+    for size in sizes:
+        try:
+            hashes += _leaves(blobs[leaf_files[size]], len(hashes) + 1)
+        except ValueError as exc:
+            problems.append(f'checkpoints/{size:08d}.leaves {exc}')
+            break
+        if len(hashes) != size:
+            problems.append(f'checkpoints/{size:08d}.leaves ends at anchor {len(hashes)}, not {size}')
+            break
+    by_seq = {p['seq']: p['anchor_hash'] for p in pins}
+    disagree = [seq for seq, digest in sorted(by_seq.items())
+                if seq <= len(hashes) and hashes[seq - 1] != digest]
+    if disagree:
+        problems.append(f'pin(s) {_span(disagree)} disagree with the anchor log the witnesses cosigned: '
+                        'the node published one history here and had witnesses cosign another')
+    results: dict[int, dict[str, Any]] = {}
+    need = len(trusted) if quorum is None else quorum
+    if not problems and sizes:
+        for size in sizes:
+            try:
+                # Older checkpoints predate witnesses added since; only the newest needs a quorum.
+                result = witness.verify_rightsframes_checkpoint(
+                    blobs[notes[size]], hashes, witnesses=trusted, quorum=need if size == sizes[-1] else 0)
+            except ValueError as exc:
+                problems.append(f'checkpoints/{size:08d}.checkpoint: {exc}')
+                continue
+            if result['size'] != size:
+                problems.append(f'checkpoints/{size:08d}.checkpoint covers {result["size"]} anchors, '
+                                f'not {size}')
+                continue
+            results[size] = result
+    if problems or not sizes:
+        report.add('witnesses', 'fail', (problems or ['no checkpoint has its leaves'])[0], problems[1:])
+        return
+
+    newest_size = sizes[-1]
+    newest = results[newest_size]
+    cosigners = [{'name': c['name'], 'cosigned_at': _utc(c['timestamp'])} for c in newest['cosigners']]
+    record.update({'witnessed_size': newest_size, 'witness_checkpoints': len(sizes),
+                   'witness_cosigners': cosigners, 'witness_quorum': need if trusted else 0,
+                   'witness_unchecked': newest['untrusted_cosigners']})
+    details, warnings = [], []
+    newest_pin = pins[-1]['seq'] if pins else 0
+    if newest_pin > newest_size:
+        warnings.append(f'pins after anchor #{newest_size} are not witnessed yet (the newest pin is '
+                        f'#{newest_pin})')
+    unpinned = [seq for seq in range(1, newest_size + 1) if seq not in by_seq]
+    if unpinned:
+        details.append(f'anchor(s) {_span(unpinned)} are in the witnessed log but not pinned (made '
+                       'between daily runs, such as a key rotation, or before pinning began): the '
+                       'witnesses vouch for their place in the history, the pins do not')
+    covered = f'{len(sizes)} checkpoint(s) agree with the pins; the newest covers anchors #1 to #{newest_size}'
+    if trusted:
+        names = ', '.join(f'{c["name"]} ({c["cosigned_at"]})' for c in cosigners)
+        summary = (f'{covered}, cosigned by {names}: {len(cosigners)} of the {len(trusted)} witness(es) '
+                   f'you named, {need} required')
+        if newest['untrusted_cosigners']:
+            details.append('also cosigned by witnesses you did not name (not checked): '
+                           + ', '.join(newest['untrusted_cosigners']))
+        report.add('witnesses', 'warn' if warnings else 'pass', summary, warnings + details)
+    else:
+        others = ', '.join(newest['untrusted_cosigners']) or 'no witness'
+        warnings.append(f'cosigned by {others}, but those cosignatures were not checked: pass '
+                        '--witness VKEY for each witness you trust (its verifier key, from the '
+                        'witness operator)')
+        report.add('witnesses', 'warn', covered, warnings + details)
 
 
 def https_only_opener() -> urllib.request.OpenerDirector:
@@ -662,8 +875,11 @@ def check_demo(report: Report) -> dict[str, Any] | None:
 
 
 # --------------------------------------------------------------- output ---
-def headline(record: dict[str, Any], verdict: str) -> str:
+def headline(record: dict[str, Any], verdict: str, checks: list[dict[str, Any]]) -> str:
     if verdict == 'FAILED':
+        failed = [c for c in checks if c['status'] == 'fail']
+        if failed and all(c['name'] == 'fresh' for c in failed):
+            return f'The published record verifies, but it is out of date: {failed[0]["summary"]}.'
         return 'The published record does not verify. See the failed checks.'
     if verdict != 'VERIFIED':
         return ('No check failed, but no append-only proof is published yet, so the record '
@@ -677,9 +893,15 @@ def headline(record: dict[str, Any], verdict: str) -> str:
                      else f' ({record["run_timestamped"]} of {record["run_anchors"]} anchors)')
             stamps = (f', independently time-stamped on {independent} '
                       f'day{"" if independent == 1 else "s"}{share}')
+        witnessed = ''
+        if record.get('witness_cosigners'):
+            count = len(record['witness_cosigners'])
+            witnessed = (f' Witnessed through anchor #{record["witnessed_size"]} by {count} '
+                         f'witness{"" if count == 1 else "es"} you named.')
         return (f'{record["longest_run"]} consecutive append-only proofs verify '
                 f'(anchors #{record["run_first_anchor"]} to #{record["run_last_anchor"]}, signed on '
-                f'{days} day{"" if days == 1 else "s"}{stamps}), hybrid Ed25519 + ML-DSA-65, no rewrites.')
+                f'{days} day{"" if days == 1 else "s"}{stamps}), hybrid Ed25519 + ML-DSA-65, '
+                f'no rewrites.{witnessed}')
     return 'The published record verifies.'
 
 
@@ -696,7 +918,8 @@ def write_html(path: Path, data: dict[str, Any]) -> None:
     stats = []
     for label, key in (('Proofs verified', 'proofs_verified'), ('Longest unbroken run', 'longest_run'),
                        ('Days covered', 'days_covered'),
-                       ('Independently time-stamped days', 'independent_days'), ('Pins', 'pins'),
+                       ('Independently time-stamped days', 'independent_days'),
+                       ('Witnessed anchors', 'witnessed_size'), ('Pins', 'pins'),
                        ('Ledger entries (latest)', 'ledger_entries_end')):
         if record.get(key) is not None:
             stats.append(f'<div class="stat"><div class="n">{e(str(record[key]))}</div>'
@@ -756,8 +979,8 @@ pre {{ background:var(--card); border:1px solid var(--line); border-radius:10px;
 <h2>What this does not show</h2><ul>{caveats}</ul>
 <h2>Check again later</h2><p>Run this to confirm nothing published up to now was rewritten in between:</p>
 <pre>{e(data['next_check'])}</pre>
-<p class="dim">rf-buyer-check {e(data['tool_version'])}. Verified offline with verifier/rf_verify.py and
-verifier/rf_timestamp.py; no ledger entry was needed or disclosed.</p>
+<p class="dim">rf-buyer-check {e(data['tool_version'])}. Verified offline with verifier/rf_verify.py,
+verifier/rf_timestamp.py and verifier/rf_witness.py; no ledger entry was needed or disclosed.</p>
 </main></body></html>
 """
     path.write_text(page, encoding='utf-8')
@@ -775,13 +998,35 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--skip-github', action='store_true', help='do not ask GitHub for the branch rules')
     parser.add_argument('--tsa-roots', help='pinned time-stamping authority roots, PEM '
                         '(default: verifier/tsa-roots.pem)')
+    parser.add_argument('--witness', action='append', default=[], metavar='VKEY',
+                        help='verifier key of a witness you trust (repeat for each); the newest '
+                        'published checkpoint must carry its cosignature')
+    parser.add_argument('--witness-quorum', type=int, metavar='N',
+                        help='how many of the --witness witnesses must have cosigned (default: all)')
+    parser.add_argument('--max-age-hours', type=float, metavar='H',
+                        help='fail unless the newest signed anchor, and the newest anchor an '
+                        'independent authority time-stamped, are at most H hours old')
+    parser.add_argument('--now', help=argparse.SUPPRESS)  # tests: the time to judge freshness at
     parser.add_argument('--out-dir', help='report directory (default: <repo>/.rf-buyer-check)')
     parser.add_argument('--json', action='store_true', help='print the JSON report instead of a summary')
     parser.add_argument('--rerun', default='python tools/rf_buyer_check.py --since',
                         help=argparse.SUPPRESS)
+    parser.add_argument('--rerun-style', choices=('python', 'powershell'), default='python',
+                        help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.since is not None and not re.fullmatch(r'[0-9a-fA-F]{7,64}', args.since):
         parser.error('--since takes a commit id (7 to 64 hex characters)')
+    if args.witness_quorum is not None and not 1 <= args.witness_quorum <= len(args.witness):
+        parser.error('--witness-quorum must be between 1 and the number of --witness keys')
+    if args.max_age_hours is not None and not (math.isfinite(args.max_age_hours)
+                                               and 0 < args.max_age_hours <= MAX_AGE_LIMIT):
+        parser.error(f'--max-age-hours takes a number of hours above 0 and at most {MAX_AGE_LIMIT}')
+    now = dt.datetime.now(dt.timezone.utc)
+    if args.now is not None:
+        try:
+            now = _time(args.now)
+        except ValueError:
+            parser.error('--now takes an ISO 8601 time')
 
     report = Report()
     repo = Path(args.repo).resolve()
@@ -796,12 +1041,20 @@ def main(argv: list[str] | None = None) -> int:
             tsa_roots = ts_verifier.load_roots(args.tsa_roots)
         except (OSError, ValueError, ts_verifier.TimestampError) as exc:
             raise CheckError(f'cannot read the TSA roots: {exc}') from None
+        try:
+            trusted = verifier.parse_witness_keys(args.witness)
+            witness = verifier._witness_module()
+        except verifier.VerificationError as exc:
+            raise CheckError(str(exc)) from None
         tip = fetch(git, args.remote, args.branch, report, args.no_fetch)
         history = check_history(git, tip, args.since, report)
         pins = check_pins(history['pins_blob'], report)
         verified = check_proofs(git, verifier, history['proofs'], pins, report)
         record = check_chain(pins, verified, report)
-        check_timestamps(git, ts_verifier, tsa_roots, history['timestamps'], pins, record, report)
+        stamped = check_timestamps(git, ts_verifier, tsa_roots, history['timestamps'], pins, record, report)
+        check_witnesses(git, witness, history['checkpoints'], pins, trusted, args.witness_quorum,
+                        record, report)
+        check_fresh(verified, stamped, args.max_age_hours, now, record, report)
         if not args.skip_github and not args.no_fetch:
             check_github(git, args.remote, args.branch, report)
         demo = None if args.skip_demo else check_demo(report)
@@ -815,13 +1068,30 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     verdict = report.verdict
+    rerun = [args.rerun, tip]
+    plain = [key for key in args.witness if PLAIN_ARGUMENT.match(key)]
+    if args.rerun_style == 'powershell':
+        if plain:
+            rerun += ['-Witness', ','.join(plain)]
+        if args.witness_quorum is not None:
+            rerun += ['-WitnessQuorum', str(args.witness_quorum)]
+        if args.max_age_hours is not None:
+            rerun += ['-MaxAgeHours', f'{args.max_age_hours:g}']
+    else:
+        for key in plain:
+            rerun += ['--witness', key]
+        if args.witness_quorum is not None:
+            rerun += ['--witness-quorum', str(args.witness_quorum)]
+        if args.max_age_hours is not None:
+            rerun += ['--max-age-hours', f'{args.max_age_hours:g}']
     data = {
         'schema': REPORT_SCHEMA, 'tool_version': TOOL_VERSION,
-        'generated_at': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ'),
+        'generated_at': _utc_text(now),
         'repository': url or str(repo), 'branch': args.branch, 'tip': tip, 'since': args.since,
-        'commits': history['commits'], 'verdict': verdict, 'headline': headline(record, verdict),
+        'commits': history['commits'], 'verdict': verdict,
+        'headline': headline(record, verdict, report.checks),
         'record': record, 'checks': report.checks, 'demo': demo, 'caveats': CAVEATS,
-        'next_check': f'{args.rerun} {tip}'}
+        'next_check': ' '.join(rerun)}
     out_dir.mkdir(parents=True, exist_ok=True)
     json_path, html_path = out_dir / 'rf-buyer-report.json', out_dir / 'rf-buyer-report.html'
     json_path.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8')
