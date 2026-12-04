@@ -22,8 +22,8 @@ From a clean machine with Git, GitHub CLI, Python 3, and sha256sum:
 ```bash
 git clone https://github.com/cloydRightsFrames/RightsFrames-Termux.git
 cd RightsFrames-Termux
-git show v0.4.0:tools/verify_release_external.sh
-bash tools/verify_release_external.sh v0.4.0
+git show v0.5.0:tools/verify_release_external.sh
+bash tools/verify_release_external.sh v0.5.0
 ```
 
 Replace the tag with the release being examined.
@@ -55,7 +55,7 @@ the timestamp is the tagged commit's time and the serial number is derived from 
 repository, commit and version. To check one by hand:
 
 ```bash
-TAG=v0.4.0
+TAG=v0.5.0
 gh release download "$TAG" -R cloydRightsFrames/RightsFrames-Termux \
   -p "RightsFrames-Termux-$TAG.tar.gz" -p "RightsFrames-Termux-$TAG.cdx.json"
 tar -xzf "RightsFrames-Termux-$TAG.tar.gz"
@@ -76,9 +76,9 @@ Dependency-Track) to watch the release for newly published vulnerabilities.
 GitHub CLI can also download the attestation bundle and trusted roots for offline verification:
 
 ```bash
-gh attestation download ./RightsFrames-Termux-v0.4.0.tar.gz -R cloydRightsFrames/RightsFrames-Termux
+gh attestation download ./RightsFrames-Termux-v0.5.0.tar.gz -R cloydRightsFrames/RightsFrames-Termux
 gh attestation trusted-root > trusted_root.jsonl
-gh attestation verify ./RightsFrames-Termux-v0.4.0.tar.gz   -R cloydRightsFrames/RightsFrames-Termux   --bundle sha256:<artifact-digest>.jsonl   --custom-trusted-root trusted_root.jsonl   --signer-workflow cloydRightsFrames/RightsFrames-Termux/.github/workflows/slsa-build-l3.yml
+gh attestation verify ./RightsFrames-Termux-v0.5.0.tar.gz   -R cloydRightsFrames/RightsFrames-Termux   --bundle sha256:<artifact-digest>.jsonl   --custom-trusted-root trusted_root.jsonl   --signer-workflow cloydRightsFrames/RightsFrames-Termux/.github/workflows/slsa-build-l3.yml
 ```
 
 The trusted-root file should be obtained from a trusted online environment immediately before importing signed material into an offline environment.

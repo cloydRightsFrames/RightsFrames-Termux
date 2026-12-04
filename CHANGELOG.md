@@ -4,9 +4,35 @@ All notable changes to this project. Versions follow semantic versioning;
 every release is an annotated tag built, reproduced and attested by
 `.github/workflows/provenance-gate.yml`.
 
-## Unreleased
+## v0.5.0
+
+### Changed
+- **License.** From v0.5.0, RightsFrames is offered under two licenses, file by file as
+  recorded in `REUSE.toml` and explained in `LICENSING.md`:
+  - MIT, as before, for everything a buyer or auditor needs to check RightsFrames
+    without asking permission: the independent verifiers in `verifier/`, the buyer
+    check, the release verifier, the evidence bundle specification, and their tests
+    and fuzz targets.
+  - The Functional Source License 1.1 with an Apache 2.0 future license
+    (FSL-1.1-ALv2) for everything else. Use, evaluation, pilots, internal use and
+    auditing are permitted; offering it to others as a competing commercial product or
+    service needs a commercial license. Each version becomes Apache 2.0 two years
+    after its release.
+  - v0.4.0 and every earlier release stay MIT.
+  - `tests/test_licensing.py` fails if a tracked file is not covered, or if its SPDX
+    header disagrees with `REUSE.toml`.
 
 ### Added
+- Intellectual-property record (`docs/IP-OWNERSHIP.md`): who contributed, on what basis
+  the owner holds the rights, and what that means for a buyer or licensee. The owner's
+  signed declaration of sole authorship (`legal/OWNERSHIP-DECLARATION.md`) is recorded
+  there by the SHA-256 of the signed copy.
+- Contributor rights register (`.github/contributor-rights.json`) and a required CI
+  check, `Contributor rights register` (`tools/rf_contributor_rights.py`). It refuses a
+  pull request with a commit authored or committed by an account outside the register,
+  or a Co-authored-by trailer naming anyone outside it. The register and the checker
+  are read from the base branch, so a pull request cannot register its own author.
+  `CONTRIBUTING.md` adds contributor terms for anyone who is not the owner.
 - Signed key rotation with pre-committed next keys (`rf.anchor.v5`). A v5 anchor commits
   to the NEXT key pair (`next_key_digest`), fixed for the key period by its first v5
   anchor. A rotation anchor carries the previous and the new public keys and is signed

@@ -232,7 +232,7 @@ release attestations run separately in CI.
 
     git clone https://github.com/cloydRightsFrames/RightsFrames-Termux.git
     cd RightsFrames-Termux
-    bash tools/verify_release_external.sh v0.4.0
+    bash tools/verify_release_external.sh v0.5.0
 
 It checks the checksums, the tag, an exact rebuild from public source, the
 SLSA provenance, and (from v0.3.0) that the published SBOM lists exactly

@@ -44,7 +44,7 @@ anniversary.
 v0.4.0 and every earlier release and commit were published under the MIT License
 alone. That grant cannot be withdrawn, and those versions remain available under MIT
 to anyone. The FSL applies from the commit that introduced `REUSE.toml` and
-`LICENSING.md` onward. The first release under it will be v0.5.0.
+`LICENSING.md` onward. The first release under it is v0.5.0.
 
 ## Third-party components and trademarks
 
