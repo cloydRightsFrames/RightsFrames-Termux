@@ -45,6 +45,19 @@ every release is an annotated tag built, reproduced and attested by
   - Fuzzing covers a rotated ledger. It found a crash on a hostile key id in a v5
     anchor, now fixed with a regression test.
 
+- External signers (`core/rf_signer.py`, `docs/EXTERNAL-SIGNERS.md`): either private
+  key, or both, can stay in an HSM, KMS or other device. The node holds only the public
+  key and runs `RF_ED25519_SIGNER_COMMAND` or `RF_MLDSA65_SIGNER_COMMAND` once per
+  signature, with a small JSON protocol.
+  - ML-DSA-65 requests include the FIPS 204 external mu, for devices that sign a
+    precomputed mu. Tests check it against `cryptography`'s `sign_mu` and `verify_mu`.
+  - The node verifies every returned signature before writing it. A wrong, malformed
+    or missing signature leaves the anchor log untouched.
+  - The node refuses a device key that is not the ledger's key, or a key file present
+    next to a signer command.
+  - Not yet tested against a real device. Rotation refuses to run while a signer is
+    configured.
+
 ### Fixed
 - `tools/rf_buyer_check.py` 1.2.0: the history line gave the first and last commit dates
   in the committer's own time zone, while every other date in the report is UTC. A

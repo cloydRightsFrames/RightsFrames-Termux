@@ -23,11 +23,13 @@ try:  # imported as core.rf_core (package) or as rf_core (core/ on sys.path)
     from . import rf_keyseal as _keyseal
     from . import rf_merkle as _merkle
     from . import rf_rotation as _rotation
+    from . import rf_signer as _signer
     from .rf_filelock import exclusive_file_lock
 except ImportError:
     import rf_keyseal as _keyseal  # type: ignore[no-redef]
     import rf_merkle as _merkle  # type: ignore[no-redef]
     import rf_rotation as _rotation  # type: ignore[no-redef]
+    import rf_signer as _signer  # type: ignore[no-redef]
     from rf_filelock import exclusive_file_lock
 
 DATA_DIR = Path(os.environ.get('RF_DATA_DIR', '/data')).absolute()
@@ -247,12 +249,39 @@ def key_custody() -> dict[str, Any]:
     """Non-secret at-rest status of both private signing keys (sealed, plaintext or absent)."""
     report: dict[str, Any] = {'sealing_required': _keyseal.sealing_required()}
     for role, path in (('ed25519', PRIVATE_KEY_PATH), ('mldsa65', pq_private_key_path())):
-        report[role] = _keyseal.describe(path.read_bytes()) if path.exists() else {'absent': True}
+        external = _signer.describe(role)
+        report[role] = external or (_keyseal.describe(path.read_bytes()) if path.exists()
+                                    else {'absent': True})
     return report
+
+
+def _external_signer(role: str, private_path: Path, public_path: Path) -> Any:
+    """The configured external signer for `role`, with the public key exported from it."""
+    if private_path.exists():
+        raise ValueError(f'{private_path.name} exists, but {_signer.COMMAND_VARIABLES[role]} says the '
+                         'key lives in an external signer; remove one of them')
+    if not public_path.exists():
+        raise ValueError(f'{_signer.COMMAND_VARIABLES[role]} is set: put the public key exported '
+                         f'from the signer in {public_path}')
+    if role == 'ed25519':
+        return _signer.ed25519_signer(public_path.read_bytes())
+    return _signer.mldsa65_signer(public_path.read_bytes())
+
+
+def _check_key_id_file(key_id: str) -> None:
+    if KEY_ID_PATH.exists():
+        if KEY_ID_PATH.read_text(encoding='utf-8').strip() != key_id:
+            raise ValueError('signing key identity mismatch')
+    else:
+        _write_text_atomic(KEY_ID_PATH, key_id + '\n', 0o600)
 
 
 def load_or_create_keypair() -> tuple[Ed25519PrivateKey, bytes, str]:
     _secure_directory()
+    if _signer.configured('ed25519'):
+        signer = _external_signer('ed25519', PRIVATE_KEY_PATH, PUBLIC_KEY_PATH)
+        _check_key_id_file(signer.key_id)
+        return signer, signer.public_raw, signer.key_id
 
     if PRIVATE_KEY_PATH.exists():
         private = _load_private_key_file(PRIVATE_KEY_PATH, 'ed25519')
@@ -361,6 +390,9 @@ def load_or_create_pq_keypair() -> tuple[Any, str]:
         raise RuntimeError('ML-DSA-65 is unavailable in this cryptography build')
     _secure_directory()
     private_path, public_path = pq_private_key_path(), pq_public_key_path()
+    if _signer.configured('mldsa65'):
+        signer = _external_signer('mldsa65', private_path, public_path)
+        return signer, signer.key_id
 
     if private_path.exists():
         private = _load_private_key_file(private_path, 'mldsa65')
@@ -1268,6 +1300,9 @@ def prepare_next_keys(kit_dir: str | Path, replace: bool = False) -> dict[str, A
     again. Move the kit off the node once it is written.
     """
     _secure_directory()
+    if _signer.configured('ed25519') or _signer.configured('mldsa65'):
+        raise ValueError('this node signs with an external signer; prepare the next keys in the '
+                         'device (not supported by rf_rotate_keys.py yet)')
     with _anchor_lock():
         anchors = _read_anchors()
         commitment, since = _commitment_in_force(anchors)
@@ -1295,6 +1330,9 @@ def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
     installed. If installation is interrupted, rerun with the same kit: it finishes it.
     """
     mode = 'recovery' if recovery else 'planned'
+    if _signer.configured('ed25519') or _signer.configured('mldsa65'):
+        raise ValueError('this node signs with an external signer; rotate by generating the next keys '
+                         'in the device (not supported by rf_rotate_keys.py yet)')
     kit = _read_kit(kit_dir)
     init_db()
     with _anchor_lock():

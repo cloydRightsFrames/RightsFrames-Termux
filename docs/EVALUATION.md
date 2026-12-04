@@ -150,8 +150,15 @@ Strict flags for auditors:
   the operator's host, sealed at rest when a passphrase is configured. An
   attacker with both keys (and, if sealed, the passphrase or the running
   process's memory) can rewrite history consistently; only anchor pins held
-  elsewhere detect it. Hardware-backed keys (HSM, TPM, Android Keystore) are
-  not supported: ML-DSA-65 is not yet available in them.
+  elsewhere detect it. Either key can instead stay in an HSM, KMS or other
+  device through an external signer command
+  ([EXTERNAL-SIGNERS.md](EXTERNAL-SIGNERS.md)). The node verifies every
+  signature the device returns.
+  - The ML-DSA-65 external-mu computation is checked against the FIPS 204
+    implementation in `cryptography`.
+  - Limit: no real HSM or KMS has been tested.
+  - Limit: rotation does not yet run with keys held in a device.
+  - Limit: a device stops key theft, not misuse of a compromised running node.
 - **Key rotation** (`rf.anchor.v5`, `tools/rf_rotate_keys.py`). Anchors commit
   in advance to the next key pair, which the owner keeps off the node. A
   rotation installs those keys and is signed by the new keys and, when

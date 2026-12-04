@@ -157,6 +157,16 @@ If the node's keys are stolen, the thief cannot rotate to keys of their own, bec
 the committed keys are not theirs. The owner rotates past them with `--recovery`,
 without the stolen keys. Format and rules: [docs/EVIDENCE-BUNDLE-SPEC.md](docs/EVIDENCE-BUNDLE-SPEC.md#key-rotation-rfanchorv5).
 
+## Signing Keys in a Device
+
+Either signing key, or both, can stay in an HSM, KMS or other device: set
+`RF_ED25519_SIGNER_COMMAND` or `RF_MLDSA65_SIGNER_COMMAND` to a command that signs
+with it. The node keeps only the public key, and it verifies every signature the
+device returns before writing it. For ML-DSA-65 it also sends the FIPS 204 external
+mu, for devices that sign one. Protocol and limits:
+[docs/EXTERNAL-SIGNERS.md](docs/EXTERNAL-SIGNERS.md). It has not been tested
+against a real device yet.
+
 ## Signing Keys Sealed at Rest
 
 Point `RF_KEY_PASSPHRASE_FILE` at an owner-only file (at least 16 characters).
