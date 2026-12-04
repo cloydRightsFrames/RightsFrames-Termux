@@ -60,7 +60,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-TOOL_VERSION = '1.1.0'
+TOOL_VERSION = '1.1.1'
 REPORT_SCHEMA = 'rf.buyer-check.v1'
 ROOT = Path(__file__).resolve().parents[1]
 PINS_NAME = 'node-pins.jsonl'
@@ -275,7 +275,9 @@ def check_history(git: Git, tip: str, since: str | None, report: Report) -> dict
     if problems:
         report.add('history', 'fail', problems[0], problems[1:] + details)
     else:
-        first, last = commits[0]['date'][:10], commits[-1]['date'][:10]
+        # Commit dates carry the committer's own UTC offset; report them in UTC, like every
+        # other date in the report.
+        first, last = _day(commits[0]['date']).isoformat(), _day(commits[-1]['date']).isoformat()
         report.add('history', 'pass',
                    f'{len(commits)} commit(s), {first} to {last}, one root, linear: pins only '
                    'appended, no published proof or time-stamp changed or removed', details)

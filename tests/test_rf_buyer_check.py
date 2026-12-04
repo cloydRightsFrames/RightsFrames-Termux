@@ -296,6 +296,15 @@ def test_a_consistent_rewrite_of_the_whole_history_is_caught_by_since(buyer, git
     assert 'is not in this branch\'s history' in proc.out
 
 
+def test_history_dates_are_reported_in_utc_like_every_other_date(buyer, github):
+    # A phone at UTC-5 publishing at 22:00 local time commits on the next UTC day.
+    late = Github(github.bare, _env(GIT_COMMITTER_DATE='2026-12-03T22:00:00-05:00'))
+    late.set_tip(late.commit(late.files(late.tip()), [late.tip()], 'pins: unchanged\n'))
+    assert buyer.check('--skip-demo').returncode == 0
+    history = next(c for c in buyer.report()['checks'] if c['name'] == 'history')
+    assert ' to 2026-12-04, one root' in history['summary'], history['summary']
+
+
 def _proof_names(files: dict[str, bytes]) -> list[str]:
     return sorted(k for k in files if k.startswith('proofs/'))
 

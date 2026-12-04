@@ -4,6 +4,14 @@ All notable changes to this project. Versions follow semantic versioning;
 every release is an annotated tag built, reproduced and attested by
 `.github/workflows/provenance-gate.yml`.
 
+## Unreleased
+
+### Fixed
+- `tools/rf_buyer_check.py` 1.1.1: the history line gave the first and last commit dates
+  in the committer's own time zone, while every other date in the report is UTC. A
+  phone at UTC-5 publishing in the evening showed "2026-12-03 to 2026-12-03" next to
+  anchor and time-stamp days ending 2026-12-04. Commit dates are now reported in UTC.
+
 ## v0.4.0
 
 ### Removed
