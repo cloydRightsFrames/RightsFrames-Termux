@@ -13,6 +13,13 @@ proof that the ledger it signs is the previous day's ledger with entries appende
   authority at HOST (DigiCert, Sectigo) over the anchor hash of pin S. It shows, without
   trusting the phone's clock, that the anchor existed no later than the time the
   authority signed. A published token is never changed or removed.
+- `checkpoints/SSSSSSSS.checkpoint`: a C2SP checkpoint (signed note) of the node's
+  anchor log through anchor S, cosigned by independent witnesses. A witness cosigns only
+  checkpoints that extend the ones it cosigned before, so the node cannot show anyone a
+  different history with those witnesses' cosignatures. `SSSSSSSS.leaves` lists the
+  anchor hashes that checkpoint adds (`SEQ HASH` per line); together the .leaves files
+  list every anchor hash, from which anyone can recompute each checkpoint's root.
+  Published files are never changed or removed.
 
 The branch only fast-forwards; a repository ruleset makes GitHub refuse rewrites and
 deletion.
@@ -29,5 +36,6 @@ From a clone of the repository's main branch:
     python3 tools/rf_buyer_check.py
 
 It verifies every proof against every pin and every time-stamp against the pinned
-authority roots, checks that this branch's history was only ever appended to, runs the
-tamper demo, and writes an HTML and JSON report.
+authority roots, checks every checkpoint against the pins (add `--witness VKEY` for each
+witness you trust to check their cosignatures), checks that this branch's history was
+only ever appended to, runs the tamper demo, and writes an HTML and JSON report.
