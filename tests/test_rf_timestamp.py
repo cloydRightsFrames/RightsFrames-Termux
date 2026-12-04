@@ -50,6 +50,19 @@ PINNED_ROOTS = {
 DIGEST = hashlib.sha256(b'rightsframes anchor').digest()
 
 
+def _openssl3() -> str:
+    """OpenSSL 3 as the reference implementation (1.1 is end of life and builds chains
+    differently); skips the test when there is none."""
+    exe = shutil.which('openssl')
+    if exe is None:
+        pytest.skip('openssl not installed')
+    version = subprocess.run([exe, 'version'], capture_output=True, text=True, timeout=30,
+                             check=False).stdout.strip()
+    if not version.startswith('OpenSSL 3.'):
+        pytest.skip(f'needs OpenSSL 3 as the reference, found {version or "unknown"}')
+    return exe
+
+
 def rejected(token: bytes, digest: bytes = DIGEST, roots=None, match: str | None = None) -> str:
     with pytest.raises(ts.TimestampError, match=match) as info:
         ts.verify_token(token, digest, roots)
@@ -97,12 +110,11 @@ def test_a_real_token_does_not_verify_without_its_root(name):
 
 
 def test_real_tokens_agree_with_openssl():
-    """A second, unrelated implementation reaches the same verdicts (where OpenSSL is installed)."""
-    if shutil.which('openssl') is None:
-        pytest.skip('openssl not installed')
+    """A second, unrelated implementation reaches the same verdicts (where OpenSSL 3 is installed)."""
+    exe = _openssl3()
     for name in [*REAL, 'freetsa']:
         result = subprocess.run(
-            ['openssl', 'ts', '-verify', '-digest', FIXTURE_DIGEST.hex(), '-token_in',
+            [exe, 'ts', '-verify', '-digest', FIXTURE_DIGEST.hex(), '-token_in',
              '-in', str(FIXTURES / f'{name}.tst'), '-CAfile', str(ts.DEFAULT_ROOTS)],
             capture_output=True, text=True, timeout=60, check=False)
         assert ('Verification: OK' in result.stdout) == (name != 'freetsa'), (name, result.stdout,
@@ -256,7 +268,15 @@ def test_a_wrong_encapsulated_content_type(tsa, roots):
 
 def test_a_signing_certificate_attribute_naming_another_certificate(tsa, roots):
     rejected(tsa.token(DIGEST, ess='wrong'), DIGEST, roots, match='SigningCertificateV2')
-    rejected(tsa.token(DIGEST, ess='wrong_v1'), DIGEST, roots, match='SigningCertificate does not')
+    # v1 (SHA-1) is checked for form only: the signer certificate is fixed by the signer
+    # identifier, the signature and the certificate checks, never by this attribute.
+    assert ts.verify_token(tsa.token(DIGEST, ess='wrong_v1'), DIGEST, roots)['status'] == 'VERIFIED'
+    rejected(tsa.token(DIGEST, ess='short_v1'), DIGEST, roots, match='not a SHA-1 sized value')
+
+
+def test_the_verifier_computes_no_sha1():
+    source = SOURCE.read_text(encoding='utf-8')
+    assert 'sha1' not in source.lower().replace('sha-1', ''), 'SHA-1 is never computed'
 
 
 def test_a_duplicated_signed_attribute(tsa, roots):
@@ -514,11 +534,10 @@ def test_the_command_line_rejects_bad_usage(tmp_path):
 
 def test_the_stub_issues_der_that_openssl_accepts(tsa, tmp_path):
     """Keeps the stub honest: its tokens are real RFC 3161 tokens, not just ones we parse."""
-    if shutil.which('openssl') is None:
-        pytest.skip('openssl not installed')
-    (tmp_path / 't.tst').write_bytes(tsa.token(DIGEST))
+    exe = _openssl3()
+    (tmp_path / 't.tst').write_bytes(tsa.token(DIGEST, ess='both'))
     (tmp_path / 'ca.pem').write_bytes(tsa.roots_pem() + tsa.ca.public_bytes(serialization.Encoding.PEM))
-    result = subprocess.run(['openssl', 'ts', '-verify', '-digest', DIGEST.hex(), '-token_in', '-in',
+    result = subprocess.run([exe, 'ts', '-verify', '-digest', DIGEST.hex(), '-token_in', '-in',
                              str(tmp_path / 't.tst'), '-CAfile', str(tmp_path / 'ca.pem')],
                             capture_output=True, text=True, timeout=60, check=False)
     assert 'Verification: OK' in result.stdout, result.stderr

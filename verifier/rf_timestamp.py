@@ -15,8 +15,11 @@ What is checked, failing closed on the first violation:
     limits), exactly one signer, nothing trailing
   - the TSTInfo message imprint is SHA-256 and equals --digest
   - the signed attributes carry content type id-ct-TSTInfo and the message digest of
-    the TSTInfo; an ESS signing-certificate attribute (v1 or v2), when present, names
-    the signer's certificate
+    the TSTInfo; an ESS SigningCertificateV2 attribute (SHA-2), when present, names the
+    signer's certificate. A SigningCertificate (v1) attribute is checked for form only:
+    its hash is SHA-1 by definition, and it adds nothing here, because the signer
+    certificate is the one the signer identifier names, its key must verify the
+    signature, and it must itself pass every certificate check below
   - the signature verifies with the signer certificate's key (RSA >= 2048 bits with
     PKCS #1 v1.5, ECDSA P-256/P-384/P-521, or Ed25519; SHA-256/384/512 only)
   - the signer certificate's extended key usage is exactly id-kp-timeStamping and
@@ -59,7 +62,6 @@ OID_CONTENT_TYPE = '1.2.840.113549.1.9.3'
 OID_MESSAGE_DIGEST = '1.2.840.113549.1.9.4'
 OID_SIGNING_CERT = '1.2.840.113549.1.9.16.2.12'
 OID_SIGNING_CERT_V2 = '1.2.840.113549.1.9.16.2.47'
-OID_SHA1 = '1.3.14.3.2.26'
 OID_SHA256 = '2.16.840.1.101.3.4.2.1'
 HASHES = {OID_SHA256: hashes.SHA256, '2.16.840.1.101.3.4.2.2': hashes.SHA384,
           '2.16.840.1.101.3.4.2.3': hashes.SHA512}
@@ -266,22 +268,28 @@ def _signed_attributes(node: _TLV) -> dict[str, _TLV]:
     return attributes
 
 
+def _extension(cert: x509.Certificate, kind):
+    """The certificate's extension of this type, or None when it has none."""
+    try:
+        return cert.extensions.get_extension_for_class(kind)
+    except x509.ExtensionNotFound:
+        return None
+
+
 def _cert_matches_sid(cert: x509.Certificate, sid: _TLV) -> bool:
     if sid.tag == T_SEQUENCE:  # IssuerAndSerialNumber
         issuer, serial = _fields(sid, 'issuerAndSerialNumber', 2, 2)
         return cert.issuer.public_bytes() == issuer.raw and cert.serial_number == _int(serial, 'serial')
     if sid.tag == 0x80:  # [0] SubjectKeyIdentifier
-        try:
-            ski = cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value.digest
-        except x509.ExtensionNotFound:
-            return False
-        return hmac.compare_digest(ski, sid.body)
+        ski = _extension(cert, x509.SubjectKeyIdentifier)
+        return ski is not None and hmac.compare_digest(ski.value.digest, sid.body)
     _fail('unsupported signer identifier')
     return False
 
 
 def _check_ess(attributes: dict[str, _TLV], cert_der: bytes) -> None:
-    """An ESS signing-certificate attribute, when present, must name the signer certificate."""
+    """SigningCertificateV2, when present, must name the signer certificate; v1 must be
+    well formed (see the module docstring for why its SHA-1 hash is not evaluated)."""
     if OID_SIGNING_CERT_V2 in attributes:
         certs = _fields(attributes[OID_SIGNING_CERT_V2], 'SigningCertificateV2', 1, 2)[0]
         first = _expect(certs, T_SEQUENCE, 'ESSCertIDv2 list').children()
@@ -301,13 +309,8 @@ def _check_ess(attributes: dict[str, _TLV], cert_der: bytes) -> None:
         if not first:
             _fail('SigningCertificate names no certificate')
         cert_hash = _fields(first[0], 'ESSCertID', 1, 2)[0]
-        # RFC 2634 fixes ESSCertID's hash as SHA-1, and TSAs still send it (Sectigo sends
-        # only this one). It can only reject a token here: the signer certificate is
-        # chosen by the signer identifier, its key verifies the signature, and the
-        # SHA-256 SigningCertificateV2, when present, is checked as well.
-        sha1 = hashlib.sha1(cert_der).digest()  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
-        if not hmac.compare_digest(_expect(cert_hash, T_OCTETS, 'certHash').body, sha1):
-            _fail('SigningCertificate does not name the signer certificate')
+        if len(_expect(cert_hash, T_OCTETS, 'certHash').body) != 20:
+            _fail('SigningCertificate certHash is not a SHA-1 sized value')
 
 
 def _verify_signature(cert: x509.Certificate, signature_oid: str, digest_oid: str,
@@ -354,23 +357,17 @@ def _unhandled_critical(cert: x509.Certificate) -> bool:
 
 
 def _check_leaf(cert: x509.Certificate, when: dt.datetime) -> None:
-    try:
-        eku = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage)
-    except x509.ExtensionNotFound:
+    eku = _extension(cert, x509.ExtendedKeyUsage)
+    if eku is None:
         _fail('TSA certificate has no extended key usage')
     if not eku.critical or list(eku.value) != [ExtendedKeyUsageOID.TIME_STAMPING]:
         _fail('TSA certificate extended key usage is not exactly id-kp-timeStamping (critical)')
-    try:
-        if cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
-            _fail('TSA certificate is a CA certificate')
-    except x509.ExtensionNotFound:
-        pass
-    try:
-        usage = cert.extensions.get_extension_for_class(x509.KeyUsage).value
-        if not (usage.digital_signature or usage.content_commitment):
-            _fail('TSA certificate key usage does not allow signing')
-    except x509.ExtensionNotFound:
-        pass
+    constraints = _extension(cert, x509.BasicConstraints)
+    if constraints is not None and constraints.value.ca:
+        _fail('TSA certificate is a CA certificate')
+    usage = _extension(cert, x509.KeyUsage)  # optional; when present it must allow signing
+    if usage is not None and not (usage.value.digital_signature or usage.value.content_commitment):
+        _fail('TSA certificate key usage does not allow signing')
     if _unhandled_critical(cert):
         _fail('TSA certificate has a critical extension this verifier does not handle')
     if not _valid_at(cert, when):
@@ -378,17 +375,14 @@ def _check_leaf(cert: x509.Certificate, when: dt.datetime) -> None:
 
 
 def _usable_ca(cert: x509.Certificate, when: dt.datetime, below: int) -> bool:
-    try:
-        constraints = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
-    except x509.ExtensionNotFound:
+    constraints = _extension(cert, x509.BasicConstraints)
+    if constraints is None or not constraints.value.ca:
         return False
-    if not constraints.ca or (constraints.path_length is not None and below > constraints.path_length):
+    if constraints.value.path_length is not None and below > constraints.value.path_length:
         return False
-    try:
-        if not cert.extensions.get_extension_for_class(x509.KeyUsage).value.key_cert_sign:
-            return False
-    except x509.ExtensionNotFound:
-        pass
+    usage = _extension(cert, x509.KeyUsage)  # optional; when present it must allow keyCertSign
+    if usage is not None and not usage.value.key_cert_sign:
+        return False
     return _valid_at(cert, when) and not _unhandled_critical(cert)
 
 

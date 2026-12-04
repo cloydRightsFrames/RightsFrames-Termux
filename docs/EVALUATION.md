@@ -21,7 +21,7 @@ third party can verify offline, without trusting the operator.
 | Inclusion receipts | `core/rf_receipt.py`, `tools/rf_export_receipt.py` | `rf.receipt.v1`: proves one entry without the rest |
 | Consistency proofs | `core/rf_consistency.py`, `tools/rf_export_consistency.py` | `rf.consistency.v1`: proves a later anchor only appended to an earlier one, with no entries |
 | Key sealing | `core/rf_keyseal.py`, `tools/rf_seal_keys.py` | `rf.sealed-key.v1`: private keys encrypted at rest |
-| Time-stamp verifier | `verifier/rf_timestamp.py`, `verifier/tsa-roots.pem` | Independent RFC 3161 token verification (strict DER, CMS signature, ESS signing certificate, critical timeStamping EKU, chain to pinned roots at the authority's time); imports nothing from RightsFrames |
+| Time-stamp verifier | `verifier/rf_timestamp.py`, `verifier/tsa-roots.pem` | Independent RFC 3161 token verification (strict DER, CMS signature, ESS SigningCertificateV2, critical timeStamping EKU, chain to pinned roots at the authority's time); imports nothing from RightsFrames |
 | Daily time-stamps | `tools/rf_timestamp_anchor.py` | Gets and verifies DigiCert and Sectigo tokens over each pinned anchor hash for `rf-daily` |
 | Live record check | `tools/rf_buyer_check.py`, `tools/rf-buyer-check.ps1` | Verifies the node's published daily pins, proofs and time-stamps (`rf-node-pins`) and writes a report |
 | Fuzz targets | `fuzz/`, `.github/workflows/fuzz.yml` | Atheris / libFuzzer runs of the verifier's parsers, of the time-stamp verifier, and of both Merkle implementations |

@@ -230,6 +230,8 @@ class StubTSA:
                                   set_of(seq(seq(seq(octets(hashlib.sha256(b'other').digest())))))))
         if ess == 'wrong_v1':
             attributes.append(seq(oid(OID_SIGNING_CERT), set_of(seq(seq(seq(octets(other_sha1)))))))
+        if ess == 'short_v1':
+            attributes.append(seq(oid(OID_SIGNING_CERT), set_of(seq(seq(seq(octets(sha1[:8])))))))
         attributes.extend(extra_attributes)
         body = b''.join(sorted(attributes))
         signature = self._sign(key, tlv(0x31, body))

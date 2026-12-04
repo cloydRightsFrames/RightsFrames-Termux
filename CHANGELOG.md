@@ -110,7 +110,8 @@ every release is an annotated tag built, reproduced and attested by
   - `verifier/rf_timestamp.py`: an independent time-stamp token verifier that imports
     only `cryptography`. Strict DER (definite minimal lengths, size and depth limits,
     nothing trailing), exactly one signer, signed content type and message digest, ESS
-    signing-certificate v1/v2, RSA >= 2048 / ECDSA P-256..P-521 / Ed25519 with SHA-2,
+    SigningCertificateV2 (v1, SHA-1 by definition, is checked for form only; the verifier
+    computes no SHA-1), RSA >= 2048 / ECDSA P-256..P-521 / Ed25519 with SHA-2,
     a signer certificate whose extended key usage is exactly id-kp-timeStamping and
     critical (RFC 3161 section 2.3), and a chain to a pinned root built and checked by
     the verifier itself (signatures, CA basic constraints and path length, key usage,
