@@ -71,8 +71,9 @@ def _point(mp, base: Path) -> Path:
 def device_node(tmp_path, monkeypatch):
     """A hybrid node whose private keys were moved into a 'device' after its first anchor."""
     monkeypatch.setenv('RF_PQ_SIGNING', 'on')
-    for name in ('RF_KEY_PASSPHRASE', 'RF_ED25519_SIGNER_COMMAND', 'RF_MLDSA65_SIGNER_COMMAND'):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv('RF_KEY_PASSPHRASE', raising=False)
+    for variable in rf_signer.COMMAND_VARIABLES.values():
+        monkeypatch.delenv(variable, raising=False)
     base = _point(monkeypatch, tmp_path / 'data')
     rf_core.append_entry('evt', {'n': 0})
     rf_core.create_anchor()

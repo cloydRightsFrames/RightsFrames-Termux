@@ -82,6 +82,10 @@ PQ_PUBLIC_KEY_NAME = 'signing_key_mldsa65.pub.pem'
 # keys sealed under RF_KEY_PASSPHRASE when set); keep it OFF the node, so stealing the
 # node's keys does not also steal the keys that can rotate past them. next_key.json in
 # the data directory names the prepared pair (public ids only) until anchors commit to it.
+# Verification results reach the API and /health, so they never carry exception text;
+# the independent verifier names the exact rotation rule broken.
+ROTATION_FAILED = ('key rotation rules broken at anchor {index}; verify an exported bundle '
+                   'with verifier/rf_verify.py for the reason')
 NEXT_KEY_NAME = 'next_key.json'
 NEXT_KEY_SCHEMA = 'rf.next-key.v1'
 KIT_MANIFEST_NAME = 'rf-next-key.json'
@@ -1025,8 +1029,9 @@ def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
         period_keys = _period_public_keys(anchors)
         periods = _rotation.KeyPeriods.for_log(anchors, current_key_id,
                                                node_pq[1] if node_pq else None)
-    except _rotation.RotationError as exc:
-        return False, str(exc)
+    except _rotation.RotationError:
+        return False, ROTATION_FAILED.format(index=next(
+            (i for i, a in enumerate(anchors, 1) if _rotation.is_rotation(a)), 1))
     except Exception:
         return False, 'anchor verification initialization failed'
     if public_key is not None:
@@ -1081,8 +1086,8 @@ def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
             return False, f'anchor {index} has unexpected fields'
         try:
             periods.anchor(anchor, index)
-        except _rotation.RotationError as exc:
-            return False, str(exc)
+        except _rotation.RotationError:
+            return False, ROTATION_FAILED.format(index=index)
         key_id, pq_key_id = periods.key_id, periods.pq_key_id
 
         try:

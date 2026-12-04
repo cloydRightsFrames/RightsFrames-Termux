@@ -1,0 +1,10 @@
+# ggshield (Secret Detection job) configuration.
+version: 2
+secret:
+  ignored_matches:
+    # False positive, not a secret: in commit 958e9d0, tests/test_external_signer.py line 74
+    # listed environment variable NAMES after 'RF_KEY_PASSPHRASE', which the generic password
+    # detector read as a password value. The line was rewritten; this entry only lets scans
+    # of the old commit pass. It matches that one finding (by its SHA-256), nothing else.
+    - name: env var names in tests/test_external_signer.py (commit 958e9d0)
+      match: bd5bc31fb6011162e259ec6f99f0d3611e25d31c91b0e0ef48b9229e3ea0a9b6

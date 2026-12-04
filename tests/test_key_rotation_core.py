@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -233,7 +234,8 @@ def test_a_sealed_node_seals_its_kits(node, monkeypatch):
     kit = node['tmp'] / 'kit1'
     rf_core.prepare_next_keys(kit)
     assert not (kit / 'signing_key.pem').read_bytes().startswith(b'-----BEGIN PRIVATE KEY')
-    assert (kit / 'signing_key.pem').stat().st_mode & 0o077 == 0
+    if os.name == 'posix':  # Windows has no POSIX file modes
+        assert (kit / 'signing_key.pem').stat().st_mode & 0o077 == 0
     monkeypatch.delenv('RF_KEY_PASSPHRASE')
     with pytest.raises(Exception):
         rf_core.rotate_keys(kit, node['tmp'] / 'kit2')
