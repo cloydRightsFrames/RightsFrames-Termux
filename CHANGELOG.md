@@ -4,7 +4,7 @@ All notable changes to this project. Versions follow semantic versioning;
 every release is an annotated tag built, reproduced and attested by
 `.github/workflows/provenance-gate.yml`.
 
-## Unreleased (v0.4.0)
+## v0.4.0
 
 ### Removed
 - Root-level one-off maintenance scripts that were not part of the product:
