@@ -4,6 +4,21 @@ All notable changes to this project. Versions follow semantic versioning;
 every release is an annotated tag built, reproduced and attested by
 `.github/workflows/provenance-gate.yml`.
 
+## Unreleased
+
+### Fixed
+- **Bash scripts started with `sh` run with bash.** On Termux, `sh` is dash. A script
+  started with it stopped at its first bash construct with a cryptic error (`Bad
+  substitution`, `Illegal option -o pipefail`, `redirection unexpected`), and
+  `tools/rf-lynis-production-hardening.sh` first created its report folders. All 15
+  bash scripts now start with the same POSIX guard. Started by sh, zsh, busybox, mksh,
+  ksh, yash or posh, a script runs itself again with bash, with the same arguments.
+  When that is not possible (the script was piped to the shell, there is no bash, or
+  the `bash` found is not bash), it prints `this script needs bash: run it with bash`
+  and exits 1 before anything else runs. `tests/test_bash_guard.py` checks that every
+  bash script starts with the guard, and runs each script under every other shell
+  installed. rf-daily 1.3.2, rf-attest 1.2.3, rf-sync 1.1.1 and rf-pinnacle 1.0.1.
+
 ## v0.6.0
 
 ### Added

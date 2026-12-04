@@ -214,7 +214,7 @@ def test_missing_repo_and_bad_arguments(world):
     assert 'repository not found' in world.run(RF_REPO_DIR=str(world.tmp / 'nope')).stderr
     assert world.run('--bogus').returncode == 1
     assert world.run('--restart', 'bad name!').returncode == 1
-    assert 'rf-sync 1.1.0' in world.run('--version').stdout
+    assert 'rf-sync 1.1.1' in world.run('--version').stdout
     assert 'Fast-forward only' in world.run('--help').stdout
 
 
