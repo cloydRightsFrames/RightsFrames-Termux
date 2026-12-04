@@ -22,8 +22,12 @@ can recompute each checkpoint's root. --have-file lists the names already publis
 (one per line); a checkpoint already published is not written again.
 
 Output ends with machine-readable lines (size:, cosignatures:, quorum:, quorum_met:,
-published:) for termux/rf-daily.sh. Exit status: 0 quorum met; 3 quorum not met (a
-witness was unreachable or refused: the reason is printed); 1 error.
+waiting:, published:) for termux/rf-daily.sh. `waiting: yes` means the quorum has never
+been met and the only witnesses that did not cosign answered that they do not know this
+log yet: a new log waits for the witness network to list it. Exit status: 0 quorum met;
+3 quorum not met (a witness was unreachable or refused: the reason is printed); 1 error.
+
+Removing the last witness deletes witnesses.conf, which turns witnessing off.
 """
 from __future__ import annotations
 
@@ -59,6 +63,13 @@ def _print_status(report: dict) -> None:
     if witnessed:
         names = ', '.join(item['name'] for item in witnessed['cosigners']) or 'no configured witness'
         print(f"witnessed: anchors 1..{witnessed['size']}, cosigned by {names}")
+
+
+def _print_config(config: dict) -> None:
+    if config['witnesses']:
+        print(f"witnesses: {len(config['witnesses'])}, quorum: {config['quorum']}")
+    else:
+        print('witnesses: 0 (witnessing is off)')
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -102,14 +113,11 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError('run init first (and sign at least one anchor)')
             print(rf_checkpoint.participation_request(report['origin'], report['vkey'], args.contact))
         elif args.command == 'add-witness':
-            config = rf_checkpoint.add_witness(args.vkey, args.url)
-            print(f"witnesses: {len(config['witnesses'])}, quorum: {config['quorum']}")
+            _print_config(rf_checkpoint.add_witness(args.vkey, args.url))
         elif args.command == 'remove-witness':
-            config = rf_checkpoint.remove_witness(args.name)
-            print(f"witnesses: {len(config['witnesses'])}, quorum: {config['quorum']}")
+            _print_config(rf_checkpoint.remove_witness(args.name))
         elif args.command == 'quorum':
-            config = rf_checkpoint.set_quorum(args.n)
-            print(f"witnesses: {len(config['witnesses'])}, quorum: {config['quorum']}")
+            _print_config(rf_checkpoint.set_quorum(args.n))
         else:
             return _submit(rf_checkpoint, args)
     except (ValueError, TypeError, OSError, RuntimeError) as exc:
@@ -186,6 +194,7 @@ def _submit(rf_checkpoint, args) -> int:
     print(f"cosignatures: {result['cosignatures']}")
     print(f"quorum: {result['quorum']}")
     print(f"quorum_met: {'yes' if result['quorum_met'] else 'no'}")
+    print(f"waiting: {'yes' if result['waiting'] else 'no'}")
     print(f'published: {published}')
     return 0 if result['quorum_met'] else 3
 

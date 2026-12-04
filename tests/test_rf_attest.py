@@ -219,6 +219,40 @@ def test_group_readable_credential_file_fails_and_variable_references_do_not_cou
     assert '~/.profile:1 inline_passphrase [mode 644]' in checks['secrets.files']['detail']
 
 
+def test_a_private_key_counts_only_with_key_material_after_its_header(node):
+    # Built from pieces so that no scanner mistakes this file for one holding a key.
+    header, footer = '-----BEGIN ' + 'PRIVATE KEY-----', '-----END ' + 'PRIVATE KEY-----'
+    body = 'MC4CAQAwBQYDK2VwBCIEI' + 'Qk9HVVM' * 7  # 70 base64 characters, not a key
+    history = node.home / '.bash_history'
+    # A search for unsealed key files names the header, and so does a header pasted alone.
+    history.write_text(f"find ~ -name '*.pem' -exec grep -l -- '{header}' {{}} +\n"
+                       f"grep -rl -- '{header}' /storage/emulated/RightsFramesBackups/KeyKitArchive/PhoneCopies\n"
+                       f"grep -rl -- '{header}' /sdcard/RightsFrames/keys/backup/phone/kit/2026/12/03\n"
+                       f'ls\n{header}\nrf-daily status\n')
+    history.chmod(0o600)
+    _, _, checks = node.attest()
+    assert checks['secrets.files']['status'] == 'pass', checks['secrets.files']['detail']
+
+    history.write_text(f"ls\ncat > k.pem <<'EOF'\n{header}\n{body}\n{footer}\nEOF\n")
+    proc, _, checks = node.attest()
+    assert proc.returncode == 4
+    assert checks['secrets.files']['status'] == 'fail'
+    assert '~/.bash_history:3 private_key [shell history]' in checks['secrets.files']['detail']
+
+    history.write_text('ls\n')
+    env_file = node.home / 'svc.env'
+    # A one-line key with escaped newlines, and an encrypted PKCS#1 key.
+    env_file.write_text(f'KEY="{header}\\n{body}\\n{footer}"\n'
+                        f"OLD='{'-----BEGIN ' + 'RSA PRIVATE KEY-----'}\nProc-Type: 4,ENCRYPTED\n")
+    env_file.chmod(0o600)
+    proc, _, checks = node.attest()
+    detail = checks['secrets.files']['detail']
+    assert checks['secrets.files']['status'] == 'warn'
+    assert '~/svc.env:1 private_key' in detail and '~/svc.env:2 private_key' in detail
+    seen = proc.stdout + proc.stderr + node.log() + ''.join(p.read_text() for p in node.reports())
+    assert body not in seen
+
+
 def test_record_appends_the_digest_of_the_saved_report(node):
     before = len(node.ledger_rows())
     proc, report, _ = node.attest('--record')

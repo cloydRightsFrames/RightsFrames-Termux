@@ -277,6 +277,14 @@ def _public_pem(public: Ed25519PublicKey) -> bytes:
     return public.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
 
 
+def _node_keys_protected() -> bool:
+    """True when the node's own signing keys are sealed files or are held in a device."""
+    if _signer.configured('ed25519') or _signer.configured('mldsa65'):
+        return True
+    return any(path.exists() and _core._keyseal.is_sealed(path.read_bytes())
+               for path in (_core.PRIVATE_KEY_PATH, _core.pq_private_key_path()))
+
+
 def create_key(device: bool = False) -> dict[str, Any]:
     """Create the checkpoint key (a sealed file), or adopt one held in a device.
 
@@ -304,6 +312,10 @@ def create_key(device: bool = False) -> dict[str, Any]:
     if _signer.configured(ROLE):
         raise ValueError(f'{_signer.COMMAND_VARIABLES[ROLE]} is set: to use a key held in a device, '
                          'run init --device')
+    if _core._keyseal.passphrase_from_env() is None and _node_keys_protected():
+        raise ValueError('this node\'s signing keys are sealed or held in a device, so its checkpoint '
+                         'key must not be a plaintext file: set RF_KEY_PASSPHRASE_FILE to the node\'s '
+                         'key passphrase file and run init again')
     private = Ed25519PrivateKey.generate()
     _core._store_private_key(private_path, private, ROLE)
     _core._atomic_write(public_path, _public_pem(private.public_key()), 0o600)
@@ -326,7 +338,9 @@ def load_signer() -> Any:
         if public_path.exists():
             raise ValueError(f'{PUBLIC_NAME} has no private key in the data directory: if the '
                              f'checkpoint key is held in a device, set {variable}')
-        raise ValueError('this node has no checkpoint key yet: python tools/rf_checkpoint.py init')
+        raise ValueError(f'this node has no checkpoint key yet: run python3 tools/rf_checkpoint.py '
+                         f'--data-dir {_core.DATA_DIR} init with RF_KEY_PASSPHRASE_FILE set, so that '
+                         'the key is sealed')
     private = _core._load_private_key_file(private_path, ROLE)
     if not isinstance(private, Ed25519PrivateKey):
         raise TypeError(f'{KEY_NAME} is not an Ed25519 key')
@@ -428,6 +442,10 @@ def read_witness_config() -> dict[str, Any]:
 
 
 def _write_witness_config(witnesses: list[dict[str, Any]], quorum: int) -> None:
+    if not witnesses:
+        # No witness left: witnessing is off, exactly as on a node that never had one.
+        (_core.DATA_DIR / WITNESSES_NAME).unlink(missing_ok=True)
+        return
     lines = ['# RightsFrames witnesses (python tools/rf_checkpoint.py add-witness / quorum).',
              '# witness <verifier key> <submission URL prefix>', f'quorum {quorum}']
     lines += [f'witness {item["vkey"]} {item["url"]}' for item in witnesses]
@@ -437,6 +455,11 @@ def _write_witness_config(witnesses: list[dict[str, Any]], quorum: int) -> None:
 def add_witness(vkey_text: str, url: str) -> dict[str, Any]:
     _core._secure_directory()
     config = read_witness_config()
+    if not any(path.exists() for path in _paths()):
+        raise WitnessConfigError('this node has no checkpoint key yet, so no witness can cosign for it: '
+                                 'run init first (with RF_KEY_PASSPHRASE_FILE set, so that the key is '
+                                 'sealed), then add witnesses once they list its log verifier key '
+                                 '(docs/WITNESSING.md)')
     entry = _witness_entry(vkey_text, url)
     if any(item['name'] == entry['name'] for item in config['witnesses']):
         raise WitnessConfigError(f'witness {entry["name"]} is already configured')
@@ -457,6 +480,9 @@ def remove_witness(name: str) -> dict[str, Any]:
 
 def set_quorum(quorum: int) -> dict[str, Any]:
     config = read_witness_config()
+    if not config['witnesses']:
+        raise WitnessConfigError('no witnesses configured: add one first '
+                                 '(python tools/rf_checkpoint.py add-witness)')
     if not isinstance(quorum, int) or quorum < 1 or quorum > max(len(config['witnesses']), 1):
         raise WitnessConfigError(f'quorum must be between 1 and the number of witnesses '
                                  f'({len(config["witnesses"])})')
@@ -581,17 +607,30 @@ def submit(post: Callable[[str, bytes, float], tuple[int, bytes]] = http_post,
 
     The cosigned checkpoint replaces witnessed_checkpoint.txt only when at least `quorum`
     witnesses cosigned it, so the stored one always meets the node's own policy.
+
+    `waiting` is true while the log has never met its quorum and every witness that did not
+    cosign answered 404 without ever having cosigned it: those witnesses have not listed this
+    log yet (a new log waits for the witness network to add it), which is no sign of a fork.
+    A witness that cosigned before and now answers 404, any other refusal, an unreachable
+    witness, and anything after the quorum was first met are never `waiting`.
     """
     config = read_witness_config()
     witnesses, quorum = config['witnesses'], config['quorum']
     if not witnesses:
-        raise WitnessConfigError('no witnesses configured: python tools/rf_checkpoint.py add-witness')
+        path = _core.DATA_DIR / WITNESSES_NAME
+        if not path.exists():
+            raise WitnessConfigError('no witnesses configured, so witnessing is off: '
+                                     'python tools/rf_checkpoint.py add-witness')
+        raise WitnessConfigError(f'{WITNESSES_NAME} lists no witness: add one (python tools/rf_checkpoint.py '
+                                 f'add-witness), or delete {path} to turn witnessing off')
     if quorum > len(witnesses):
         raise WitnessConfigError(f'quorum {quorum} but only {len(witnesses)} witness(es) configured')
     note, info = sign_checkpoint()
     state = _read_state()
+    never_witnessed = not (_core.DATA_DIR / WITNESSED_NAME).exists()
     lines: list[bytes] = []
     results: list[dict[str, Any]] = []
+    unlisted = 0
     for witness in witnesses:
         old = state.get(witness['vkey'], {}).get('size', 0)
         result = ask_witness(witness, note, info, old, post, timeout)
@@ -600,15 +639,19 @@ def submit(post: Callable[[str, bytes, float], tuple[int, bytes]] = http_post,
             state[witness['vkey']] = {'size': info['size'], 'timestamp': result['timestamp']}
         elif 'witness_size' in result:
             state[witness['vkey']] = {'size': result['witness_size']}
+        elif result.get('http_status') == 404 and not old:
+            unlisted += 1
         results.append(result)
     _write_state(state)
     cosigned = note + b''.join(lines)
     met = len(lines) >= quorum
     if met:
         _core._atomic_write(_core.DATA_DIR / WITNESSED_NAME, cosigned, 0o600)
+    waiting = not met and never_witnessed and unlisted == len(results) - len(lines)
     return {'origin': info['origin'], 'size': info['size'], 'root': _b64(info['root']),
             'vkey': info['vkey'], 'quorum': quorum, 'cosignatures': len(lines), 'quorum_met': met,
-            'witnesses': results, 'checkpoint': cosigned, 'anchor_hashes': info['hashes']}
+            'waiting': waiting, 'witnesses': results, 'checkpoint': cosigned,
+            'anchor_hashes': info['hashes']}
 
 
 # ---------------------------------------------------------------- status ----
@@ -651,7 +694,8 @@ def status() -> dict[str, Any]:
         report['custody'] = 'device (signer command not set)' if public_path.exists() else 'none'
     config = read_witness_config()
     state = _read_state()
-    report['quorum'] = config['quorum']
+    if config['witnesses']:
+        report['quorum'] = config['quorum']
     report['witnesses'] = [{'name': item['name'], 'url': item['url'],
                             'cosigned_size': state.get(item['vkey'], {}).get('size')}
                            for item in config['witnesses']]

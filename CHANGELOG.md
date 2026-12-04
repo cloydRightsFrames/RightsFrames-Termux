@@ -4,7 +4,7 @@ All notable changes to this project. Versions follow semantic versioning;
 every release is an annotated tag built, reproduced and attested by
 `.github/workflows/provenance-gate.yml`.
 
-## Unreleased
+## v0.6.0
 
 ### Added
 - **Witness cosignatures against split views** (`docs/WITNESSING.md`). Pins show that the
@@ -75,9 +75,32 @@ every release is an annotated tag built, reproduced and attested by
 - `docs/INDEPENDENT-REVIEW-SCOPE.md` covers key rotation, external signers, witnessing
   and the published-record check (claims 14 to 18), in two phases, with the steps to
   start an engagement.
+- The `PKCS#11 signer on SoftHSM2` CI job is a required check for every change to main
+  (17 required checks), so a change that breaks signing in a real token cannot merge.
 - `tools/rf_seal_keys.py` also seals the checkpoint key. `tools/rf_rotate_keys.py`
   checks the anchor log with public keys only (`verify_anchor_log`) after a rotation,
   so the check also passes on a node whose keys are held in devices.
+
+### Fixed
+- **`rf-attest` 1.2.2** no longer reports a private key where only its PEM header
+  appears. A shell history line that searched for the header (`grep -l -- '-----BEGIN
+  PRIVATE KEY-----'`) was reported as an exposed private key. A private key now counts
+  only when key material follows its header on the same line or the next, and still
+  only line numbers are reported.
+- **Witness setup in any order** (`core/rf_checkpoint.py`, `termux/rf-daily.sh` 1.3.1):
+  - Until the quorum is first met, a witness that answers that it does not know the
+    log, and never cosigned it, means the log is waiting to be listed. `submit`
+    reports `waiting: yes`, and `rf-daily` warns instead of exiting 4 and posting a
+    notification. A witness that cosigned before and no longer knows the log, any
+    other refusal, an unreachable witness, and any shortfall after the quorum was
+    first met still exit 4.
+  - `init` refuses to write a plaintext checkpoint key on a node whose anchor keys are
+    sealed or held in a device. When the key is missing, the error names the whole
+    command, with the data directory and `RF_KEY_PASSPHRASE_FILE`.
+  - `add-witness` refuses to run before `init`, and `quorum` refuses to run before a
+    witness is added. Removing the last witness deletes `witnesses.conf`, which turns
+    witnessing off instead of leaving a file that fails every daily run. `show` lists
+    a quorum only when there are witnesses.
 
 ## v0.5.0
 

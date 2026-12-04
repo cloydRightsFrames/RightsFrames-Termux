@@ -5,8 +5,8 @@ ZIP with exactly these members:
 - `rf.evidence.v1`: `manifest.json`, `ledger.jsonl`, `anchors.jsonl`, `signing_key.pub.pem`.
 - `rf.evidence.v2`: the v1 members plus `signing_key_mldsa65.pub.pem` (ML-DSA-65 SPKI PEM).
   The exporter writes v2 whenever the data directory holds an ML-DSA-65 public key.
-- `rf.evidence.v3`: the v2 members plus `checkpoint` and `checkpoint_key.pub.pem`. The exporter writes
-  v3 whenever the node holds a witnessed checkpoint (`--no-checkpoint` writes v2). See
+- `rf.evidence.v3` (written by v0.6.0+): the v2 members plus `checkpoint` and `checkpoint_key.pub.pem`.
+  The exporter writes v3 whenever the node holds a witnessed checkpoint (`--no-checkpoint` writes v2). See
   [Witnessed checkpoint](#witnessed-checkpoint-rfevidencev3) below.
 
 Members:

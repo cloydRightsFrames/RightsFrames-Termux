@@ -333,7 +333,7 @@ def witnesses(tmp_path):
             witness_mod.add_log(directory, log_vkey)
             return serve(log_vkey)
 
-        entry['trust'] = trust
+        entry['trust'], entry['serve'] = trust, serve
         return entry
 
     yield start
@@ -690,6 +690,10 @@ def test_the_checkpoint_key_can_live_in_a_device(node, witnesses, monkeypatch, t
 
 def test_the_witness_configuration_is_checked(node):
     vkey = witness_mod.init_witness(node.base.parent / 'w', 'witness.test/w1')
+    with pytest.raises(rf_checkpoint.WitnessConfigError, match='no checkpoint key yet.*run init first'):
+        rf_checkpoint.add_witness(vkey, 'https://witness.example.org/w1/')
+    assert not (node.base / rf_checkpoint.WITNESSES_NAME).exists()
+    rf_checkpoint.create_key()
     for url in ('http://witness.example.org/', 'ftp://127.0.0.1/', 'https://user:pw@witness.example.org/',
                 'https://witness.example.org/?q=1', 'https://', 'not a url'):
         with pytest.raises(rf_checkpoint.WitnessConfigError):
@@ -707,6 +711,18 @@ def test_the_witness_configuration_is_checked(node):
         rf_checkpoint.set_quorum(3)
     assert rf_checkpoint.set_quorum(2)['quorum'] == 2
     assert rf_checkpoint.remove_witness('witness.test/w2')['quorum'] == 1
+    assert 'quorum' in rf_checkpoint.status()
+    # Removing the last witness turns witnessing off, as on a node that never had one:
+    # no file is left for the daily run to fail on.
+    assert rf_checkpoint.remove_witness('witness.test/w1') == {'witnesses': [], 'quorum': 1}
+    assert not (node.base / rf_checkpoint.WITNESSES_NAME).exists()
+    assert 'quorum' not in rf_checkpoint.status()
+    with pytest.raises(rf_checkpoint.WitnessConfigError, match='add one first'):
+        rf_checkpoint.set_quorum(1)
+    assert not (node.base / rf_checkpoint.WITNESSES_NAME).exists()
+    (node.base / rf_checkpoint.WITNESSES_NAME).write_text('quorum 1\n', encoding='utf-8')
+    with pytest.raises(rf_checkpoint.WitnessConfigError, match='lists no witness.*turn witnessing off'):
+        rf_checkpoint.submit()
     (node.base / rf_checkpoint.WITNESSES_NAME).write_text('witness only-one-field\n', encoding='utf-8')
     with pytest.raises(rf_checkpoint.WitnessConfigError, match='line 1'):
         rf_checkpoint.read_witness_config()
@@ -715,6 +731,86 @@ def test_the_witness_configuration_is_checked(node):
     for module in (rf_checkpoint, witness_mod):
         with pytest.raises(ValueError, match='hash does not match'):
             module.parse_vkey(wrong)
+
+
+@needs_pq
+def test_a_node_with_protected_keys_never_gets_a_plaintext_checkpoint_key(node, monkeypatch, tmp_path):
+    passphrase = tmp_path / 'passphrase'
+    passphrase.write_text('correct horse battery staple 2026\n', encoding='utf-8')
+    passphrase.chmod(0o600)
+    monkeypatch.setenv('RF_KEY_PASSPHRASE_FILE', str(passphrase))
+    node.anchor()  # the node's own signing keys are sealed
+    monkeypatch.delenv('RF_KEY_PASSPHRASE_FILE')
+    with pytest.raises(ValueError, match='must not be a plaintext file: set RF_KEY_PASSPHRASE_FILE'):
+        rf_checkpoint.create_key()
+    assert not any(path.exists() for path in rf_checkpoint._paths()), 'nothing was written'
+    assert rf_checkpoint.status()['custody'] == 'none'
+    # The daily run's hint is the whole command, with the data directory and the passphrase.
+    with pytest.raises(ValueError, match=r'no checkpoint key yet: run python3 tools/rf_checkpoint\.py '
+                                         r'--data-dir \S+ init with RF_KEY_PASSPHRASE_FILE set'):
+        rf_checkpoint.load_signer()
+    monkeypatch.setenv('RF_KEY_PASSPHRASE_FILE', str(passphrase))
+    assert rf_checkpoint.create_key()['custody'] == 'sealed file'
+
+
+def test_a_node_whose_keys_live_in_a_device_never_gets_a_plaintext_checkpoint_key(node, monkeypatch):
+    for variable in (rf_signer.COMMAND_VARIABLES['ed25519'], rf_signer.COMMAND_VARIABLES['mldsa65']):
+        monkeypatch.setenv(variable, 'device-signer --sign')
+        with pytest.raises(ValueError, match='sealed or held in a device'):
+            rf_checkpoint.create_key()
+        monkeypatch.delenv(variable)
+    assert not any(path.exists() for path in rf_checkpoint._paths())
+    assert rf_checkpoint.create_key()['custody'] == 'plaintext file', 'a node with plaintext keys may'
+
+
+@needs_pq
+def test_a_new_log_waits_for_its_witnesses_and_nothing_else_waits(node, witnesses):
+    node.anchor(2)
+    rf_checkpoint.create_key()
+    log_key = _log_vkey()
+    # Both witnesses run, but their operators have not added this log yet: they answer 404.
+    w1 = witnesses('witness.test/w1')['serve'](log_key)
+    w2 = witnesses('witness.test/w2')['serve'](log_key)
+    for entry in (w1, w2):
+        rf_checkpoint.add_witness(entry['vkey'], entry['url'])
+    rf_checkpoint.set_quorum(2)
+
+    def configure(entry, key):  # the witness's operator adds a log key; the witness reloads
+        witness_mod.add_log(entry['dir'], key)
+        entry['witness'].logs = witness_mod.Witness(entry['dir']).logs
+
+    result = rf_checkpoint.submit()
+    assert (result['quorum_met'], result['waiting'], result['cosignatures']) == (False, True, 0)
+    assert [item['http_status'] for item in result['witnesses']] == [404, 404]
+    configure(w1, log_key)
+    result = rf_checkpoint.submit()
+    assert (result['cosignatures'], result['quorum_met'], result['waiting']) == (1, False, True)
+    # A witness that cosigned this log before and now does not know it: never waiting.
+    w1['witness'].logs = {}
+    result = rf_checkpoint.submit()
+    assert (result['cosignatures'], result['waiting']) == (0, False)
+    w1['witness'].logs = witness_mod.Witness(w1['dir']).logs
+    # A witness that knows the origin under another key refuses with 403: never waiting.
+    configure(w2, rf_checkpoint.vkey(rf_checkpoint.status()['origin'], 0x01,
+                                     _raw(Ed25519PrivateKey.generate())))
+    result = rf_checkpoint.submit()
+    assert [item.get('http_status') for item in result['witnesses']] == [None, 403]
+    assert (result['cosignatures'], result['waiting']) == (1, False)
+    # An unreachable witness: never waiting.
+    w2['server'].shutdown()
+    w2['server'].server_close()
+    result = rf_checkpoint.submit()
+    assert result['witnesses'][1]['status'] == 'unreachable' and result['waiting'] is False
+    assert not (node.base / rf_checkpoint.WITNESSED_NAME).exists()
+    # Once the quorum has been met, a witness that does not know the log is never waiting.
+    rf_checkpoint.remove_witness('witness.test/w2')
+    assert rf_checkpoint.submit()['quorum_met']
+    w3 = witnesses('witness.test/w3')['serve'](log_key)
+    rf_checkpoint.add_witness(w3['vkey'], w3['url'])
+    rf_checkpoint.set_quorum(2)
+    result = rf_checkpoint.submit()
+    assert [item.get('http_status') for item in result['witnesses']] == [None, 404]
+    assert (result['quorum_met'], result['waiting']) == (False, False)
 
 
 @needs_pq
@@ -754,6 +850,7 @@ def test_the_command_line_tools_end_to_end(node, witnesses, tmp_path):
         have.write_text('', encoding='utf-8')
         out = run('submit', '--out-dir', str(tmp_path / 'first'), '--have-file', str(have))
         assert 'witness: witness.test/cli cosigned' in out and 'quorum_met: yes' in out
+        assert 'waiting: no\n' in out
         assert 'published: 00000002.checkpoint' in out
         # Nothing published yet: the leaves list every anchor hash.
         assert (tmp_path / 'first' / '00000002.leaves').read_text() == f'1 {hashes[0]}\n2 {hashes[1]}\n'
@@ -792,6 +889,9 @@ def test_the_command_line_tools_end_to_end(node, witnesses, tmp_path):
         server.server_close()
     server_down = run('submit', code=3)
     assert 'unreachable' in server_down and 'quorum_met: no' in server_down
+    assert 'waiting: no\n' in server_down
+    assert run('remove-witness', '--name', 'witness.test/cli') == 'witnesses: 0 (witnessing is off)\n'
+    assert 'no witnesses configured, so witnessing is off' in run('submit', code=1)
 
 
 def test_the_witness_serves_over_http(tmp_path):
