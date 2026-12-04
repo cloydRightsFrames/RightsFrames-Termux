@@ -71,7 +71,8 @@ def _inspect(data_dir, pins):
     tmp = tempfile.mkdtemp(prefix='rf-pin-')
     try:
         bundle = Path(tmp) / 'bundle.zip'
-        _exporter.export_bundle(data_dir, bundle)
+        # Pins are checked against the anchors; a witnessed checkpoint plays no part here.
+        _exporter.export_bundle(data_dir, bundle, include_checkpoint=False)
         try:
             report = _verifier.verify_bundle(
                 str(bundle),

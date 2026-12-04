@@ -20,6 +20,16 @@ Kits hold private keys. They are sealed under RF_KEY_PASSPHRASE when it is set, 
 node's keys are. If a rotation is interrupted after its anchor was written, run the
 same rotate command again: it finishes installing the keys. The tool verifies the
 ledger before and after, and exits non-zero unless both pass.
+
+Keys held in an HSM, KMS or other device (docs/EXTERNAL-SIGNERS.md): put the public key
+exported from the device in the kit directory first (signing_key.pub.pem for Ed25519,
+signing_key_mldsa65.pub.pem for ML-DSA-65) and name its role with --device (prepare) or
+--new-device (rotate). The device must prove it holds the key before the node commits
+to it. Every signature by a device key goes through the role's signer command, which is
+told the key id, so one command serves the current and the next key:
+
+    RF_MLDSA65_SIGNER_COMMAND="/opt/rf/kms-sign" python tools/rf_rotate_keys.py \
+        --data-dir /data prepare --kit /media/usb/rf-kit-1 --device mldsa65
 """
 from __future__ import annotations
 
@@ -41,11 +51,15 @@ def main(argv: list[str] | None = None) -> int:
     prepare.add_argument('--kit', required=True, help='new, empty directory for the next key pair')
     prepare.add_argument('--replace', action='store_true',
                          help='replace prepared next keys that no anchor has committed to yet')
+    prepare.add_argument('--device', action='append', default=[], choices=('ed25519', 'mldsa65'),
+                         help='this key is held in a device; its exported public key is in the kit')
     rotate = sub.add_parser('rotate', help='rotate to the committed key pair')
     rotate.add_argument('--kit', required=True, help='the kit committed to (from prepare or the last rotation)')
     rotate.add_argument('--new-kit', help='new, empty directory for the key pair after this one')
     rotate.add_argument('--recovery', action='store_true',
                         help='the current keys are lost or stolen: rotate without them')
+    rotate.add_argument('--new-device', action='append', default=[], choices=('ed25519', 'mldsa65'),
+                        help='this key of the new kit is held in a device; its public key is in --new-kit')
     args = parser.parse_args(argv)
     if not args.data_dir:
         parser.error('--data-dir or RF_DATA_DIR is required')
@@ -63,14 +77,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'status':
             result = rf_core.key_status()
         elif args.command == 'prepare':
-            result = rf_core.prepare_next_keys(args.kit, replace=args.replace)
+            result = rf_core.prepare_next_keys(args.kit, replace=args.replace, device_roles=args.device)
         else:
-            result = rf_core.rotate_keys(args.kit, args.new_kit, recovery=args.recovery)
-    except (OSError, ValueError, TypeError) as exc:
+            result = rf_core.rotate_keys(args.kit, args.new_kit, recovery=args.recovery,
+                                         new_device_roles=args.new_device)
+    except (OSError, ValueError, TypeError, RuntimeError) as exc:  # RuntimeError: a signer failed
         print(f'rf-rotate-keys: {exc}', file=sys.stderr)
         return 1
     chain_ok, chain_reason = rf_core.verify_chain()
-    anchors_ok, anchors_reason = rf_core.verify_anchors()
+    anchors_ok, anchors_reason = rf_core.verify_anchor_log()  # public keys only
     result['chain'], result['anchors'] = chain_reason, anchors_reason
     print(json.dumps(result, indent=2, sort_keys=True))
     if args.command == 'rotate' and result.get('status') in ('rotated', 'resumed'):
@@ -80,6 +95,8 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == 'prepare':
         print(f'rf-rotate-keys: next keys {result["key_id"]} prepared. Move {result["kit"]} off '
               'the node; the next anchor commits to it.', file=sys.stderr)
+    for note in result.get('notes', []):
+        print(f'rf-rotate-keys: {note}', file=sys.stderr)
     return 0 if chain_ok and anchors_ok else 1
 
 

@@ -90,6 +90,10 @@ NEXT_KEY_NAME = 'next_key.json'
 NEXT_KEY_SCHEMA = 'rf.next-key.v1'
 KIT_MANIFEST_NAME = 'rf-next-key.json'
 KIT_FILES = ('signing_key.pem', 'signing_key.pub.pem', PQ_PRIVATE_KEY_NAME, PQ_PUBLIC_KEY_NAME)
+KEY_ROLES = ('ed25519', 'mldsa65')
+KIT_ROLE_FILES = {'ed25519': ('signing_key.pem', 'signing_key.pub.pem'),
+                  'mldsa65': (PQ_PRIVATE_KEY_NAME, PQ_PUBLIC_KEY_NAME)}
+KIT_CUSTODY = ('file', 'device')
 
 
 def _secure_directory() -> None:
@@ -292,6 +296,12 @@ def load_or_create_keypair() -> tuple[Ed25519PrivateKey, bytes, str]:
         if not isinstance(private, Ed25519PrivateKey):
             raise TypeError('signing key is not Ed25519')
     else:
+        if PUBLIC_KEY_PATH.exists():
+            # A public key without its private key is a key held in a device (or a lost
+            # key). Never replace it silently with a new one.
+            raise ValueError(f'{PUBLIC_KEY_PATH.name} has no private key in the data directory: '
+                             'if the key is held in a device, set RF_ED25519_SIGNER_COMMAND '
+                             '(docs/EXTERNAL-SIGNERS.md); refusing to create a new key')
         private = Ed25519PrivateKey.generate()
         _store_private_key(PRIVATE_KEY_PATH, private, 'ed25519')
 
@@ -405,7 +415,8 @@ def load_or_create_pq_keypair() -> tuple[Any, str]:
     else:
         if public_path.exists():
             raise ValueError('post-quantum public key exists without its private key; '
-                             'refusing to rotate silently')
+                             'refusing to rotate silently (if the key is held in a device, '
+                             'set RF_MLDSA65_SIGNER_COMMAND)')
         private = mldsa.MLDSA65PrivateKey.generate()
         _store_private_key(private_path, private, 'mldsa65')
 
@@ -829,7 +840,8 @@ def _read_next_key() -> dict[str, Any] | None:
             or not isinstance(record.get('key_id'), str)
             or not isinstance(record.get('pq_key_id'), str)
             or record.get('next_key_digest') != _rotation.next_key_digest(record['key_id'],
-                                                                          record['pq_key_id'])):
+                                                                          record['pq_key_id'])
+            or ('custody' in record and not _valid_custody(record['custody']))):
         raise ValueError(f'{NEXT_KEY_NAME} is malformed')
     return record
 
@@ -933,8 +945,32 @@ def create_anchor() -> dict[str, Any]:
 
 
 def verify_anchors() -> tuple[bool, str]:
+    """Verify the anchor log; also fails when the node cannot open its signing key (health)."""
     try:
         _, _, current_key_id = load_or_create_keypair()
+        anchors = _read_anchors()
+    except AnchorLogTornError:
+        return False, ANCHOR_TORN_MESSAGE
+    except Exception:
+        return False, 'anchor verification initialization failed'
+
+    if not anchors:
+        return True, 'no anchors'
+
+    return _verify_anchor_records(anchors, current_key_id)
+
+
+def verify_anchor_log() -> tuple[bool, str]:
+    """Verify the anchor log with the node's public keys only, wherever its private keys are.
+
+    For tools that run while keys move into a device: the signer variable is then set
+    for the device's new key while the current key is still a file, which signing (and
+    so verify_anchors) refuses as ambiguous.
+    """
+    try:
+        _, current_key_id, _ = _node_public_ids()
+        if KEY_ID_PATH.exists() and KEY_ID_PATH.read_text(encoding='utf-8').strip() != current_key_id:
+            return False, 'signing key identity mismatch'
         anchors = _read_anchors()
     except AnchorLogTornError:
         return False, ANCHOR_TORN_MESSAGE
@@ -1224,53 +1260,213 @@ def _kit_directory(kit_dir: str | Path) -> Path:
     return path
 
 
-def _generate_kit(kit_dir: str | Path) -> dict[str, Any]:
-    """Generate a next key pair into a new rotation kit directory; return its ids."""
+def _custody(device_roles: Any) -> dict[str, str]:
+    """Where each key of a kit lives: 'device' for the roles named, 'file' for the others."""
+    roles = tuple(device_roles or ())
+    unknown = sorted(set(roles) - set(KEY_ROLES))
+    if unknown:
+        raise ValueError(f'unknown key role {unknown[0]!r}; the roles are ed25519 and mldsa65')
+    return {role: 'device' if role in roles else 'file' for role in KEY_ROLES}
+
+
+def _valid_custody(custody: Any) -> bool:
+    return (isinstance(custody, dict) and set(custody) == set(KEY_ROLES)
+            and all(custody[role] in KIT_CUSTODY for role in KEY_ROLES))
+
+
+def _raw_public(public: Any) -> bytes:
+    return public.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+
+
+def _load_public_key(path: Path, role: str) -> Any:
+    """A role's public key from a SubjectPublicKeyInfo PEM file, of the right type."""
+    try:
+        public = serialization.load_pem_public_key(path.read_bytes())
+    except ValueError as exc:
+        raise ValueError(f'{path} is not a PEM public key') from exc
+    if role == 'ed25519':
+        expected, name = Ed25519PublicKey, 'Ed25519'
+    else:
+        mldsa = _pq_module()
+        expected, name = (mldsa.MLDSA65PublicKey if mldsa else ()), 'ML-DSA-65'
+    if not isinstance(public, expected):
+        raise ValueError(f'{path} does not hold an {name} public key')
+    return public
+
+
+def _device_signer(role: str, public: Any) -> Any:
+    """Sign with a key held in a device, through the role's signer command (it is told the key id)."""
+    if not _signer.configured(role):
+        raise ValueError(f'the {role} key is held in a device: set {_signer.COMMAND_VARIABLES[role]} '
+                         'to the command that signs with it (docs/EXTERNAL-SIGNERS.md)')
+    return _signer.ExternalSigner(role, public)
+
+
+def _used_key_ids(anchors: list[dict[str, Any]]) -> set[str]:
+    """Every key id the ledger has used, and the node's own; a kit may reuse none of them."""
+    used: set[str] = set()
+    for anchor in anchors:
+        rotation = anchor.get('rotation') if isinstance(anchor.get('rotation'), dict) else {}
+        for value in (anchor.get('key_id'), anchor.get('pq_key_id'),
+                      rotation.get('prev_key_id'), rotation.get('prev_pq_key_id')):
+            if isinstance(value, str):
+                used.add(value)
+    if PUBLIC_KEY_PATH.exists():
+        _, key_id, node_pq = _node_public_ids()
+        used.add(key_id)
+        if node_pq is not None:
+            used.add(node_pq[1])
+    return used
+
+
+def _generate_kit(kit_dir: str | Path, device_roles: Any = (),
+                  forbidden: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
+    """Make a rotation kit in a new directory; return its manifest record.
+
+    Each key is generated here as a file, sealed under RF_KEY_PASSPHRASE when set, unless
+    its role is in `device_roles`. A device key's private key never leaves its device:
+    the kit directory must already hold the public key exported from it, and the device
+    must prove it holds that key by signing a random challenge before anything is
+    written. Keys whose ids are in `forbidden` (keys the ledger has used) are refused.
+    """
     mldsa = _pq_module()
     if mldsa is None:
         raise ValueError('key rotation needs ML-DSA-65, which this cryptography build lacks')
+    custody = _custody(device_roles)
     path = _kit_directory(kit_dir)
     path.mkdir(mode=stat.S_IRWXU, parents=True, exist_ok=True)
-    if any((path / name).exists() for name in (KIT_MANIFEST_NAME, *KIT_FILES)):
+    if (path / KIT_MANIFEST_NAME).exists():
         raise ValueError(f'{path} already holds a rotation kit; use an empty directory')
-    ed, pq = Ed25519PrivateKey.generate(), mldsa.MLDSA65PrivateKey.generate()
-    ed_raw = ed.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    key_id, pq_key_id = _key_id(ed_raw), _pq_key_id(_pq_raw(pq.public_key()))
+    keys: dict[str, tuple[Any, Any]] = {}
+    for role in KEY_ROLES:
+        private_name, public_name = KIT_ROLE_FILES[role]
+        if custody[role] == 'device':
+            if (path / private_name).exists():
+                raise ValueError(f'{path / private_name} exists, but the {role} key is held in a '
+                                 'device: a device key\'s kit holds only its public key')
+            try:
+                keys[role] = (None, _load_public_key(path / public_name, role))
+            except FileNotFoundError:
+                raise ValueError(f'the {role} key is held in a device: first export its public '
+                                 f'key to {path / public_name}') from None
+        else:
+            if (path / private_name).exists() or (path / public_name).exists():
+                raise ValueError(f'{path} already holds a rotation kit; use an empty directory')
+            private = (Ed25519PrivateKey.generate() if role == 'ed25519'
+                       else mldsa.MLDSA65PrivateKey.generate())
+            keys[role] = (private, private.public_key())
+    key_id = _key_id(_raw_public(keys['ed25519'][1]))
+    pq_key_id = _pq_key_id(_raw_public(keys['mldsa65'][1]))
+    if key_id in forbidden or pq_key_id in forbidden:
+        raise ValueError(f'{path} holds a key this ledger has used before; a kit needs new keys')
+    for role in KEY_ROLES:
+        if custody[role] == 'device':
+            _signer.prove_possession(_device_signer(role, keys[role][1]))
     spki = serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     passphrase = _keyseal.passphrase_from_env()
     record = {'schema': NEXT_KEY_SCHEMA, 'key_id': key_id, 'pq_key_id': pq_key_id,
               'next_key_digest': _rotation.next_key_digest(key_id, pq_key_id),
-              'created_at': _utc_now()}
-    _write_kit_file(path, 'signing_key.pem', _keyseal.serialize_private_key(ed, 'ed25519', passphrase))
-    _write_kit_file(path, PQ_PRIVATE_KEY_NAME, _keyseal.serialize_private_key(pq, 'mldsa65', passphrase))
-    _write_kit_file(path, 'signing_key.pub.pem', ed.public_key().public_bytes(*spki))
-    _write_kit_file(path, PQ_PUBLIC_KEY_NAME, pq.public_key().public_bytes(*spki))
+              'custody': custody, 'created_at': _utc_now()}
+    for role in KEY_ROLES:
+        private, public = keys[role]
+        if private is not None:
+            private_name, public_name = KIT_ROLE_FILES[role]
+            _write_kit_file(path, private_name, _keyseal.serialize_private_key(private, role, passphrase))
+            _write_kit_file(path, public_name, public.public_bytes(*spki))
     _write_kit_file(path, KIT_MANIFEST_NAME, (_canonical_json(record) + '\n').encode('utf-8'))
     return record
 
 
+def _discard_kit(kit_dir: str | Path, record: dict[str, Any]) -> None:
+    """Remove what _generate_kit wrote for a kit no anchor committed to (never a device's public key)."""
+    path = _kit_directory(kit_dir)
+    (path / KIT_MANIFEST_NAME).unlink(missing_ok=True)
+    for role in KEY_ROLES:
+        if record['custody'][role] == 'file':
+            for name in KIT_ROLE_FILES[role]:
+                (path / name).unlink(missing_ok=True)
+
+
 def _read_kit(kit_dir: str | Path) -> dict[str, Any]:
-    """Load a rotation kit: its private keys must match its public keys and its manifest."""
+    """Load a rotation kit: its keys must match its manifest.
+
+    A file key is loaded (and unsealed). A device key is its public key; it signs through
+    the device when the kit is used.
+    """
     mldsa = _pq_module()
     if mldsa is None:
         raise ValueError('key rotation needs ML-DSA-65, which this cryptography build lacks')
     path = _kit_directory(kit_dir)
     try:
         record = json.loads((path / KIT_MANIFEST_NAME).read_text(encoding='utf-8'))
-        ed = _load_private_key_file(path / 'signing_key.pem', 'ed25519')
-        pq = _load_private_key_file(path / PQ_PRIVATE_KEY_NAME, 'mldsa65')
     except FileNotFoundError as exc:
         raise ValueError(f'{path} is not a complete rotation kit: {exc.filename} is missing') from exc
-    if not isinstance(ed, Ed25519PrivateKey) or not isinstance(pq, mldsa.MLDSA65PrivateKey):
-        raise ValueError(f'{path} holds keys of the wrong type')
-    ed_raw = ed.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    pq_raw = _pq_raw(pq.public_key())
-    key_id, pq_key_id = _key_id(ed_raw), _pq_key_id(pq_raw)
-    if not isinstance(record, dict) or (record.get('key_id'), record.get('pq_key_id')) != (key_id, pq_key_id):
-        raise ValueError(f'{path}: the private keys do not match {KIT_MANIFEST_NAME}')
-    return {'path': path, 'ed': ed, 'pq': pq, 'ed_raw': ed_raw, 'pq_raw': pq_raw,
-            'key_id': key_id, 'pq_key_id': pq_key_id,
-            'next_key_digest': _rotation.next_key_digest(key_id, pq_key_id)}
+    except ValueError as exc:
+        raise ValueError(f'{path}: {KIT_MANIFEST_NAME} is not JSON') from exc
+    if not isinstance(record, dict):
+        raise ValueError(f'{path}: {KIT_MANIFEST_NAME} is malformed')
+    # Kits written before keys could be held in a device hold both keys as files.
+    custody = record.get('custody', {role: 'file' for role in KEY_ROLES})
+    if not _valid_custody(custody):
+        raise ValueError(f'{path}: {KIT_MANIFEST_NAME} has a malformed custody field')
+    kit: dict[str, Any] = {'path': path, 'custody': dict(custody)}
+    for role, short in (('ed25519', 'ed'), ('mldsa65', 'pq')):
+        private_name, public_name = KIT_ROLE_FILES[role]
+        try:
+            if custody[role] == 'file':
+                private = _load_private_key_file(path / private_name, role)
+                expected = Ed25519PrivateKey if role == 'ed25519' else mldsa.MLDSA65PrivateKey
+                if not isinstance(private, expected):
+                    raise ValueError(f'{path} holds keys of the wrong type')
+                public = private.public_key()
+            else:
+                if (path / private_name).exists():
+                    raise ValueError(f'{path / private_name} exists, but the kit says the {role} '
+                                     'key is held in a device')
+                private, public = None, _load_public_key(path / public_name, role)
+        except FileNotFoundError as exc:
+            raise ValueError(f'{path} is not a complete rotation kit: {exc.filename} is missing') from exc
+        kit[short], kit[f'{short}_public'], kit[f'{short}_raw'] = private, public, _raw_public(public)
+    key_id, pq_key_id = _key_id(kit['ed_raw']), _pq_key_id(kit['pq_raw'])
+    if (record.get('key_id'), record.get('pq_key_id')) != (key_id, pq_key_id):
+        raise ValueError(f'{path}: the keys do not match {KIT_MANIFEST_NAME}')
+    kit.update(key_id=key_id, pq_key_id=pq_key_id,
+               next_key_digest=_rotation.next_key_digest(key_id, pq_key_id))
+    return kit
+
+
+def _kit_signers(kit: dict[str, Any]) -> tuple[Any, Any]:
+    """The kit's two signers: its file keys, or its device keys through the signer commands."""
+    return (kit['ed'] or _device_signer('ed25519', kit['ed_public']),
+            kit['pq'] or _device_signer('mldsa65', kit['pq_public']))
+
+
+def _current_signer(role: str, private_path: Path, public_path: Path) -> Any:
+    """The node's current key for `role`: its key file if present, else its device.
+
+    The file decides, not the signer variable: while keys move from files into a device,
+    the variable is set (to reach the device's new key) and the current key is a file.
+    """
+    if private_path.exists():
+        return _load_private_key_file(private_path, role)
+    if _signer.configured(role):
+        return _signer.ExternalSigner(role, _load_public_key(public_path, role))
+    raise ValueError(f'the current {role} private key is not in the data directory: if a device '
+                     f'holds it, set {_signer.COMMAND_VARIABLES[role]}; if it is lost or stolen, '
+                     'rotate with --recovery')
+
+
+def _custody_notes(kit: dict[str, Any]) -> list[str]:
+    """What the operator must change in the node's environment after installing `kit`."""
+    notes = []
+    for role in KEY_ROLES:
+        variable = _signer.COMMAND_VARIABLES[role]
+        if kit['custody'][role] == 'device':
+            notes.append(f'the {role} key is held in a device: keep {variable} set for the node')
+        elif _signer.configured(role):
+            notes.append(f'the {role} key is now a file in the data directory: unset {variable} '
+                         'for the node')
+    return notes
 
 
 def _node_public_ids() -> tuple[bytes, str, tuple[Any, str] | None]:
@@ -1284,30 +1480,35 @@ def _node_public_ids() -> tuple[bytes, str, tuple[Any, str] | None]:
 def _install_kit(kit: dict[str, Any]) -> None:
     """Make a kit's keys the node's keys. Idempotent, so an interrupted install can rerun.
 
-    Private keys first, then public keys, then the key id file, so a matching key id
-    file means the whole install finished.
+    Private keys first (a file key is stored; for a device key the retired key file is
+    removed), then public keys, then the key id file, so a matching key id file means the
+    whole install finished. The public key writes fsync the directory, which also makes
+    the removals durable.
     """
     spki = serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-    _store_private_key(PRIVATE_KEY_PATH, kit['ed'], 'ed25519')
-    _store_private_key(pq_private_key_path(), kit['pq'], 'mldsa65')
-    _atomic_write(PUBLIC_KEY_PATH, kit['ed'].public_key().public_bytes(*spki), 0o600)
-    _atomic_write(pq_public_key_path(), kit['pq'].public_key().public_bytes(*spki), 0o600)
+    for role, short, private_path in (('ed25519', 'ed', PRIVATE_KEY_PATH),
+                                      ('mldsa65', 'pq', pq_private_key_path())):
+        if kit[short] is not None:
+            _store_private_key(private_path, kit[short], role)
+        else:
+            private_path.unlink(missing_ok=True)
+    _atomic_write(PUBLIC_KEY_PATH, kit['ed_public'].public_bytes(*spki), 0o600)
+    _atomic_write(pq_public_key_path(), kit['pq_public'].public_bytes(*spki), 0o600)
     _write_text_atomic(KEY_ID_PATH, kit['key_id'] + '\n', 0o600)
     _SEALED_KEY_CACHE.clear()
     next_key_path().unlink(missing_ok=True)  # the log holds the commitment from now on
 
 
-def prepare_next_keys(kit_dir: str | Path, replace: bool = False) -> dict[str, Any]:
-    """Generate the next key pair into `kit_dir` and commit to it from the next anchor on.
+def prepare_next_keys(kit_dir: str | Path, replace: bool = False,
+                      device_roles: Any = ()) -> dict[str, Any]:
+    """Make the next key pair's kit in `kit_dir` and commit to it from the next anchor on.
 
     For a key period without a commitment yet (every ledger before rf.anchor.v5). After
     the first rotation each rotation prepares its own successor, so this is not needed
-    again. Move the kit off the node once it is written.
+    again. Keys of the roles in `device_roles` stay in a device (see _generate_kit). Move
+    the kit off the node once it is written.
     """
     _secure_directory()
-    if _signer.configured('ed25519') or _signer.configured('mldsa65'):
-        raise ValueError('this node signs with an external signer; prepare the next keys in the '
-                         'device (not supported by rf_rotate_keys.py yet)')
     with _anchor_lock():
         anchors = _read_anchors()
         commitment, since = _commitment_in_force(anchors)
@@ -1318,26 +1519,28 @@ def prepare_next_keys(kit_dir: str | Path, replace: bool = False) -> dict[str, A
         if staged is not None and not replace:
             raise ValueError(f'next keys {staged["key_id"]} are already prepared; no anchor has '
                              'committed to them yet, so they can still be replaced (--replace)')
-        record = _generate_kit(kit_dir)
+        record = _generate_kit(kit_dir, device_roles, forbidden=_used_key_ids(anchors))
         _write_text_atomic(next_key_path(), _canonical_json(record) + '\n', 0o600)
     return {'status': 'prepared', 'kit': str(_kit_directory(kit_dir)), **record}
 
 
 def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
-                recovery: bool = False) -> dict[str, Any]:
+                recovery: bool = False, new_device_roles: Any = ()) -> dict[str, Any]:
     """Rotate the node to the keys in `kit_dir`, committing to a new kit in `new_kit_dir`.
 
     planned (default): the rotation anchor is signed by the new keys AND the current
     keys. recovery: the current keys are lost or stolen, so only the new keys sign, and
     the kit must hold exactly the keys the current period committed to.
 
+    Keys held in a device sign through its signer command, current and new keys alike
+    (the command is told which key id to use). The new kit's keys for the roles in
+    `new_device_roles` stay in a device too.
+
     The rotation anchor is appended first (the commit point), then the kit's keys are
     installed. If installation is interrupted, rerun with the same kit: it finishes it.
+    If signing fails before that, nothing is written and the new kit is removed again.
     """
     mode = 'recovery' if recovery else 'planned'
-    if _signer.configured('ed25519') or _signer.configured('mldsa65'):
-        raise ValueError('this node signs with an external signer; rotate by generating the next keys '
-                         'in the device (not supported by rf_rotate_keys.py yet)')
     kit = _read_kit(kit_dir)
     init_db()
     with _anchor_lock():
@@ -1353,7 +1556,8 @@ def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
             if not installed:
                 _install_kit(kit)
             return {'status': 'already installed' if installed else 'resumed',
-                    'seq': len(anchors), 'key_id': kit['key_id'], 'pq_key_id': kit['pq_key_id']}
+                    'seq': len(anchors), 'key_id': kit['key_id'], 'pq_key_id': kit['pq_key_id'],
+                    'custody': kit['custody'], 'notes': _custody_notes(kit)}
         if node_pq is None:
             raise ValueError('key rotation needs a post-quantum (hybrid) ledger')
         ok, reason = _verify_anchor_records(anchors, node_key_id)
@@ -1378,12 +1582,12 @@ def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
         if _kit_directory(new_kit_dir).resolve() == kit['path'].resolve():
             raise ValueError('the new kit directory must differ from the kit being installed')
         if not recovery:
-            current_ed = _load_private_key_file(PRIVATE_KEY_PATH, 'ed25519')
-            current_pq = _load_private_key_file(pq_private_key_path(), 'mldsa65')
-            if current_ed.public_key().public_bytes(serialization.Encoding.Raw,
-                                                    serialization.PublicFormat.Raw) != node_ed_raw \
-                    or _pq_key_id(_pq_raw(current_pq.public_key())) != node_pq[1]:
+            current_ed = _current_signer('ed25519', PRIVATE_KEY_PATH, PUBLIC_KEY_PATH)
+            current_pq = _current_signer('mldsa65', pq_private_key_path(), pq_public_key_path())
+            if _raw_public(current_ed.public_key()) != node_ed_raw \
+                    or _pq_key_id(_raw_public(current_pq.public_key())) != node_pq[1]:
                 raise ValueError('the node private keys do not match its public keys')
+        new_ed, new_pq = _kit_signers(kit)
 
         rows = _ledger_snapshot()
         ok, reason = _check_chain_rows(rows)
@@ -1391,7 +1595,8 @@ def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
             raise ValueError(f'ledger verification failed: {reason}')
         created_at = _utc_now()
         _check_extends_newest_anchor(rows, anchors, created_at)
-        following = _generate_kit(new_kit_dir)
+        following = _generate_kit(new_kit_dir, new_device_roles,
+                                  forbidden=set(periods.used) | {kit['key_id'], kit['pq_key_id']})
         core = {
             'schema': ANCHOR_SCHEMA_V5, 'seq': len(anchors) + 1, 'created_at': created_at,
             'ledger_count': int(rows[-1][0]) if rows else 0,
@@ -1411,23 +1616,32 @@ def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
         }
         anchor_hash = _canonical_anchor_hash(core)
         signed = anchor_hash.encode('ascii')
-        anchor = {**core, 'anchor_hash': anchor_hash,
-                  'signature': base64.b64encode(kit['ed'].sign(signed)).decode('ascii'),
-                  'pq_signature': base64.b64encode(
-                      kit['pq'].sign(signed, PQ_CONTEXTS[ANCHOR_SCHEMA_V5])).decode('ascii')}
-        if not recovery:
-            anchor['rotation_signature'] = base64.b64encode(
-                current_ed.sign(_rotation.ROTATION_ED25519_PREFIX + signed)).decode('ascii')
-            anchor['rotation_pq_signature'] = base64.b64encode(
-                current_pq.sign(signed, _rotation.ROTATION_CONTEXT)).decode('ascii')
-        periods.anchor(anchor, core['seq'])  # self-check against the rotation rules
+        try:
+            # Devices can fail here (locked, unreachable, wrong key). Nothing is written
+            # until every signature is in hand and verified, and the new kit, which no
+            # anchor committed to, is removed again so the same command can be rerun.
+            anchor = {**core, 'anchor_hash': anchor_hash,
+                      'signature': base64.b64encode(new_ed.sign(signed)).decode('ascii'),
+                      'pq_signature': base64.b64encode(
+                          new_pq.sign(signed, PQ_CONTEXTS[ANCHOR_SCHEMA_V5])).decode('ascii')}
+            if not recovery:
+                anchor['rotation_signature'] = base64.b64encode(
+                    current_ed.sign(_rotation.ROTATION_ED25519_PREFIX + signed)).decode('ascii')
+                anchor['rotation_pq_signature'] = base64.b64encode(
+                    current_pq.sign(signed, _rotation.ROTATION_CONTEXT)).decode('ascii')
+            periods.anchor(anchor, core['seq'])  # self-check against the rotation rules
+        except BaseException:
+            _discard_kit(new_kit_dir, following)
+            raise
         _append_anchor_line(anchor)
         _install_kit(kit)
     return {'status': 'rotated', 'mode': mode, 'seq': core['seq'], 'anchor_hash': anchor_hash,
             'previous_key_id': node_key_id, 'previous_pq_key_id': node_pq[1],
             'key_id': kit['key_id'], 'pq_key_id': kit['pq_key_id'],
             'committed_in_advance': periods.rotations[-1]['committed'],
-            'next_key_digest': following['next_key_digest'], 'new_kit': str(_kit_directory(new_kit_dir))}
+            'next_key_digest': following['next_key_digest'], 'new_kit': str(_kit_directory(new_kit_dir)),
+            'custody': kit['custody'], 'new_kit_custody': following['custody'],
+            'notes': _custody_notes(kit)}
 
 
 def key_status() -> dict[str, Any]:
@@ -1444,9 +1658,12 @@ def key_status() -> dict[str, Any]:
                               'committed_in_advance': anchor['rotation'].get('prev_next_key_digest') is not None})
     newest = anchors[-1] if anchors else {}
     pending = bool(anchors) and 'key_id' in newest and newest.get('key_id') != node_key_id
+    custody = {role: 'file' if path.exists() else 'device'
+               for role, path in (('ed25519', PRIVATE_KEY_PATH), ('mldsa65', pq_private_key_path()))}
     return {'key_id': node_key_id, 'pq_key_id': node_pq[1] if node_pq else None,
-            'next_key_digest': commitment, 'committed_at_anchor': since,
+            'custody': custody, 'next_key_digest': commitment, 'committed_at_anchor': since,
             'prepared_next_key_id': staged['key_id'] if staged else None,
+            'prepared_next_custody': staged.get('custody') if staged else None,
             'rotations': rotations, 'install_pending': pending}
 
 

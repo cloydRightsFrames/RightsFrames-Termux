@@ -5,8 +5,10 @@
 #  Once a day: attests the node and records the result in the ledger, signs a
 #  new anchor that covers it, pins that anchor, and publishes the pins file to
 #  GitHub with the proof that today's ledger is yesterday's with entries
-#  appended and independent RFC 3161 time-stamps of the new anchor, so the
-#  record the phone cannot quietly rewrite or backdate grows every day.
+#  appended, independent RFC 3161 time-stamps of the new anchor and, once
+#  witnesses are set up, their cosignatures over the whole anchor log, so the
+#  record the phone cannot quietly rewrite, backdate or show two ways grows
+#  every day.
 #
 #    bash termux/rf-daily.sh --install   # make `rf-daily` a command, schedule it with cron
 #    rf-daily                            # run it now
@@ -26,9 +28,14 @@
 #    7  asks independent time-stamping authorities (DigiCert, Sectigo) to
 #       time-stamp the new anchor's hash, and verifies each token against the
 #       pinned TSA roots; only the hash leaves the phone
-#    8  commits the pins file, the proofs, the time-stamps and a README to
-#       rf-node-pins as a fast-forward (never forced) and pushes it, retrying;
-#       anything that could not be pushed goes out with the next run
+#    8  when witnesses are configured ($RF_DATA_DIR/witnesses.conf, written by
+#       tools/rf_checkpoint.py), signs a checkpoint of the anchor log and asks
+#       each witness to cosign it with the proof that it extends what that
+#       witness cosigned before; with the quorum met, the cosigned checkpoint and
+#       the anchor hashes it adds are published (docs/WITNESSING.md)
+#    9  commits the pins file, the proofs, the time-stamps, the checkpoints and
+#       a README to rf-node-pins as a fast-forward (never forced) and pushes it,
+#       retrying; anything that could not be pushed goes out with the next run
 #
 #  Anyone can check the published record: python3 tools/rf_buyer_check.py
 #  (Windows: tools\rf-buyer-check.ps1).
@@ -47,8 +54,8 @@
 #    RF_TSA_ROOTS            pinned TSA roots (PEM) default verifier/tsa-roots.pem
 #
 #  Exit codes: 0 done; 4 needs attention (pins or ledger refused, a failing
-#  attestation check, or no time-stamp for the new anchor); 5 anchored and
-#  pinned on the phone but not pushed;
+#  attestation check, no time-stamp for the new anchor, or too few witness
+#  cosignatures); 5 anchored and pinned on the phone but not pushed;
 #  1 usage or setup error. A non-zero run also posts a Termux:API notification.
 #  Log: ~/.rightsframes/daily/rf-daily.log  Last run: ~/.rightsframes/daily/last-run.json
 # =============================================================================
@@ -56,7 +63,7 @@
 set -Eeuo pipefail
 umask 077
 
-readonly RF_DAILY_VERSION="1.2.0"
+readonly RF_DAILY_VERSION="1.3.0"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly PINS_NAME="node-pins.jsonl"
 # Marks the cron and ~/.bashrc lines this script owns. Other tools also tag lines
@@ -112,6 +119,8 @@ PINS_GITHUB=0
 WORK_DIR=""
 PROOFS_TOTAL=""
 STAMPS_TOTAL=""
+CHECKPOINTS_TOTAL=""
+WITNESSED=""
 declare -a ATTENTION=()
 
 # ---------------------------------------------------------------- output ---
@@ -206,7 +215,7 @@ PY_STATUS=$(cat <<'PY'
 import json, os, sys
 path = sys.argv[1]
 ints = {'exit_code', 'anchor_seq', 'ledger_count', 'pins_local', 'pins_github', 'attestation_entry',
-        'proofs', 'timestamps'}
+        'proofs', 'timestamps', 'checkpoints', 'witnessed_size'}
 data = {'schema': 'rf.daily-run.v1'}
 for arg in sys.argv[2:]:
     key, _, value = arg.partition('=')
@@ -240,6 +249,8 @@ if d.get('anchor_seq') is not None:
 if d.get('attestation'):
     entry = d.get('attestation_entry')
     print(f"  attest     {d['attestation']}" + (f"; ledger entry #{entry}" if entry else ''))
+if d.get('witnessed_size') is not None:
+    print(f"  witnessed  anchors #1 to #{d['witnessed_size']}")
 if d.get('published_commit'):
     print(f"  published  {d.get('branch')} {d['published_commit'][:12]}")
 PY
@@ -264,7 +275,8 @@ finish() {
       "branch=$RF_DAILY_BRANCH" "anchor_seq=$SEQ" "ledger_count=$LEDGER_COUNT" \
       "attestation=$ATTEST_SUMMARY" "attestation_entry=$ATTEST_ENTRY" \
       "pins_local=$PINS_LOCAL" "pins_github=$PINS_GITHUB" "published_commit=$PUBLISHED" \
-      "proofs=$PROOFS_TOTAL" "timestamps=$STAMPS_TOTAL" \
+      "proofs=$PROOFS_TOTAL" "timestamps=$STAMPS_TOTAL" "checkpoints=$CHECKPOINTS_TOTAL" \
+      "witnessed_size=$WITNESSED" \
       2>>"$LOG_FILE" || true
   fi
   log "END rc=$rc result=$result seq=${SEQ:-none} published=${PUBLISHED:-none} ${message}"
@@ -530,7 +542,54 @@ timestamp_anchor() {
   fi
 }
 
-# -------------------------------------------------------------- 8 publish ---
+# ------------------------------------------------------------ 8 witnesses ---
+witness_anchor() {
+  local out rc=0 have size cosigned quorum published detail
+  if [[ ! -f $RF_DATA_DIR/witnesses.conf ]]; then
+    note "witnesses" "off (no witnesses configured; see docs/WITNESSING.md)"
+    return 0
+  fi
+  make_work_dir
+  have="$WORK_DIR/checkpoints-published"
+  published_names checkpoints >"$have"
+  out="$(cd "$CODE_DIR" && "$PYTHON" tools/rf_checkpoint.py --data-dir "$RF_DATA_DIR" submit \
+    --out-dir "$WORK_DIR/checkpoints" --have-file "$have" 2>&1)" || rc=$?
+  printf '%s\n' "$out" | sed 's/^/  witnesses: /' >>"$LOG_FILE"
+  size="$(printf '%s\n' "$out" | sed -n 's/^size: \([0-9][0-9]*\)$/\1/p')"
+  cosigned="$(printf '%s\n' "$out" | sed -n 's/^cosignatures: \([0-9][0-9]*\)$/\1/p')"
+  quorum="$(printf '%s\n' "$out" | sed -n 's/^quorum: \([0-9][0-9]*\)$/\1/p')"
+  published="$(printf '%s\n' "$out" | sed -n 's/^published: \([0-9]\{8\}\.checkpoint\)$/\1/p')"
+  # Published files never change, so only a complete pair from a run that succeeded goes out.
+  if ((rc == 0)) && [[ -n $published ]] && ! [[ -f $WORK_DIR/checkpoints/$published \
+        && -f $WORK_DIR/checkpoints/${published%.checkpoint}.leaves ]]; then
+    out+=$'\n'"rf_checkpoint: $published was not written with its leaves; nothing published"
+    rc=1
+  fi
+  if ((rc != 0)); then rm -rf -- "$WORK_DIR/checkpoints"; fi
+  case $rc in
+    0)
+      WITNESSED="$size"
+      if [[ -n $published ]]; then
+        ok "witnesses" "anchors #1 to #$size cosigned by $cosigned witness(es), quorum $quorum; publishing $published"
+      else
+        ok "witnesses" "anchors #1 to #$size cosigned by $cosigned witness(es), quorum $quorum; already published"
+      fi ;;
+    3)
+      # awk reads all of its input, so no pipe closes early under pipefail.
+      detail="$(printf '%s\n' "$out" \
+        | sed -n 's/^witness: \([^ ]*\) \(unreachable\|refused\|invalid\|conflict\): \(.*\)$/\1 \2: \3/p' \
+        | awk 'NR <= 3 { printf "%s%s", sep, $0; sep = "; " }')"
+      ATTENTION+=("too few witnesses cosigned anchor #${size:-?}; the next run asks again")
+      bad "witnesses" "${cosigned:-0} of ${quorum:-?} required cosignature(s): ${detail:-no witness answered} (see $(tilde "$LOG_FILE"))" ;;
+    *)
+      detail="$(printf '%s\n' "$out" | sed -n 's/^rf_checkpoint: //p' | tail -n 1)"
+      [[ -n $detail ]] || detail="$(reason "$out")"
+      ATTENTION+=("the witness checkpoint failed")
+      bad "witnesses" "$detail (see $(tilde "$LOG_FILE"))" ;;
+  esac
+}
+
+# -------------------------------------------------------------- 9 publish ---
 # The branch README. Static, so it changes only with rf-daily itself.
 branch_readme() {
   cat <<'MD'
@@ -549,6 +608,13 @@ proof that the ledger it signs is the previous day's ledger with entries appende
   authority at HOST (DigiCert, Sectigo) over the anchor hash of pin S. It shows, without
   trusting the phone's clock, that the anchor existed no later than the time the
   authority signed. A published token is never changed or removed.
+- `checkpoints/SSSSSSSS.checkpoint`: a C2SP checkpoint (signed note) of the node's
+  anchor log through anchor S, cosigned by independent witnesses. A witness cosigns only
+  checkpoints that extend the ones it cosigned before, so the node cannot show anyone a
+  different history with those witnesses' cosignatures. `SSSSSSSS.leaves` lists the
+  anchor hashes that checkpoint adds (`SEQ HASH` per line); together the .leaves files
+  list every anchor hash, from which anyone can recompute each checkpoint's root.
+  Published files are never changed or removed.
 
 The branch only fast-forwards; a repository ruleset makes GitHub refuse rewrites and
 deletion.
@@ -565,8 +631,9 @@ From a clone of the repository's main branch:
     python3 tools/rf_buyer_check.py
 
 It verifies every proof against every pin and every time-stamp against the pinned
-authority roots, checks that this branch's history was only ever appended to, runs the
-tamper demo, and writes an HTML and JSON report.
+authority roots, checks every checkpoint against the pins (add `--witness VKEY` for each
+witness you trust to check their cosignatures), checks that this branch's history was
+only ever appended to, runs the tamper demo, and writes an HTML and JSON report.
 MD
 }
 
@@ -599,32 +666,38 @@ count_entries() { if [[ -n $1 ]]; then printf '%s\n' "$1" | grep -c .; else prin
 
 publish() {
   local blob readme tree remote_tree="" commit delay pushed=0 proofs stamps proofs_tree="" stamps_tree=""
+  local checkpoints checkpoints_tree=""
   blob="$(g hash-object -w -- "$RF_PINS_FILE")"
   readme="$(branch_readme | g hash-object -w --stdin)"
   proofs="$(dir_entries proofs "${WORK_DIR:+$WORK_DIR/proofs}")"
   stamps="$(dir_entries timestamps "${WORK_DIR:+$WORK_DIR/timestamps}")"
+  checkpoints="$(dir_entries checkpoints "${WORK_DIR:+$WORK_DIR/checkpoints}")"
   PROOFS_TOTAL="$(count_entries "$proofs")"
   STAMPS_TOTAL="$(count_entries "$stamps")"
+  # A checkpoint and its .leaves file are published together.
+  CHECKPOINTS_TOTAL="$(printf '%s\n' "$checkpoints" | grep -c '\.checkpoint$' || true)"
   if [[ -n $proofs ]]; then proofs_tree="$(printf '%s\n' "$proofs" | g mktree)"; fi
   if [[ -n $stamps ]]; then stamps_tree="$(printf '%s\n' "$stamps" | g mktree)"; fi
+  if [[ -n $checkpoints ]]; then checkpoints_tree="$(printf '%s\n' "$checkpoints" | g mktree)"; fi
   tree="$(
     printf '100644 blob %s\t%s\n' "$readme" "README.md"
     printf '100644 blob %s\t%s\n' "$blob" "$PINS_NAME"
     if [[ -n $proofs_tree ]]; then printf '040000 tree %s\t%s\n' "$proofs_tree" "proofs"; fi
     if [[ -n $stamps_tree ]]; then printf '040000 tree %s\t%s\n' "$stamps_tree" "timestamps"; fi
+    if [[ -n $checkpoints_tree ]]; then printf '040000 tree %s\t%s\n' "$checkpoints_tree" "checkpoints"; fi
   )"
   tree="$(printf '%s\n' "$tree" | g mktree)"
   [[ -n $REMOTE_TIP ]] && remote_tree="$(g rev-parse "$REMOTE_TIP^{tree}")"
   if [[ $tree == "$remote_tree" ]]; then
-    ok "published" "GitHub already has these $PINS_LOCAL pin(s), $PROOFS_TOTAL proof(s) and $STAMPS_TOTAL time-stamp(s)"
+    ok "published" "GitHub already has these $PINS_LOCAL pin(s), $PROOFS_TOTAL proof(s), $STAMPS_TOTAL time-stamp(s) and $CHECKPOINTS_TOTAL checkpoint(s)"
     return 0
   fi
   ensure_identity
   local -a parents=()
   [[ -n $REMOTE_TIP ]] && parents=(-p "$REMOTE_TIP")
-  commit="$(printf 'pins: node anchor #%s\n\nledger_count: %s\npins: %s\nproofs: %s\ntimestamps: %s\nrf-daily %s\n' \
-    "${SEQ:-?}" "${LEDGER_COUNT:-?}" "$PINS_LOCAL" "$PROOFS_TOTAL" "$STAMPS_TOTAL" "$RF_DAILY_VERSION" \
-    | g commit-tree "$tree" "${parents[@]}")"
+  commit="$(printf 'pins: node anchor #%s\n\nledger_count: %s\npins: %s\nproofs: %s\ntimestamps: %s\ncheckpoints: %s\nrf-daily %s\n' \
+    "${SEQ:-?}" "${LEDGER_COUNT:-?}" "$PINS_LOCAL" "$PROOFS_TOTAL" "$STAMPS_TOTAL" "$CHECKPOINTS_TOTAL" \
+    "$RF_DAILY_VERSION" | g commit-tree "$tree" "${parents[@]}")"
   for delay in 0 $RF_DAILY_RETRY_DELAYS; do
     if ((delay > 0)); then
       note "push" "retrying in ${delay}s"
@@ -643,7 +716,7 @@ publish() {
   g update-ref "refs/remotes/origin/$RF_DAILY_BRANCH" "$commit"
   PUBLISHED="$commit"
   PINS_GITHUB="$PINS_LOCAL"
-  ok "published" "$RF_DAILY_BRANCH ${commit:0:12} ($PINS_LOCAL pin(s), $PROOFS_TOTAL proof(s), $STAMPS_TOTAL time-stamp(s), fast-forward)"
+  ok "published" "$RF_DAILY_BRANCH ${commit:0:12} ($PINS_LOCAL pin(s), $PROOFS_TOTAL proof(s), $STAMPS_TOTAL time-stamp(s), $CHECKPOINTS_TOTAL checkpoint(s), fast-forward)"
 }
 
 do_run() {
@@ -661,6 +734,7 @@ do_run() {
   anchor_and_pin
   export_proofs
   timestamp_anchor
+  witness_anchor
   publish
   if ((${#ATTENTION[@]})); then
     finish 4 "anchor #${SEQ:-?} published; ${ATTENTION[0]}"
@@ -695,6 +769,11 @@ do_status() {
       stamps="$(g ls-tree --name-only "$tip:timestamps" | grep -c .)" || stamps=0
     fi
     printf '  %-12s %s independent time-stamp(s) on GitHub\n' "timestamps" "$stamps"
+    local checkpoints=0
+    if g cat-file -e "$tip:checkpoints" 2>/dev/null; then
+      checkpoints="$(g ls-tree --name-only "$tip:checkpoints" | grep -c '\.checkpoint$')" || checkpoints=0
+    fi
+    printf '  %-12s %s witness-cosigned checkpoint(s) on GitHub\n' "checkpoints" "$checkpoints"
   fi
 }
 

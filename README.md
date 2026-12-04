@@ -72,6 +72,19 @@ It ends with a `--since <tip>` command. Run that later to show that nothing publ
 up to the first check was rewritten in between. Exit status: 0 verified, 1 failed or
 nothing to verify yet, 2 could not run.
 
+Two options make it stricter. `--witness VKEY` (PowerShell `-Witness`) requires the
+newest published checkpoint to be cosigned by witnesses you trust, so you see the same
+history as everyone relying on them. `--max-age-hours 30` (`-MaxAgeHours 30`) fails
+unless the node signed, and an authority time-stamped, a new anchor within the last
+30 hours.
+
+The same check runs every day on GitHub's machines
+([`.github/workflows/record-check.yml`](.github/workflows/record-check.yml)), with
+`--since` the commit the last run verified and a 30-hour age limit. It fails when the
+record breaks, is rewritten, goes stale, or loses GitHub's protection against
+rewrites. You can run it from a fork of your own, independently of this repository's
+owner: see [docs/CONTINUITY.md](docs/CONTINUITY.md).
+
 ## Commercial Pilot
 
 A fixed-price, 30-day pilot puts RightsFrames on one of your AI-agent or
@@ -108,6 +121,8 @@ described — with the test scripts included in this repo.
 | Signed key rotation with pre-committed next keys (`rf.anchor.v5`) | Stolen signing keys used to take over the record; moving the record to new keys or a new owner | Each rotation must install the keys committed in advance and follow from the keys before it; a recovery rotation needs no old key |
 | Signing keys sealed at rest (`rf.sealed-key.v1`) | Key theft from disks, backups and copies of the data directory | Argon2id/scrypt + AES-256-GCM; `RF_REQUIRE_SEALED_KEYS=1` fails closed |
 | RFC 3161 time-stamps of each daily anchor from independent authorities | A record built later and backdated, even by someone holding the keys | `verifier/rf_timestamp.py`: CMS signature, RFC 3161 rules and the chain to pinned authority roots, checked at the authority's signing time |
+| Witness-cosigned checkpoints of the anchor log (C2SP, `rf.evidence.v3`) | Showing different histories to different parties ("split view"), even by someone holding the keys | `verifier/rf_witness.py`: the checkpoint's root over the anchors, the log signature and the cosignatures of the witnesses you trust ([docs/WITNESSING.md](docs/WITNESSING.md)) |
+| Signing keys in an HSM, KMS or PKCS#11 token | Key theft from the node itself | Every signature a device returns is verified before use; a rotation moves keys into a device ([docs/EXTERNAL-SIGNERS.md](docs/EXTERNAL-SIGNERS.md)) |
 
 ## Prove One Entry, Disclose Nothing Else
 

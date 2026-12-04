@@ -10,12 +10,14 @@ own must be caught by --since.
 from __future__ import annotations
 
 import datetime as dt
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -25,6 +27,9 @@ import tsa_stub  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / 'tools' / 'rf_buyer_check.py'
+_WITNESS_SPEC = importlib.util.spec_from_file_location('rf_witness_buyer_test', ROOT / 'verifier' / 'rf_witness.py')
+witness_mod = importlib.util.module_from_spec(_WITNESS_SPEC)
+_WITNESS_SPEC.loader.exec_module(witness_mod)
 PS1 = ROOT / 'tools' / 'rf-buyer-check.ps1'
 BRANCH = 'rf-node-pins'
 pytestmark = pytest.mark.skipif(shutil.which('git') is None, reason='needs git')
@@ -132,7 +137,9 @@ class Node:
     """A node that signs, pins and publishes once a 'day', as termux/rf-daily.sh does.
 
     With `tsa` (a served tsa_stub.StubTSA: (tsa, url, roots)), it also publishes an
-    RFC 3161 time-stamp of each new anchor, as rf-daily 1.2.0 does.
+    RFC 3161 time-stamp of each new anchor, as rf-daily 1.2.0 does. After witness_with(),
+    it also publishes the witness-cosigned checkpoint of its anchor log and the anchor
+    hashes it adds, as rf-daily 1.3.0 does.
     """
 
     def __init__(self, tmp: Path, pq: bool = True, tsa=None):
@@ -145,6 +152,21 @@ class Node:
         self.github = Github(self.bare, self.env)
         self.days = 0
         self.tsa = tsa
+        self.witnessing = False
+
+    def checkpoint_tool(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+        return _run([sys.executable, 'tools/rf_checkpoint.py', '--data-dir', str(self.data), *args],
+                    self.env, cwd=ROOT, check=check)
+
+    def witness_with(self, services: list['WitnessService']) -> None:
+        out = self.checkpoint_tool('init').stdout.decode()
+        log_vkey = next(line.split(': ', 1)[1] for line in out.splitlines()
+                        if line.startswith('log verifier key: '))
+        for service in services:
+            service.trust(log_vkey)
+            service.start()
+            self.checkpoint_tool('add-witness', '--vkey', service.vkey, '--url', service.url)
+        self.witnessing = True
 
     def python(self, *args: str) -> subprocess.CompletedProcess:
         return _run([sys.executable, *args], self.env, cwd=ROOT)
@@ -181,7 +203,36 @@ class Node:
                         '--out-dir', str(stamps), '--tsa', url, '--roots', str(roots))
             for token in sorted(stamps.glob('*.tst')):
                 files[f'timestamps/{token.name}'] = token.read_bytes()
+        if self.witnessing:
+            have.write_text(''.join(k[len('checkpoints/'):] + '\n' for k in published
+                                    if k.startswith('checkpoints/')))
+            out_dir = self.tmp / f'checkpoints-{self.days}'
+            self.checkpoint_tool('submit', '--out-dir', str(out_dir), '--have-file', str(have), check=False)
+            for item in sorted(out_dir.iterdir()) if out_dir.exists() else []:
+                files[f'checkpoints/{item.name}'] = item.read_bytes()
         self.github.set_tip(self.github.commit(files, parent, f'pins: node anchor #{self.days}\n'))
+
+
+class WitnessService:
+    """The reference witness (verifier/rf_witness.py), served on 127.0.0.1."""
+
+    def __init__(self, directory: Path, name: str):
+        self.dir, self.server = directory, None
+        self.vkey = witness_mod.init_witness(directory, name)
+
+    def trust(self, log_vkey: str) -> None:
+        witness_mod.add_log(self.dir, log_vkey)
+
+    def start(self) -> None:
+        self.server = witness_mod.make_server(witness_mod.Witness(self.dir), '127.0.0.1', 0)
+        self.url = f'http://127.0.0.1:{self.server.server_address[1]}/'
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self) -> None:
+        if self.server is not None:
+            self.server.shutdown()
+            self.server.server_close()
+            self.server = None
 
 
 class Buyer:
@@ -236,8 +287,9 @@ def test_an_honest_record_verifies_and_the_report_says_what_was_checked(buyer, g
     assert report['schema'] == 'rf.buyer-check.v1' and report['verdict'] == 'VERIFIED'
     assert report['tip'] == github.tip() and report['commits'] == 5
     assert buyer.status() == {'history': 'pass', 'pins': 'pass', 'proofs': 'pass', 'chain': 'pass',
-                              'days': 'pass', 'timestamps': 'warn', 'demo': 'pass'}
+                              'days': 'pass', 'timestamps': 'warn', 'witnesses': 'warn', 'demo': 'pass'}
     assert 'no independent time-stamps published yet' in proc.out
+    assert 'no witness-cosigned checkpoint published yet' in proc.out
     record = report['record']
     assert record['pins'] == 5 and record['proofs_verified'] == 4
     assert record['longest_run'] == record['current_run'] == 4
@@ -418,7 +470,7 @@ def test_a_node_without_hybrid_anchors_has_nothing_to_verify(tmp_path):
     assert 'does not verify' not in proc.out, 'nothing is wrong, there is just nothing to verify'
     assert buyer.report()['verdict'] == 'NOTHING TO VERIFY YET'
     assert buyer.status() == {'history': 'pass', 'pins': 'pass', 'proofs': 'none', 'chain': 'none',
-                              'timestamps': 'warn'}
+                              'timestamps': 'warn', 'witnesses': 'warn'}
 
 
 def test_a_missing_branch_cannot_be_checked(tmp_path):
@@ -716,3 +768,326 @@ def test_unreadable_tsa_roots_cannot_be_checked(buyer, tmp_path):
     proc = buyer.check('--skip-demo', '--tsa-roots', str(tmp_path / 'empty.pem'))
     assert proc.returncode == 2, proc.out
     assert 'cannot read the TSA roots' in proc.out
+
+
+# ------------------------------------------------------------------ witnesses ---
+@pytest.fixture(scope='module')
+def witnessed(tmp_path_factory):
+    """Four days of a node whose anchor log witnesses A and B cosign from the second day
+    on; witness C exists but was never asked. -> (bare repository, vkeys of A, B, C)."""
+    tmp = tmp_path_factory.mktemp('witnessed')
+    node = Node(tmp / 'node')
+    a, b = WitnessService(tmp / 'a', 'witness.test/a'), WitnessService(tmp / 'b', 'witness.test/b')
+    c = WitnessService(tmp / 'c', 'witness.test/c')
+    node.day()
+    try:
+        node.witness_with([a, b])
+        for _ in range(3):
+            node.day()
+    finally:
+        a.stop()
+        b.stop()
+    return node.bare, a.vkey, b.vkey, c.vkey
+
+
+@pytest.fixture
+def witnessed_github(witnessed, tmp_path) -> Github:
+    bare = tmp_path / 'github.git'
+    shutil.copytree(witnessed[0], bare)
+    return Github(bare, _env())
+
+
+def test_witness_cosignatures_hold_the_published_pins_to_one_history(witnessed, witnessed_github, tmp_path):
+    _bare, a, b, c = witnessed
+    files = witnessed_github.files(witnessed_github.tip())
+    assert sorted(k for k in files if k.startswith('checkpoints/')) == [
+        f'checkpoints/{size:08d}.{kind}' for size in (2, 3, 4) for kind in ('checkpoint', 'leaves')]
+    buyer = Buyer(tmp_path, witnessed_github.bare)
+    proc = buyer.check('--skip-demo', '--witness', a, '--witness', b)
+    assert proc.returncode == 0, proc.out
+    assert buyer.status()['witnesses'] == 'pass'
+    record = buyer.report()['record']
+    assert record['witnessed_size'] == 4 and record['witness_checkpoints'] == 3
+    assert [item['name'] for item in record['witness_cosigners']] == ['witness.test/a', 'witness.test/b']
+    assert record['witness_quorum'] == 2 and record['witness_unchecked'] == []
+    assert 'Witnessed through anchor #4 by 2 witnesses you named.' in proc.out
+    assert buyer.report()['next_check'].endswith(f'--witness {a} --witness {b}')
+    page = (buyer.out / 'rf-buyer-report.html').read_text(encoding='utf-8')
+    assert 'Witnessed anchors' in page
+
+    # The buyer decides how many it needs; a witness that never cosigned counts for nothing.
+    proc = buyer.check('--skip-demo', '--witness', a, '--witness', c, '--witness-quorum', '1')
+    assert proc.returncode == 0, proc.out
+    assert 'also cosigned by witnesses you did not name (not checked): witness.test/b' in proc.out
+    proc = buyer.check('--skip-demo', '--witness', a, '--witness', c)
+    assert proc.returncode == 1, proc.out
+    assert buyer.status()['witnesses'] == 'fail'
+    assert '1 of the required 2 trusted witnesses cosigned the checkpoint' in proc.out
+
+    # Without witness keys nothing is relied on: the cosigners are only listed.
+    proc = buyer.check('--skip-demo')
+    assert proc.returncode == 0, proc.out
+    assert buyer.status()['witnesses'] == 'warn'
+    assert 'cosigned by witness.test/a, witness.test/b, but those cosignatures were not checked' in proc.out
+
+
+def _in_checkpoints(name: str, change):
+    """Apply change(files) to every commit that has checkpoints/<name>."""
+    def apply(files):
+        return change(dict(files)) if f'checkpoints/{name}' in files else files
+    return apply
+
+
+def _split_view(files):
+    # The witnesses cosigned a history whose anchor 3 is not the anchor pinned here.
+    files['checkpoints/00000003.leaves'] = b'3 ' + b'e' * 64 + b'\n'
+    return files
+
+
+def _bent_root(files):
+    text, _, signatures = files['checkpoints/00000004.checkpoint'].partition(b'\n\n')
+    origin, size, _root = text.split(b'\n')
+    files['checkpoints/00000004.checkpoint'] = (b'\n'.join([origin, size, b'A' * 43 + b'=']) + b'\n\n'
+                                               + signatures)
+    return files
+
+
+def _forged_cosignature(files):
+    note = files['checkpoints/00000004.checkpoint']
+    head, marker, rest = note.partition('\u2014 witness.test/a '.encode())
+    line, newline, tail = rest.partition(b'\n')
+    raw = bytearray(__import__('base64').b64decode(line))
+    raw[-1] ^= 1
+    files['checkpoints/00000004.checkpoint'] = (head + marker + __import__('base64').b64encode(bytes(raw))
+                                               + newline + tail)
+    return files
+
+
+def _drop_leaves(files):
+    del files['checkpoints/00000003.leaves']
+    return files
+
+
+def _misnamed(files):
+    # A file named for anchor 5 holding the checkpoint of anchors 1..4.
+    files['checkpoints/00000005.checkpoint'] = files['checkpoints/00000004.checkpoint']
+    files['checkpoints/00000005.leaves'] = b'5 ' + b'd' * 64 + b'\n'
+    return files
+
+
+def _gap(files):
+    files['checkpoints/00000004.leaves'] = files['checkpoints/00000004.leaves'].replace(b'4 ', b'5 ', 1)
+    return files
+
+
+@pytest.mark.parametrize('name, change, message', [
+    ('00000003.leaves', _split_view, 'pin(s) #3 disagree with the anchor log the witnesses cosigned'),
+    ('00000004.checkpoint', _bent_root, 'the checkpoint root does not match anchors 1..4'),
+    ('00000004.checkpoint', _forged_cosignature,
+     'a cosignature by trusted witness witness.test/a does not verify'),
+    ('00000003.leaves', _drop_leaves, 'checkpoints/00000003.leaves is missing'),
+    ('00000004.checkpoint', _misnamed, 'checkpoints/00000005.checkpoint covers 4 anchors, not 5'),
+    ('00000004.leaves', _gap, 'checkpoints/00000004.leaves lists anchor 5 where anchor 4 belongs'),
+])
+def test_a_rewritten_history_with_forged_checkpoints_fails_the_witness_check(
+        witnessed, witnessed_github, tmp_path, name, change, message):
+    witnessed_github.rewrite(_in_checkpoints(name, change))
+    buyer = Buyer(tmp_path, witnessed_github.bare)
+    proc = buyer.check('--skip-demo', '--witness', witnessed[1])
+    assert proc.returncode == 1, proc.out
+    assert message in proc.out
+    status = buyer.status()
+    assert status['history'] == 'pass' and status['witnesses'] == 'fail', proc.out
+
+
+def test_a_commit_that_changes_a_published_checkpoint_fails_the_history_check(witnessed, witnessed_github,
+                                                                               tmp_path):
+    witnessed_github.append(_bent_root)
+    buyer = Buyer(tmp_path, witnessed_github.bare)
+    proc = buyer.check('--skip-demo', '--witness', witnessed[1])
+    assert proc.returncode == 1, proc.out
+    assert 'changes published checkpoint file 00000004.checkpoint' in proc.out
+
+
+def test_asking_for_witnesses_where_none_cosigned_fails(buyer, witnessed):
+    proc = buyer.check('--skip-demo', '--witness', witnessed[3])
+    assert proc.returncode == 1, proc.out
+    assert buyer.status()['witnesses'] == 'fail'
+    assert 'no witness-cosigned checkpoint is published' in proc.out
+
+
+@pytest.mark.parametrize('args, message', [
+    (['--witness', 'witness.test/x+00000000+AAAA'], '--witness: '),
+    (['--witness-quorum', '1'], '--witness-quorum must be between 1 and the number of --witness keys'),
+])
+def test_bad_witness_options_are_usage_errors(buyer, witnessed, args, message):
+    proc = buyer.check('--skip-demo', *args)
+    assert proc.returncode == 2, proc.out
+    assert message in proc.out
+
+
+@pytest.mark.skipif(not SHELLS, reason='needs PowerShell')
+@pytest.mark.parametrize('shell', SHELLS)
+def test_the_powershell_script_passes_the_witnesses_on(witnessed, witnessed_github, tmp_path, shell):
+    _bare, a, b, c = witnessed
+    buyer = Buyer(tmp_path, witnessed_github.bare)
+    cmd = [shutil.which(shell), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(PS1),
+           '-Repo', str(buyer.repo), '-OutDir', str(buyer.out), '-Python', sys.executable,
+           '-SkipInstall', '-SkipDemo', '-SkipGitHub', '-NoOpen']
+    proc = _run(cmd + ['-Witness', f'{a},{b}'], buyer.env, check=False)
+    out = proc.stdout.decode('utf-8', 'replace') + proc.stderr.decode('utf-8', 'replace')
+    assert proc.returncode == 0, out
+    assert 'Witnessed through anchor #4 by 2 witnesses you named.' in out
+    assert buyer.report()['next_check'] == ('powershell -ExecutionPolicy Bypass -File tools\\rf-buyer-check.ps1 '
+                                            f'-Since {witnessed_github.tip()} -Witness {a},{b}')
+    proc = _run(cmd + ['-Witness', f'{a},{c}'], buyer.env, check=False)
+    assert proc.returncode == 1, proc.stdout.decode('utf-8', 'replace')
+    proc = _run(cmd + ['-Witness', f'{a},{c}', '-WitnessQuorum', '1'], buyer.env, check=False)
+    assert proc.returncode == 0, proc.stdout.decode('utf-8', 'replace')
+    assert buyer.report()['next_check'].endswith(f'-Witness {a},{c} -WitnessQuorum 1')
+
+
+# --------------------------------------------------------------- freshness ---
+def _signed_at(buyer: Buyer) -> dt.datetime:
+    """The newest signed anchor's time, as the report gives it."""
+    stamp = buyer.report()['record']['newest_anchor_signed_at']
+    return dt.datetime.strptime(stamp, '%Y-%m-%d %H:%M:%SZ').replace(tzinfo=dt.timezone.utc)
+
+
+def _at(when: dt.datetime) -> str:
+    return when.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def test_a_record_kept_up_daily_is_fresh(stamped_github, tsa_service, tmp_path):
+    """The newest anchor was signed, and time-stamped 90 s later, a day ago."""
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    proc = _stamp_check(buyer, tsa_service[2], '--max-age-hours', '36')
+    assert proc.returncode == 0, proc.out
+    assert buyer.status()['fresh'] == 'pass'
+    report = buyer.report()
+    record = report['record']
+    assert record['newest_anchor'] == record['newest_stamped_anchor'] == 5
+    assert record['newest_stamped_at'] >= record['newest_anchor_signed_at']
+    assert report['next_check'].endswith(f'--since {stamped_github.tip()} --max-age-hours 36')
+
+    signed = _signed_at(buyer)
+    proc = _stamp_check(buyer, tsa_service[2], '--max-age-hours', '36', '--now', _at(signed + dt.timedelta(hours=30)))
+    assert proc.returncode == 0, proc.out
+    assert ('the newest signed anchor (#5) is 30.0 hours old; an independent authority time-stamped '
+            'anchor #5 30.0 hours ago; both within 36 hours') in proc.out
+    proc.out.encode('ascii')
+
+
+def test_a_record_the_node_stopped_publishing_is_out_of_date(stamped_github, tsa_service, tmp_path):
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    assert _stamp_check(buyer, tsa_service[2]).returncode == 0
+    signed = _signed_at(buyer)
+    proc = _stamp_check(buyer, tsa_service[2], '--max-age-hours', '36', '--now', _at(signed + dt.timedelta(hours=40)))
+    assert proc.returncode == 1, proc.out
+    report = buyer.report()
+    assert report['verdict'] == 'FAILED'
+    assert buyer.status() == {'history': 'pass', 'pins': 'pass', 'proofs': 'pass', 'chain': 'pass',
+                              'days': 'pass', 'timestamps': 'pass', 'witnesses': 'warn', 'fresh': 'fail'}
+    since = _utc_text(signed)
+    assert report['headline'] == (
+        'The published record verifies, but it is out of date: the newest signed anchor (#5) is 40.0 '
+        f'hours old, more than 36 hours: the node has published no new anchor since {since}.')
+    assert ('no new anchor was time-stamped by an independent authority in the last 36 hours: the newest '
+            'time-stamped anchor (#5) was time-stamped 40.0 hours ago') in proc.out
+    page = (buyer.out / 'rf-buyer-report.html').read_text(encoding='utf-8')
+    assert 'out of date' in page and 'does not verify' not in page
+
+
+def _utc_text(when: dt.datetime) -> str:
+    return when.strftime('%Y-%m-%d %H:%M:%SZ')
+
+
+def test_a_node_whose_time_stamping_stopped_is_out_of_date(tsa_service, tmp_path):
+    """The node keeps anchoring every day, but its last two days have no time-stamp.
+
+    Its own signed times look current; only the authorities' times show that nobody
+    independent has seen a new anchor for three days.
+    """
+    tsa = tsa_service[0]
+    node = Node(tmp_path / 'node', tsa=tsa_service)
+    try:
+        for index, when in enumerate(_days_ago(4)):
+            tsa.clock = lambda when=when: when + dt.timedelta(seconds=60)
+            node.tsa = tsa_service if index < 2 else None
+            node.day(when)
+    finally:
+        tsa.clock = None
+    buyer = Buyer(tmp_path, node.bare)
+    proc = _stamp_check(buyer, tsa_service[2], '--max-age-hours', '36')
+    assert proc.returncode == 1, proc.out
+    assert buyer.status()['fresh'] == 'fail'
+    record = buyer.report()['record']
+    assert (record['newest_anchor'], record['newest_stamped_anchor']) == (4, 2)
+    assert buyer.report()['headline'] == (
+        'The published record verifies, but it is out of date: no new anchor was time-stamped by an '
+        'independent authority in the last 36 hours: the newest time-stamped anchor (#2) was '
+        'time-stamped 3.0 days ago.')
+
+
+def test_without_time_stamps_freshness_rests_on_the_node_clock(buyer):
+    proc = buyer.check('--skip-demo', '--max-age-hours', '36')
+    assert proc.returncode == 0, proc.out
+    assert buyer.status()['fresh'] == 'warn'
+    assert 'how recent the record is rests on the node\'s clock alone' in proc.out
+    record = buyer.report()['record']
+    assert record['newest_anchor'] == 5 and 'newest_stamped_anchor' not in record
+
+
+def test_a_signed_time_ahead_of_this_computer_is_flagged(stamped_github, tsa_service, tmp_path):
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    assert _stamp_check(buyer, tsa_service[2]).returncode == 0
+    signed = _signed_at(buyer)
+    proc = _stamp_check(buyer, tsa_service[2], '--max-age-hours', '36', '--now', _at(signed - dt.timedelta(hours=2)))
+    assert proc.returncode == 0, proc.out
+    assert buyer.status()['fresh'] == 'warn'
+    assert 'the newest signed anchor (#5) claims a time 2.0 hours in the future' in proc.out
+
+
+def test_freshness_needs_a_verified_anchor(tmp_path):
+    node = Node(tmp_path / 'node', pq=False)
+    for _ in range(2):
+        node.day()
+    buyer = Buyer(tmp_path, node.bare)
+    proc = buyer.check('--skip-demo', '--max-age-hours', '36')
+    assert proc.returncode == 1, proc.out
+    assert buyer.report()['verdict'] == 'NOTHING TO VERIFY YET'
+    assert buyer.status()['fresh'] == 'none'
+    assert 'out of date' not in proc.out
+
+
+@pytest.mark.parametrize('args, message', [
+    (['--max-age-hours', '0'], '--max-age-hours takes a number of hours above 0'),
+    (['--max-age-hours', '-1'], '--max-age-hours takes a number of hours above 0'),
+    (['--max-age-hours', 'nan'], '--max-age-hours takes a number of hours above 0'),
+    (['--max-age-hours', 'inf'], '--max-age-hours takes a number of hours above 0'),
+    (['--max-age-hours', '100001'], 'at most 100000'),
+    (['--max-age-hours', 'soon'], 'argument --max-age-hours: invalid float value'),
+    (['--max-age-hours', '36', '--now', 'tomorrow'], '--now takes an ISO 8601 time'),
+])
+def test_bad_freshness_options_are_usage_errors(buyer, args, message):
+    proc = buyer.check('--skip-demo', *args)
+    assert proc.returncode == 2, proc.out
+    assert message in proc.out
+
+
+@pytest.mark.skipif(not SHELLS, reason='needs PowerShell')
+@pytest.mark.parametrize('shell', SHELLS)
+def test_the_powershell_script_passes_the_age_limit_on(stamped_github, tsa_service, tmp_path, shell):
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    cmd = [shutil.which(shell), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(PS1),
+           '-Repo', str(buyer.repo), '-OutDir', str(buyer.out), '-Python', sys.executable,
+           '-SkipInstall', '-SkipDemo', '-SkipGitHub', '-NoOpen', '-TsaRoots', str(tsa_service[2])]
+    proc = _run(cmd + ['-MaxAgeHours', '36'], buyer.env, check=False)
+    out = proc.stdout.decode('utf-8', 'replace') + proc.stderr.decode('utf-8', 'replace')
+    assert proc.returncode == 0, out
+    assert buyer.status()['fresh'] == 'pass'
+    assert buyer.report()['next_check'].endswith('-MaxAgeHours 36')
+    proc = _run(cmd + ['-MaxAgeHours', '1.5'], buyer.env, check=False)  # the newest anchor is a day old
+    assert proc.returncode == 1, proc.stdout.decode('utf-8', 'replace')
+    assert buyer.status()['fresh'] == 'fail'
+    assert buyer.report()['next_check'].endswith('-MaxAgeHours 1.5')

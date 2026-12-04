@@ -9,7 +9,8 @@
   hash-pinned, kept in %LOCALAPPDATA%\RightsFrames, outside the checkout),
   fetches the node's rf-node-pins branch, verifies every daily append-only proof
   against every pin and every RFC 3161 time-stamp against the pinned authority
-  roots, checks that the branch was only ever appended to, runs the tamper demo,
+  roots, checks the witness-cosigned checkpoints of the anchor log against the
+  pins, checks that the branch was only ever appended to, runs the tamper demo,
   and opens an HTML report.
 
   Everything runs on this computer. Nothing is uploaded; the only network use is
@@ -27,9 +28,18 @@
   # Later: show that nothing published up to the last check was rewritten
   powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1 -Since 0123abcd...
 
+.EXAMPLE
+  # Require cosignatures from the witnesses you trust (their verifier keys)
+  powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1 -Witness KEY1,KEY2
+
+.EXAMPLE
+  # Also fail when the node has not published a time-stamped anchor for 36 hours
+  powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1 -MaxAgeHours 36
+
 .NOTES
-  Exit codes: 0 the record verifies; 1 a check failed or there is nothing to
-  verify yet; 2 the check could not run.
+  Exit codes: 0 the record verifies; 1 a check failed (with -MaxAgeHours: or the
+  record is out of date) or there is nothing to verify yet; 2 the check could not
+  run.
 #>
 [CmdletBinding()]
 param(
@@ -43,6 +53,13 @@ param(
     [string]$OutDir,
     # Pinned time-stamping authority roots, PEM (default: verifier\tsa-roots.pem).
     [string]$TsaRoots,
+    # Verifier keys of the witnesses you trust, comma-separated: -Witness KEY1,KEY2.
+    [string[]]$Witness,
+    # How many of the -Witness witnesses must have cosigned (default: all of them).
+    [int]$WitnessQuorum,
+    # Fail unless the newest signed anchor, and the newest time-stamped one, are at
+    # most this many hours old.
+    [double]$MaxAgeHours,
     # Use the Python as it is: no private environment, no package install.
     [switch]$SkipInstall,
     [switch]$SkipDemo,
@@ -189,13 +206,25 @@ if (-not $SkipInstall) {
 }
 
 # -------------------------------------------------------------------- run ---
-$pyArgs = @($tool, '--repo', $Repo, '--out-dir', $OutDir,
+$pyArgs = @($tool, '--repo', $Repo, '--out-dir', $OutDir, '--rerun-style', 'powershell',
     '--rerun', 'powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1 -Since')
 if ($Since) { $pyArgs += @('--since', $Since) }
 if ($TsaRoots) {
     $TsaRoots = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TsaRoots)
     if (-not (Test-Path -LiteralPath $TsaRoots -PathType Leaf)) { Stop-Check "no file $TsaRoots" }
     $pyArgs += @('--tsa-roots', $TsaRoots)
+}
+# With -File, PowerShell passes KEY1,KEY2 as one string: split it here.
+foreach ($item in @($Witness)) {
+    if (-not $item) { continue }
+    foreach ($key in ($item -split ',')) {
+        if ($key.Trim()) { $pyArgs += @('--witness', $key.Trim()) }
+    }
+}
+if ($WitnessQuorum -gt 0) { $pyArgs += @('--witness-quorum', [string]$WitnessQuorum) }
+# Invariant culture: 36.5, never 36,5, whatever the Windows region settings are.
+if ($PSBoundParameters.ContainsKey('MaxAgeHours')) {
+    $pyArgs += @('--max-age-hours', $MaxAgeHours.ToString([Globalization.CultureInfo]::InvariantCulture))
 }
 if ($SkipDemo) { $pyArgs += '--skip-demo' }
 if ($SkipGitHub) { $pyArgs += '--skip-github' }

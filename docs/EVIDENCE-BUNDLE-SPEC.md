@@ -1,10 +1,13 @@
-# RightsFrames Evidence Bundle (rf.evidence.v1 / rf.evidence.v2)
+# RightsFrames Evidence Bundle (rf.evidence.v1 / v2 / v3)
 
 ZIP with exactly these members:
 
 - `rf.evidence.v1`: `manifest.json`, `ledger.jsonl`, `anchors.jsonl`, `signing_key.pub.pem`.
 - `rf.evidence.v2`: the v1 members plus `signing_key_mldsa65.pub.pem` (ML-DSA-65 SPKI PEM).
   The exporter writes v2 whenever the data directory holds an ML-DSA-65 public key.
+- `rf.evidence.v3`: the v2 members plus `checkpoint` and `checkpoint_key.pub.pem`. The exporter writes
+  v3 whenever the node holds a witnessed checkpoint (`--no-checkpoint` writes v2). See
+  [Witnessed checkpoint](#witnessed-checkpoint-rfevidencev3) below.
 
 Members:
 
@@ -40,8 +43,9 @@ Members:
 - `signing_key.pub.pem`: Ed25519 SPKI PEM, the CURRENT key (of the newest key period).
   `key_id = "ed25519:" + SHA-256(raw 32-byte public key)`.
 - `signing_key_mldsa65.pub.pem` (v2 only): `pq_key_id = "mldsa65:" + SHA-256(raw 1952-byte public key)`.
-- `manifest.json`: member hashes/sizes and ledger/anchor summary (`pq_key_id` in v2). Integrity metadata
-  only, not a trust anchor; the verifier cross-checks every field against the members.
+- `manifest.json`: member hashes/sizes and ledger/anchor summary (`pq_key_id` in v2; also
+  `checkpoint_size` and `checkpoint_key_id` in v3). Integrity metadata only, not a trust anchor; the
+  verifier cross-checks every field against the members.
 
 ## Key rotation (rf.anchor.v5)
 
@@ -86,11 +90,46 @@ A key period is the run of anchors signed by one Ed25519 + ML-DSA-65 key pair.
   even without the current keys (`recovery`), and every later anchor is signed by keys the thief never
   had. Anchor pins held outside the node still decide which fork is genuine.
 
-Trust levels: `internal_only` (self-consistent), `key_pinned`, `anchor_pinned` (only level with exit code 0).
-An anchor pin also pins `key_id` and `pq_key_id`, because the anchor hash commits to both.
+## Witnessed checkpoint (rf.evidence.v3)
+
+The node's anchor log is a C2SP transparency log, and witnesses cosign its checkpoints
+(docs/WITNESSING.md).
+
+- **Leaves.** Leaf *i* is the raw 32-byte `anchor_hash` of anchor *i* (anchor `seq` *i*), in an
+  RFC 6962 / RFC 9162 Merkle tree: leaf = SHA-256(0x00 || anchor hash), node = SHA-256(0x01 || left ||
+  right).
+- **Origin.** `rightsframes/anchor-log/` followed by the hex `anchor_hash` of anchor 1.
+- **`checkpoint`.** A C2SP signed note (c2sp.org/signed-note) whose text is a C2SP checkpoint
+  (c2sp.org/tlog-checkpoint) with exactly three lines and no extension lines: the origin, the tree size
+  S in decimal (1 ≤ S ≤ the number of anchors), and the base64 root hash of anchors 1..S. Signature
+  lines are `— <name> <base64(key hash || signature)>`, with key hash = SHA-256(name || 0x0A || type ||
+  public key)[:4]:
+  - the node's checkpoint key: name = the origin, type 0x01, Ed25519 over the note text;
+  - each witness: type 0x04, `cosignature/v1` (c2sp.org/tlog-cosignature), whose signature is the
+    8-byte big-endian time T followed by an Ed25519 signature over
+    `cosignature/v1\ntime <T>\n` || note text.
+  At most 64 KiB.
+- **`checkpoint_key.pub.pem`.** The checkpoint key, Ed25519 SPKI PEM. `checkpoint_key_id` =
+  `ed25519:` + SHA-256(raw public key). Its verifier key is `<origin>+<key hash hex>+<base64(0x01 ||
+  public key)>`.
+- **Checks.** The verifier recomputes the root from the bundle's anchors 1..S and, when the bundle
+  carries the checkpoint key (v3), checks that key's signature. With `--witness VKEY` (type 0x04 verifier keys, repeatable) it checks every
+  cosignature by those witnesses, refuses a cosignature dated more than 5 minutes in the future, and
+  requires `--witness-quorum` of them (default: all) to have cosigned; `--witness-max-age HOURS` counts
+  only recent ones. A cosignature by a named witness that does not verify fails the bundle.
+  `--require-witnessed-head` requires S to equal the number of anchors; otherwise the entries after
+  anchor S are reported as not covered by the witnessed checkpoint. `--checkpoint FILE` checks a checkpoint obtained
+  separately (for example from a witness's monitoring endpoint) instead of the bundle's own.
+
+Trust levels: `internal_only` (self-consistent), `key_pinned`, `anchor_pinned`, `witnessed`. Exit code 0
+only for `anchor_pinned` and `witnessed`. An anchor pin also pins `key_id` and `pq_key_id`, because the
+anchor hash commits to both. `witnessed` means that a quorum of witnesses the verifier named cosigned a
+checkpoint whose root commits to the bundle's anchors 1..S: those witnesses saw this history and no
+other, so a party who relies on the same witnesses sees the same anchors.
 
 Guarantee: modification, deletion, reordering or truncation of anchored history is detected IF an anchor hash
-recorded outside the operator's infrastructure is supplied. Without a pin, nothing is proven about history.
+recorded outside the operator's infrastructure is supplied, or IF the bundle's checkpoint is cosigned by
+witnesses the verifier trusts. Without either, nothing is proven about history.
 History is pinned only up to the newest pinned anchor (`pinned_through_entry`); later entries are reported as
 `entries_beyond_pin`, and `--require-full-pin` fails if any exist.
 

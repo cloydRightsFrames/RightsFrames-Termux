@@ -111,3 +111,27 @@ jobs:
         run: python -m pip install --disable-pip-version-check --require-hashes -r .github/scripts/requirements-lint.txt
       - name: Lint (correctness rules in ruff.toml)
         run: ruff check --output-format=github .
+
+  pkcs11:
+    # Signing keys in a real PKCS#11 token (SoftHSM2): a node moves its Ed25519 key into
+    # the token by a signed rotation, the token signs, the independent verifier accepts.
+    name: PKCS#11 signer on SoftHSM2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install SoftHSM2 (Ubuntu package)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends softhsm2
+      - name: Install hash-verified runtime, test and PKCS#11 dependencies
+        run: python -m pip install --require-hashes -r core/requirements.txt -r core/requirements-test.txt -r tools/requirements-pkcs11.txt
+      - name: Keys in a PKCS#11 token and in devices, end to end
+        env:
+          RF_REQUIRE_SOFTHSM: '1'
+        run: python -m pytest -q tests/test_pkcs11_signer.py tests/test_rotation_devices.py

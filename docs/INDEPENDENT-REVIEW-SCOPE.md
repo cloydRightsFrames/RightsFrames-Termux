@@ -12,30 +12,41 @@ It is written to be sent as-is to a prospective reviewer.
 
 Determine whether an attacker with the capabilities in section 4 can make tampered,
 truncated, reordered or forged ledger history pass verification by the independent
-verifier, `verifier/rf_verify.py`, at a trust level it should not reach.
+verifier, `verifier/rf_verify.py`, at a trust level it should not reach; take over
+the record through key rotation; or show two parties two histories that the witnesses
+they rely on both cosign.
 
-The review is of the **ledger and verifier**, not of deployments, hosting, or the
-Android/Termux node.
+The review is of the **ledger, the verifier and the record's checks**, not of
+deployments, hosting, or the Android/Termux node.
 
 ## 2. In scope
 
-About 3,750 lines of Python, pinned to one commit of
-`github.com/cloydRightsFrames/RightsFrames-Termux` named in the engagement letter.
+About 8,200 lines of Python, pinned to one commit of
+`github.com/cloydRightsFrames/RightsFrames-Termux` named in the engagement letter. The
+review can be split in two phases (section 8): phase 1 is claims 1 to 13, phase 2
+claims 14 to 18.
 
-| Component | Path | Lines | Review focus |
-|---|---|---|---|
-| Independent verifier | `verifier/rf_verify.py` | ~900 | Every check; fail-closed behaviour; parser strictness; trust-level logic |
-| Time-stamp verifier | `verifier/rf_timestamp.py`, `verifier/tsa-roots.pem` | ~550 | DER strictness, CMS signed-attribute handling, RFC 3161 section 2.3 certificate rules, chain building to pinned roots |
-| Ledger core | `core/rf_core.py` | ~970 | Entry hashing, anchor creation and verification, downgrade rules, snapshot use, crash consistency, key loading |
-| Merkle tree | `core/rf_merkle.py` | ~180 | RFC 9162 conformance (tree head, inclusion paths) |
-| Inclusion receipts | `core/rf_receipt.py`, `tools/rf_export_receipt.py` | ~230 | That a receipt proves exactly what the verifier reports |
-| Sealed keys | `core/rf_keyseal.py` | ~280 | KDF and AEAD use, header binding, parameter bounds, failure modes |
-| Exporter | `tools/rf_export_evidence.py` | ~150 | Snapshot ordering of anchors versus ledger |
-| Auth store (secondary) | `core/rf_auth.py` | ~290 | Token hashing, transaction atomicity of credential changes and audit entries |
+| Component | Path | Lines | Review focus | Phase |
+|---|---|---|---|---|
+| Independent verifier | `verifier/rf_verify.py` | ~1,370 | Every check; fail-closed behaviour; parser strictness; trust-level logic | 1 |
+| Time-stamp verifier | `verifier/rf_timestamp.py`, `verifier/tsa-roots.pem` | ~550 | DER strictness, CMS signed-attribute handling, RFC 3161 section 2.3 certificate rules, chain building to pinned roots | 1 |
+| Ledger core | `core/rf_core.py` | ~1,730 | Entry hashing, anchor creation and verification, downgrade rules, snapshot use, crash consistency, key loading | 1 |
+| Merkle tree, consistency proofs | `core/rf_merkle.py`, `core/rf_consistency.py` | ~460 | RFC 9162 conformance (tree head, inclusion and consistency paths) | 1 |
+| Inclusion receipts | `core/rf_receipt.py`, `tools/rf_export_receipt.py` | ~250 | That a receipt proves exactly what the verifier reports | 1 |
+| Sealed keys | `core/rf_keyseal.py` | ~280 | KDF and AEAD use, header binding, parameter bounds, failure modes | 1 |
+| Exporter | `tools/rf_export_evidence.py` | ~220 | Snapshot ordering of anchors versus ledger; the witnessed checkpoint it adds | 1 |
+| Auth store (secondary) | `core/rf_auth.py` | ~290 | Token hashing, transaction atomicity of credential changes and audit entries | 1 |
+| Key rotation | `core/rf_rotation.py`, `tools/rf_rotate_keys.py` | ~350 | Next-key commitments, planned and recovery rotations, key epochs in the verifier | 2 |
+| External signers | `core/rf_signer.py`, `tools/rf_pkcs11_signer.py` | ~460 | That the node writes nothing a device signed until it has verified the signature; the signer protocol | 2 |
+| Witnessing | `core/rf_checkpoint.py`, `verifier/rf_witness.py` | ~1,410 | C2SP signed notes, checkpoints and cosignatures; the reference witness's state and its consistency checks; the checkpoint verifier | 2 |
+| Published-record check | `tools/rf_buyer_check.py` | ~1,120 | History, pins, proofs, time-stamps, witness checkpoints and freshness of the `rf-node-pins` branch | 2 |
 
-Formats: [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md) (`rf.evidence.v1/v2`,
-`rf.anchor.v2/v3/v4`, `rf.receipt.v1`). A reviewer may treat the specification as
-normative and report any divergence in either direction.
+Formats: [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md) (`rf.evidence.v1/v2/v3`,
+`rf.anchor.v2/v3/v4/v5`, `rf.receipt.v1`, `rf.consistency.v1`), the external signer
+protocol in [EXTERNAL-SIGNERS.md](EXTERNAL-SIGNERS.md), and the C2SP specifications
+the witnessing follows (c2sp.org/signed-note, tlog-checkpoint, tlog-cosignature,
+tlog-witness; see [WITNESSING.md](WITNESSING.md)). A reviewer may treat the
+specifications as normative and report any divergence in either direction.
 
 ## 3. Claims to test
 
@@ -89,6 +100,35 @@ Each claim is falsifiable. A finding is any input that violates one.
     id-kp-timeStamping, and whose chain reaches a certificate with the subject and key
     of a pinned root, every link valid at the token's own time. Every other input,
     malformed DER included, raises `TimestampError` and never another exception.
+14. **Consistency proofs.** A `rf.consistency.v1` proof verifies as `anchor_pinned`
+    only if both of its anchors verify, a `--pin-anchor` names one of them, and the
+    RFC 9162 consistency path shows that the second anchor's ledger extends the
+    first's: the first `tree_size` entries are unchanged.
+15. **Key rotation.** A `rf.anchor.v5` rotation verifies only if it installs exactly
+    the next keys that the preceding anchors committed to, is signed by the new keys,
+    and, unless it is a recovery rotation, by the keys it replaces. Holding the
+    current private keys is not enough to rotate to keys of the attacker's choosing,
+    and every anchor after a rotation must verify under the new keys.
+16. **External signers.** With a key held in a device (`RF_ED25519_SIGNER_COMMAND`,
+    `RF_MLDSA65_SIGNER_COMMAND`, `RF_CHECKPOINT_SIGNER_COMMAND`), every signature the
+    device returns is verified under the node's public key for that role before it is
+    used. A device that returns arbitrary bytes, another key's signature, or nothing
+    makes the operation fail without writing an anchor, a rotation or a checkpoint. A
+    next-key kit or checkpoint key that names a device key is set up only after the
+    device proves it holds that key.
+17. **Witnessed checkpoints.** `verify_rightsframes_checkpoint` accepts a checkpoint
+    only if it is a well-formed C2SP signed note for the node's origin, signed by the
+    checkpoint key, whose root is the RFC 6962 root of the anchor hashes 1 to N it is
+    checked against, and cosigned (`cosignature/v1`) by the required number of the
+    named witnesses. The reference witness (`verifier/rf_witness.py`) never cosigns,
+    for one origin, a checkpoint that a valid consistency proof does not show extends
+    the one it cosigned before, whatever requests it receives, and refuses to serve a
+    log whose stored state fails its own cosignature.
+18. **Published record.** `tools/rf_buyer_check.py` reports VERIFIED only if every
+    published proof, time-stamp and checkpoint verifies against the pins and the
+    branch was only appended to, and with `--since` only if the earlier commit is
+    still in its history. No rewrite of a published file, reordering of pins or
+    forged checkpoint passes.
 
 ## 4. Attacker model
 
@@ -103,16 +143,26 @@ claim says otherwise:
   duplicate-key and non-canonical inputs, and arbitrary time-stamp tokens built from
   genuine ones (claim 13) without any authority's private key;
 - interleave writes with `append_entry` and `create_anchor` (claims 9 and 12);
-- interrupt the process at any instruction (claim 10).
+- interrupt the process at any instruction (claim 10);
+- hold the current private keys and the data directory, but not the next-key kit
+  kept off the node (claim 15);
+- control an external signer device or command, which may return any bytes
+  (claim 16);
+- send any request to a witness, and control the network between node and witnesses
+  and every file of the `rf-node-pins` branch, but hold no witness key (claims 17
+  and 18).
 
 Not assumed: compromise of the verifying party's machine, of Python, or of the
-`cryptography` package and its OpenSSL backend; side channels on the operator's host.
+`cryptography` package and its OpenSSL backend; side channels on the operator's host;
+collusion of every witness a party relies on.
 
 ## 5. Out of scope
 
 - The Android/Termux node, `termux/`, nginx, Cloudflare, DreamHost and any website.
 - `enterprise/`, `integrations/`, the release workflows and supply-chain tooling
   (covered separately by SLSA provenance and OpenSSF Scorecard).
+- PKCS#11 modules, HSMs and KMS services themselves, and the public witnesses'
+  servers.
 - Truthfulness of what is logged: the ledger proves integrity, not accuracy.
 - Correctness of Ed25519, ML-DSA-65, SHA-256, Argon2id, scrypt and AES-GCM themselves.
 
@@ -123,7 +173,15 @@ Not assumed: compromise of the verifying party's machine, of Python, or of the
   verifier in under a minute.
 - The test suite (`python -m pytest -q`), including the adversarial tests in
   `tests/test_post_quantum.py`, `tests/test_merkle_receipts.py`,
-  `tests/test_key_sealing.py` and `tests/test_transaction_consistency.py`.
+  `tests/test_key_sealing.py`, `tests/test_transaction_consistency.py`,
+  `tests/test_key_rotation.py`, `tests/test_external_signer.py`,
+  `tests/test_witness.py` and `tests/test_rf_buyer_check.py`, and the C2SP test
+  vectors in `tests/data/c2sp/`, written with the Go reference implementations.
+- Six coverage-guided fuzz targets (`fuzz/`): the verifier's three document parsers,
+  the time-stamp verifier, the two Merkle implementations against each other, and
+  the reference witness with the checkpoint verifier.
+- The live record on the `rf-node-pins` branch, which `tools/rf_buyer_check.py`
+  checks in one command.
 - [EVALUATION.md](EVALUATION.md): known limitations already acknowledged by the
   author (these are not findings unless the review shows them to be worse than stated).
 
@@ -144,13 +202,27 @@ Setup:
 
 ## 8. Effort and reviewer profile
 
-The author's estimate is 8 to 12 reviewer-days for sections 3.1 to 3.11, plus 1 to 2
-days for the re-test; the reviewer should give their own estimate. The reviewer should
+The author's estimate is 8 to 12 reviewer-days for phase 1 (claims 1 to 13), 4 to 6
+for phase 2 (claims 14 to 18), and 1 to 2 days for the re-test; the reviewer should
+give their own estimate. Phase 1 alone covers what an auditor relies on for an
+evidence bundle without key rotations or a witnessed checkpoint. The reviewer should
 have prior published work on applied cryptography or transparency-log
-implementations (for example Certificate Transparency or Sigstore-style logs).
+implementations (for example Certificate Transparency, Sigstore or C2SP witnesses).
 
-Open-source projects can apply for audit funding through the Open Source Technology
-Improvement Fund (OSTIF) and similar programmes.
+Funding programmes such as the Open Source Technology Improvement Fund (OSTIF)
+generally support code under an open-source license. The independent verifier and the
+buyer's tools are MIT-licensed; the core is source-available (FSL-1.1-ALv2), which
+such programmes may not cover.
+
+### Starting an engagement
+
+1. The maintainer picks the commit to review and tags it.
+2. The maintainer sends this document, the tag and the phase(s) wanted to the
+   reviewers approached, and asks each for an estimate and their publication terms.
+3. Findings are reported privately per [SECURITY.md](../SECURITY.md), fixed, and
+   re-tested against a second tag (section 7).
+4. The report, or its public summary, is linked from README.md and EVALUATION.md,
+   and section 9 is updated.
 
 ## 9. Statement of status
 

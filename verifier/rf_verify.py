@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Charlie Loyd
 # SPDX-License-Identifier: MIT
-"""RightsFrames independent evidence-bundle verifier (rf.evidence.v1 and rf.evidence.v2).
+"""RightsFrames independent evidence-bundle verifier (rf.evidence.v1, v2 and v3).
 
 Dependencies: Python 3.10+ and `cryptography` (Ed25519; ML-DSA-65 for v2 bundles).
 Imports nothing from RightsFrames, so it can be reviewed or rewritten independently.
@@ -16,7 +16,7 @@ anchor is v3; --pin-pq-key-id pins the ML-DSA-65 key.
 Pin coverage: anchor pins prove history only up to the newest pinned anchor. Entries
 after it are reported as entries_beyond_pin (warning); --require-full-pin fails then.
 
-Trust levels reported (exit code 0 ONLY for anchor_pinned):
+Trust levels reported (exit code 0 ONLY for anchor_pinned and witnessed):
   internal_only : bundle is self-consistent. An attacker holding the operator's data
                   directory can regenerate a fully consistent bundle, so this alone
                   proves nothing about history.
@@ -25,7 +25,20 @@ Trust levels reported (exit code 0 ONLY for anchor_pinned):
                   the operator's infrastructure, matches. Each anchor hash chains to
                   its predecessor and commits to a ledger head, so pinning the newest
                   anchor pins the whole anchored ledger prefix.
+  witnessed     : a quorum of the witnesses named with --witness VKEY cosigned a checkpoint
+                  of this node's anchor log whose root is the root of the bundle's anchors
+                  1..N. A witness never cosigns two diverging histories of one log, so
+                  everyone who requires these witnesses sees this same history: the
+                  witnesses hold the pin, and no party has to compare pins with another.
 Entries after the last anchor are NOT protected; they are reported as unanchored.
+
+Witnessed checkpoints: an rf.evidence.v3 bundle carries the node's newest witnessed
+checkpoint (c2sp.org/tlog-checkpoint with cosignature/v1 cosignatures) and its checkpoint
+key; --checkpoint FILE checks a checkpoint fetched elsewhere instead, such as from a
+witness. --witness VKEY (repeatable) names a trusted witness, --witness-quorum N how many
+must have cosigned (default: all named), --witness-max-age HOURS how recent their
+cosignatures must be, and --require-witnessed-head fails unless the checkpoint covers
+every anchor. Checked by verifier/rf_witness.py, which must sit next to this file.
 
 --receipt verifies an rf.receipt.v1 single-entry inclusion receipt. --consistency
 verifies an rf.consistency.v1 append-only proof: the ledger signed by a later anchor
@@ -39,10 +52,13 @@ import argparse
 import base64
 import hashlib
 import hmac
+import importlib.util
 import json
 import math
+import os
 import re
 import sys
+import time
 import zipfile
 from typing import Any, Sequence
 
@@ -52,12 +68,19 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 BUNDLE_SCHEMA = 'rf.evidence.v1'
 BUNDLE_SCHEMA_V2 = 'rf.evidence.v2'
+BUNDLE_SCHEMA_V3 = 'rf.evidence.v3'
 PQ_MEMBER = 'signing_key_mldsa65.pub.pem'
+CHECKPOINT_MEMBER = 'checkpoint'
+CHECKPOINT_KEY_MEMBER = 'checkpoint_key.pub.pem'
 MEMBERS = ('manifest.json', 'ledger.jsonl', 'anchors.jsonl', 'signing_key.pub.pem')
 MEMBERS_V2 = MEMBERS + (PQ_MEMBER,)
+MEMBERS_V3 = MEMBERS_V2 + (CHECKPOINT_MEMBER, CHECKPOINT_KEY_MEMBER)
 DATA_MEMBERS = MEMBERS[1:]
 DATA_MEMBERS_V2 = MEMBERS_V2[1:]
-SCHEMA_MEMBERS = {BUNDLE_SCHEMA: DATA_MEMBERS, BUNDLE_SCHEMA_V2: DATA_MEMBERS_V2}
+DATA_MEMBERS_V3 = MEMBERS_V3[1:]
+SCHEMA_MEMBERS = {BUNDLE_SCHEMA: DATA_MEMBERS, BUNDLE_SCHEMA_V2: DATA_MEMBERS_V2,
+                  BUNDLE_SCHEMA_V3: DATA_MEMBERS_V3}
+MAX_CHECKPOINT_BYTES = 65536
 PQ_SIGNATURE_CONTEXT = b'rf.anchor.v3'
 PQ_KEY_PREFIX = 'mldsa65:'
 MAX_MEMBER_BYTES = 256 * 1024 * 1024
@@ -184,8 +207,8 @@ def _read_members(path: str) -> dict[str, bytes]:
         with zipfile.ZipFile(path) as archive:
             infos = archive.infolist()
             names = [info.filename for info in infos]
-            if len(names) != len(set(names)) or sorted(names) not in (sorted(MEMBERS),
-                                                                     sorted(MEMBERS_V2)):
+            if len(names) != len(set(names)) or sorted(names) not in (
+                    sorted(MEMBERS), sorted(MEMBERS_V2), sorted(MEMBERS_V3)):
                 _fail(f'unexpected archive members: {names}')
             members: dict[str, bytes] = {}
             for info in infos:
@@ -767,12 +790,68 @@ def _verify_anchors(rows: list[dict[str, Any]], heads: list[str], total: int,
             'next_key_committed': epoch['commitment'] is not None, 'epoch': epoch}
 
 
+_WITNESS_MODULE: Any = None
+
+
+def _witness_module() -> Any:
+    """verifier/rf_witness.py, loaded from beside this file (never from sys.path)."""
+    global _WITNESS_MODULE
+    if _WITNESS_MODULE is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rf_witness.py')
+        if not os.path.isfile(path):
+            _fail('checking a witnessed checkpoint needs verifier/rf_witness.py next to rf_verify.py')
+        spec = importlib.util.spec_from_file_location('rf_verify_witness', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _WITNESS_MODULE = module
+    return _WITNESS_MODULE
+
+
+def parse_witness_keys(texts: Sequence[str]) -> list[dict[str, Any]]:
+    """--witness verifier keys (Ed25519 cosignature/v1, type 0x04), checked and distinct."""
+    module = _witness_module()
+    keys: list[dict[str, Any]] = []
+    for text in texts:
+        try:
+            key = module.parse_vkey(text, (module.ALG_COSIGNATURE_V1,))
+        except ValueError as exc:
+            _fail(f'--witness: {exc}')
+        if any(item['name'] == key['name'] for item in keys):
+            _fail(f'--witness names {key["name"]} twice')
+        keys.append(key)
+    return keys
+
+
+def _check_checkpoint(note: bytes, anchors: list[dict[str, Any]], log_raw: bytes | None,
+                      witnesses: Sequence[dict[str, Any]], quorum: int, now: int,
+                      max_age: int | None) -> dict[str, Any]:
+    if not anchors:
+        _fail('witnessed checkpoint: the bundle has no anchors for it to cover')
+    try:
+        return _witness_module().verify_rightsframes_checkpoint(
+            note, [anchor['anchor_hash'] for anchor in anchors], log_public_raw=log_raw,
+            witnesses=witnesses, quorum=quorum, now=now, max_age=max_age)
+    except ValueError as exc:
+        _fail(f'witnessed checkpoint: {exc}')
+    return {}
+
+
+def _utc(timestamp: int) -> str:
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(timestamp))
+
+
 def verify_bundle(path: str, pin_key_id: str | None = None,
                   pin_anchors: Sequence[tuple[int, str]] = (),
                   min_anchors: int = 0,
                   pin_pq_key_id: str | None = None,
                   require_pq: bool = False,
-                  require_full_pin: bool = False) -> dict[str, Any]:
+                  require_full_pin: bool = False,
+                  witnesses: Sequence[str] = (),
+                  witness_quorum: int | None = None,
+                  checkpoint: bytes | None = None,
+                  require_witnessed_head: bool = False,
+                  witness_max_age_hours: float | None = None,
+                  now: int | None = None) -> dict[str, Any]:
     members = _read_members(path)
     manifest = _verify_manifest(members)
     public_key, key_id = _load_public_key(members['signing_key.pub.pem'])
@@ -790,6 +869,46 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
         _fail('manifest anchor/key summary does not match bundle')
     if manifest.get('pq_key_id') != (pq[1] if pq else None):
         _fail('manifest post-quantum key summary does not match bundle')
+
+    # Witnessed checkpoint (rf.evidence.v3, or --checkpoint): checked against the anchors.
+    current = int(time.time()) if now is None else now
+    log_raw = None
+    embedded = members.get(CHECKPOINT_MEMBER)
+    if CHECKPOINT_KEY_MEMBER in members:
+        checkpoint_key, checkpoint_key_id = _load_public_key(members[CHECKPOINT_KEY_MEMBER])
+        log_raw = checkpoint_key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        if manifest.get('checkpoint_key_id') != checkpoint_key_id:
+            _fail('manifest checkpoint key summary does not match bundle')
+    elif 'checkpoint_key_id' in manifest or 'checkpoint_size' in manifest:
+        _fail('manifest names a witnessed checkpoint the bundle does not carry')
+    checked = None
+    if embedded is not None:
+        checked = _check_checkpoint(embedded, anchors, log_raw, (), 0, current, None)
+        if manifest.get('checkpoint_size') != checked['size']:
+            _fail('manifest checkpoint size does not match the checkpoint')
+    keys = parse_witness_keys(witnesses) if witnesses else []
+    if witness_quorum is not None and not (keys and 1 <= witness_quorum <= len(keys)):
+        _fail('--witness-quorum must be between 1 and the number of --witness keys')
+    if (witness_max_age_hours is not None or require_witnessed_head) and not keys:
+        _fail('--witness-max-age and --require-witnessed-head need at least one --witness')
+    if witness_max_age_hours is not None and not (isinstance(witness_max_age_hours, (int, float))
+                                                  and 0 < witness_max_age_hours < 1e6):
+        _fail('--witness-max-age must be a positive number of hours')
+    note = checkpoint if checkpoint is not None else embedded
+    quorum = 0
+    if keys:
+        if note is None:
+            _fail('--witness given, but the bundle carries no witnessed checkpoint (rf.evidence.v3); '
+                  'pass --checkpoint FILE')
+        quorum = len(keys) if witness_quorum is None else witness_quorum
+        max_age = None if witness_max_age_hours is None else int(witness_max_age_hours * 3600)
+        checked = _check_checkpoint(note, anchors, log_raw, keys, quorum, current, max_age)
+        if require_witnessed_head and checked['size'] != len(anchors):
+            _fail(f'the witnessed checkpoint covers anchors 1..{checked["size"]} of {len(anchors)} '
+                  '(--require-witnessed-head)')
+    elif checkpoint is not None:
+        checked = _check_checkpoint(checkpoint, anchors, log_raw, (), 0, current, None)
+    witnessed_through = anchors[checked['size'] - 1]['ledger_count'] if checked else 0
 
     # A key pin may name the keys of any key period: each rotation was authorised by the
     # period before it (and committed to, when a commitment was in force), and every
@@ -824,11 +943,17 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
             _fail(f'{beyond_pin} entries after pinned anchor coverage (entry {pinned_through})')
     if pin_anchors:
         trust = 'anchor_pinned'
+    if keys:
+        trust = 'witnessed'
 
     anchored = anchors[-1]['ledger_count'] if anchors else 0
     unanchored = total - anchored
     warnings: list[str] = []
-    if trust != 'anchor_pinned':
+    if trust == 'witnessed':
+        if total - witnessed_through:
+            warnings.append(f'{total - witnessed_through} entries after entry {witnessed_through} are '
+                            'not covered by the witnessed checkpoint. Have the newest anchor witnessed.')
+    elif trust != 'anchor_pinned':
         warnings.append('No externally held anchor pin supplied: an attacker with the operator data '
                         'directory can regenerate a consistent bundle. Pin an anchor hash.')
     elif beyond_pin:
@@ -841,6 +966,10 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
     if stats['legacy']:
         warnings.append(f'{stats["legacy"]} legacy anchors use the pre-v2 hash encoding.')
     warnings.extend(_rotation_warnings(stats['epoch'], pin_key_id, pin_pq_key_id))
+    if checked and not keys:
+        warnings.append('The bundle carries a witnessed checkpoint, but no --witness key was given, so '
+                        'its cosignatures were not checked. Name the witnesses you trust with '
+                        '--witness VKEY.')
     if anchors and not stats['pq_anchors']:
         warnings.append('No post-quantum anchor signatures: anchors rely on Ed25519 alone.')
     elif stats['pq_anchors'] and stats['pq_through'] < total:
@@ -863,6 +992,19 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
     if pin_anchors:
         report['pinned_through_entry'] = pinned_through
         report['entries_beyond_pin'] = beyond_pin
+    if checked:
+        report['checkpoint_origin'] = checked['origin']
+        report['checkpoint_size'] = checked['size']
+        if 'log_vkey' in checked:
+            report['checkpoint_log_key'] = checked['log_vkey']
+        if checked['untrusted_cosigners']:
+            report['checkpoint_unchecked_cosigners'] = checked['untrusted_cosigners']
+    if keys:
+        report['witness_quorum'] = quorum
+        report['witness_cosigners'] = [{'name': item['name'], 'cosigned_at': _utc(item['timestamp'])}
+                                       for item in checked['cosigners']]
+        report['witnessed_through_anchor'] = checked['size']
+        report['witnessed_through_entry'] = witnessed_through
     return report
 
 
@@ -1167,6 +1309,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help='fail unless the newest anchor carries a post-quantum signature')
     parser.add_argument('--require-full-pin', action='store_true',
                         help='fail if any entry lies beyond the newest pinned anchor')
+    parser.add_argument('--witness', action='append', default=[], metavar='VKEY',
+                        help='a witness you trust: its verifier key (name+keyhash+key); repeatable')
+    parser.add_argument('--witness-quorum', type=int, metavar='N',
+                        help='how many of the --witness keys must have cosigned (default: all)')
+    parser.add_argument('--witness-max-age', type=float, metavar='HOURS',
+                        help='count only cosignatures made at most this many hours ago')
+    parser.add_argument('--checkpoint', metavar='FILE',
+                        help='a witnessed checkpoint to check instead of the one in the bundle')
+    parser.add_argument('--require-witnessed-head', action='store_true',
+                        help='fail unless the witnessed checkpoint covers every anchor')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
     try:
@@ -1174,6 +1326,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise VerificationError('--receipt and --consistency cannot be combined')
         if (args.receipt or args.consistency) and (args.min_anchors or args.require_full_pin):
             raise VerificationError('--min-anchors and --require-full-pin apply to bundles only')
+        witness_options = (args.witness or args.checkpoint or args.require_witnessed_head
+                           or args.witness_quorum is not None or args.witness_max_age is not None)
+        if (args.receipt or args.consistency) and witness_options:
+            raise VerificationError('the witness options apply to bundles only')
+        checkpoint = None
+        if args.checkpoint:
+            with open(args.checkpoint, 'rb') as handle:
+                checkpoint = handle.read(MAX_CHECKPOINT_BYTES + 1)
+            if len(checkpoint) > MAX_CHECKPOINT_BYTES:
+                raise VerificationError('--checkpoint file is too large')
         if args.consistency:
             # Both anchors are always hybrid, so --require-pq holds by construction.
             report = verify_consistency(args.bundle, args.pin_key_id, args.pin_anchor,
@@ -1185,8 +1347,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             report = verify_bundle(args.bundle, args.pin_key_id, args.pin_anchor, args.min_anchors,
                                    pin_pq_key_id=args.pin_pq_key_id, require_pq=args.require_pq,
-                                   require_full_pin=args.require_full_pin)
-        code = 0 if report['trust_level'] == 'anchor_pinned' else 10
+                                   require_full_pin=args.require_full_pin, witnesses=args.witness,
+                                   witness_quorum=args.witness_quorum, checkpoint=checkpoint,
+                                   require_witnessed_head=args.require_witnessed_head,
+                                   witness_max_age_hours=args.witness_max_age)
+        code = 0 if report['trust_level'] in ('anchor_pinned', 'witnessed') else 10
     except VerificationError as exc:
         report, code = {'status': 'FAILED', 'error': str(exc)}, 1
     except Exception as exc:  # fail closed on anything unexpected

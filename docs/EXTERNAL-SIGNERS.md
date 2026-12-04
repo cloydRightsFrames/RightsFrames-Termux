@@ -11,6 +11,12 @@ public key exported from that device.
 |---|---|
 | `RF_ED25519_SIGNER_COMMAND` | Ed25519 |
 | `RF_MLDSA65_SIGNER_COMMAND` | ML-DSA-65 (FIPS 204) |
+| `RF_CHECKPOINT_SIGNER_COMMAND` | the Ed25519 checkpoint key that witnesses know (docs/WITNESSING.md) |
+
+For the checkpoint key, put the device's public key at `checkpoint_key.pub.pem` and run
+`python tools/rf_checkpoint.py init --device`: the device proves it holds the key, and
+no private key file is kept. The checkpoint key never rotates (witnesses are configured
+with it), so choose its device for the long term.
 
 For each role you configure:
 
@@ -27,7 +33,40 @@ The command line is split as a shell would split it, but it runs without a shell
 
 The device's key must be the ledger's key. The node refuses a public key whose id
 differs from `signing_key.id`. To move an existing ledger to new keys held in a
-device, use a key rotation (see the limits below).
+device, use a key rotation: see [Rotate into a device](#rotate-into-a-device).
+
+## A PKCS#11 HSM or token
+
+`tools/rf_pkcs11_signer.py` is a ready signer command for any PKCS#11 module (SoftHSM2,
+YubiHSM 2, Thales Luna, Entrust nShield, Utimaco, AWS CloudHSM and others). It
+generates Ed25519 keys inside the token (sensitive, never extractable), exports their
+public keys, and signs with the token key whose public key hashes to the requested key
+id, so one command serves the current key and, during a rotation, the next one:
+
+```
+RF_PKCS11_MODULE=/usr/lib/softhsm/libsofthsm2.so RF_PKCS11_TOKEN=rf RF_PKCS11_PIN_FILE=/etc/rf/pin \
+RF_ED25519_SIGNER_COMMAND="python3 tools/rf_pkcs11_signer.py sign" python tools/rf_rotate_keys.py ...
+```
+
+It needs PyKCS11 (`python -m pip install --require-hashes -r tools/requirements-pkcs11.txt`).
+ML-DSA-65 over PKCS#11 needs a PKCS#11 3.2 module with ML-DSA, which it does not drive
+yet: keep the ML-DSA-65 key in a sealed file or another signer meanwhile.
+
+## Rotate into a device
+
+A key rotation (docs/EVIDENCE-BUNDLE-SPEC.md, rf.anchor.v5) moves a ledger to keys held
+in a device:
+
+1. Generate the next key in the device and export its public key into a new kit
+   directory (`signing_key.pub.pem` for Ed25519, `signing_key_mldsa65.pub.pem` for
+   ML-DSA-65).
+2. `python tools/rf_rotate_keys.py prepare --kit KIT --device ed25519` (and/or
+   `--device mldsa65`). The device proves it holds the key: it signs a fresh challenge
+   under the domain-separated context `rf.key-possession.v1`, which no anchor or
+   rotation signature can be confused with. Only then does the node commit to the key.
+3. `python tools/rf_rotate_keys.py rotate --kit KIT --new-kit NEXT` installs it with a
+   signed rotation anchor. `--new-device` names the roles of the following kit that are
+   held in a device too.
 
 ## Protocol
 
@@ -67,16 +106,14 @@ within 60 seconds is an error, and no anchor is written.
 
 ## Limits
 
-- **No real device tested.** RightsFrames has not been tested against any HSM or KMS.
-  The protocol is deliberately small so that a wrapper around a vendor's CLI or SDK
-  stays short. Test your wrapper against `tests/test_external_signer.py` before
+- **Tested against a software token, not hardware.** CI (`PKCS#11 signer on
+  SoftHSM2`) moves a ledger's Ed25519 key into a real PKCS#11 token (SoftHSM2) by a
+  signed rotation, signs anchors there and has the independent verifier accept them.
+  No hardware HSM or cloud KMS has been tested yet, and ML-DSA-65 over PKCS#11 is not
+  supported yet. Test your wrapper against `tests/test_external_signer.py` before
   using it in production.
 - **ML-DSA support varies.** Check that your device supports ML-DSA-65 with a context
   string, or an external-mu mode, before choosing it.
-- **No rotation yet.** Key rotation (`tools/rf_rotate_keys.py`) refuses to run while
-  an external signer is configured: the next keys would have to be generated in the
-  device, which the tool cannot do yet. Rotate with file keys first, then move the new
-  keys into the device.
 - **The device signs what the node asks.** Whoever controls the node can ask the
   device to sign. A device stops key theft, not misuse of the running node. Anchor
   pins and time-stamps held elsewhere still decide what is genuine.
