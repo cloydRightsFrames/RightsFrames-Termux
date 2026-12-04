@@ -62,7 +62,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-TOOL_VERSION = '1.1.1'
+TOOL_VERSION = '1.2.0'
 REPORT_SCHEMA = 'rf.buyer-check.v1'
 ROOT = Path(__file__).resolve().parents[1]
 PINS_NAME = 'node-pins.jsonl'
@@ -358,13 +358,16 @@ def check_proofs(git: Git, verifier, proofs: dict[str, str], pins: list[dict[str
                 problems.append(f'proofs/{name} does not verify: {exc}')
                 continue
             first, second = doc['first_anchor'], doc['second_anchor']
-            mismatch = _pins_disagree(by_seq[a], first, result['key_id']) or \
-                _pins_disagree(by_seq[b], second, result['key_id'])
+            # Each anchor is compared with its own signing key: with a key rotation in
+            # between, the two anchors of one proof are signed by different keys.
+            mismatch = _pins_disagree(by_seq[a], first) or _pins_disagree(by_seq[b], second)
             if mismatch:
                 problems.append(f'proofs/{name}: {mismatch}')
                 continue
             verified[(a, b)] = {
-                'name': name, 'key_id': result['key_id'], 'pq_key_id': result['pq_key_id'],
+                'name': name, 'first_key_id': first['key_id'], 'first_pq_key_id': first['pq_key_id'],
+                'key_id': second['key_id'], 'pq_key_id': second['pq_key_id'],
+                'key_rotations': result.get('key_rotation_anchors', []),
                 'first_created_at': first['created_at'], 'second_created_at': second['created_at'],
                 'first_tree_size': result['first_tree_size'],
                 'second_tree_size': result['second_tree_size'],
@@ -381,8 +384,8 @@ def check_proofs(git: Git, verifier, proofs: dict[str, str], pins: list[dict[str
     return verified
 
 
-def _pins_disagree(pin: dict[str, Any], anchor: dict[str, Any], key_id: str) -> str | None:
-    seq = anchor['seq']
+def _pins_disagree(pin: dict[str, Any], anchor: dict[str, Any]) -> str | None:
+    seq, key_id = anchor['seq'], anchor['key_id']
     if 'key_id' in pin and pin['key_id'] != key_id:
         return f'pin {seq} names key {pin["key_id"]}, the signed anchor uses {key_id}'
     if 'ledger_count' in pin and pin['ledger_count'] != anchor['ledger_count']:
@@ -450,14 +453,17 @@ def check_chain(pins: list[dict[str, Any]], verified: dict[tuple[int, int], dict
     for before, after in zip(days, days[1:]):
         streak = streak + 1 if (after - before).days == 1 else 1
         best = max(best, streak)
-    keys = sorted({(i['key_id'], i['pq_key_id']) for i in verified.values()})
+    keys = {(i[f'{side}key_id'], i[f'{side}pq_key_id']) for i in verified.values() for side in ('first_', '')}
+    newest = verified[max(verified, key=lambda pair: pair[1])]
+    rotations = sorted({seq for i in verified.values() for seq in i['key_rotations']})
     record.update({
         'longest_run': length, 'run_first_anchor': run_pairs[0][0], 'run_last_anchor': run_pairs[-1][1],
         'current_run': current[1] if current else 0, 'days_covered': len(days),
         'first_day': days[0].isoformat(), 'last_day': days[-1].isoformat(), 'span_days': span,
         'longest_daily_streak': best, 'ledger_entries_start': infos[0]['first_tree_size'],
         'ledger_entries_end': infos[-1]['second_tree_size'],
-        'key_id': keys[-1][0], 'pq_key_id': keys[-1][1], 'key_sets': len(keys)})
+        'key_id': newest['key_id'], 'pq_key_id': newest['pq_key_id'], 'key_sets': len(keys),
+        'key_rotation_anchors': rotations})
     details = []
     gaps = [f'#{a} to #{b}' for (a, b), flag in zip(pairs, flags) if not flag]
     before = sum(1 for flag in flags[:start] if not flag)
@@ -468,7 +474,10 @@ def check_chain(pins: list[dict[str, Any]], verified: dict[tuple[int, int], dict
                           'hybrid signing)' if before == len(gaps) else ''))
     if not current:
         details.append('the newest pin is not linked to the one before it yet')
-    if len(keys) > 1:
+    if rotations:
+        details.append(f'signing keys rotated at anchor(s) {_span(rotations)}; each rotation was '
+                       'verified to follow from the keys before it')
+    elif len(keys) > 1:
         details.append(f'{len(keys)} different signing key sets across the proofs')
     status = 'pass' if current and length == current[1] else 'warn'
     report.add('chain', status,

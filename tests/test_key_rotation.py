@@ -447,3 +447,18 @@ def test_a_consistency_proof_from_a_v4_anchor_warns_that_it_cannot_see_the_commi
     report = verifier.verify_consistency(_proof(tmp_path, chain, 1, 3, k[0]))
     assert any('predates next-key commitments' in w for w in report['warnings'])
     assert verifier.verify_bundle(str(chain.bundle(tmp_path / 'b.zip', k[1])))['key_rotations'] == 1
+
+
+@pytest.mark.parametrize('field, value', [('pq_key_id', 'mldsa65:' + '0' * 30 + '\ud800' + '0' * 33),
+                                          ('key_id', '\ud800'), ('pq_key_id', 12)])
+def test_a_v5_anchor_with_a_hostile_key_id_is_rejected_cleanly(tmp_path, k, field, value):
+    """Found by fuzzing: the self-commitment check hashed the key id before it was validated."""
+    chain = Chain(_ledger(2))
+    anchor = chain.add(k[0], 2, commit=k[1])
+    anchor[field] = value
+    path = tmp_path / 'hostile.json'
+    path.write_text(json.dumps({'schema': 'rf.consistency.v1', 'first_anchor': anchor, 'second_anchor': anchor,
+                                'consistency_path': [], 'signing_key_pem': k[0].pems()[0].decode(),
+                                'pq_signing_key_pem': k[0].pems()[1].decode()}), encoding='utf-8')
+    with pytest.raises(verifier.VerificationError):
+        verifier.verify_consistency(str(path))

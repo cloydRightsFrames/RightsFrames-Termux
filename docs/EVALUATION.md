@@ -152,8 +152,17 @@ Strict flags for auditors:
   process's memory) can rewrite history consistently; only anchor pins held
   elsewhere detect it. Hardware-backed keys (HSM, TPM, Android Keystore) are
   not supported: ML-DSA-65 is not yet available in them.
-- **Key rotation.** A ledger is bound to one Ed25519 and one ML-DSA-65 key
-  pair; there is no signed key-rotation record yet.
+- **Key rotation** (`rf.anchor.v5`, `tools/rf_rotate_keys.py`). Anchors commit
+  in advance to the next key pair, which the owner keeps off the node. A
+  rotation installs those keys and is signed by the new keys and, when
+  planned, by the old ones. If the current keys are stolen, the thief cannot
+  rotate to keys of their own, and the owner can still rotate without the
+  stolen keys (recovery).
+  - Limit: until the rotation, the thief can still sign anchors and fork the
+    record from the last anchor they saw. Anchor pins held elsewhere decide
+    which fork is genuine, as they do today.
+  - Limit: ledgers that have not prepared next keys can rotate only with the
+    old keys' signatures. The verifier warns about such rotations.
 - **Post-quantum scope.** ML-DSA-65 protects anchor signatures. Entry and
   anchor hashing use SHA-256, which keeps a large margin against known quantum
   attacks. Ledgers anchored before upgrading stay Ed25519-only until the first

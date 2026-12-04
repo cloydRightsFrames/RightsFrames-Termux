@@ -1,7 +1,7 @@
 """Build rf.receipt.v1 single-entry inclusion receipts from a RightsFrames data directory.
 
 A receipt proves that one ledger entry, exactly as shown, is entry `id` of the ledger
-committed to by a hybrid-signed (Ed25519 + ML-DSA-65) rf.anchor.v4 anchor, using an
+committed to by a hybrid-signed (Ed25519 + ML-DSA-65) rf.anchor.v4 or v5 anchor, using an
 RFC 9162 Merkle inclusion path of ceil(log2 N) hashes. It discloses no other entry, so
 a single record can be handed to a regulator, court or counterparty without exposing
 the rest of the ledger. Verify with:
@@ -25,18 +25,21 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 try:  # imported as core.rf_receipt (package) or as rf_receipt (core/ on sys.path)
     from . import rf_merkle as _merkle
+    from . import rf_rotation as _rotation
 except ImportError:
     import rf_merkle as _merkle  # type: ignore[no-redef]
+    import rf_rotation as _rotation  # type: ignore[no-redef]
 
 RECEIPT_SCHEMA = 'rf.receipt.v1'
 ANCHOR_SCHEMA_V4 = 'rf.anchor.v4'
+MERKLE_SCHEMAS = (ANCHOR_SCHEMA_V4, _rotation.ANCHOR_SCHEMA_V5)
 PUBLIC_KEY_NAME = 'signing_key.pub.pem'
 PQ_PUBLIC_KEY_NAME = 'signing_key_mldsa65.pub.pem'
 MAX_ANCHOR_LINE_BYTES = 65536
 
 
 class ReceiptUnavailable(ValueError):
-    """No anchor can prove this entry yet (for example, it is after the newest v4 anchor)."""
+    """No anchor can prove this entry yet (for example, it is after the newest Merkle anchor)."""
 
 
 def _read_anchors(path: Path) -> list[dict[str, Any]]:
@@ -68,23 +71,39 @@ def _select_anchor(anchors: list[dict[str, Any]], entry_id: int,
         if not 1 <= anchor_seq <= len(anchors):
             raise LookupError(f'anchor {anchor_seq} does not exist ({len(anchors)} anchors)')
         anchor = anchors[anchor_seq - 1]
-        if anchor.get('schema') != ANCHOR_SCHEMA_V4:
+        if anchor.get('schema') not in MERKLE_SCHEMAS:
             raise ReceiptUnavailable(f'anchor {anchor_seq} is {anchor.get("schema")}, not '
-                                     f'{ANCHOR_SCHEMA_V4}; it carries no Merkle commitment')
+                                     f'{ANCHOR_SCHEMA_V4} or later; it carries no Merkle commitment')
         if int(anchor['ledger_count']) < entry_id:
             raise ReceiptUnavailable(f'anchor {anchor_seq} covers entries 1..'
                                      f'{anchor["ledger_count"]}, not entry {entry_id}')
         return anchor
     for anchor in reversed(anchors):
-        if anchor.get('schema') == ANCHOR_SCHEMA_V4 and int(anchor['ledger_count']) >= entry_id:
+        if anchor.get('schema') in MERKLE_SCHEMAS and int(anchor['ledger_count']) >= entry_id:
             return anchor
-    raise ReceiptUnavailable(f'no {ANCHOR_SCHEMA_V4} anchor covers entry {entry_id} yet; '
+    raise ReceiptUnavailable(f'no {ANCHOR_SCHEMA_V4} or later anchor covers entry {entry_id} yet; '
                              'create an anchor first')
+
+
+def _period_pems(anchors: list[dict[str, Any]], anchor: dict[str, Any], node_pub: bytes,
+                 node_pq: bytes) -> tuple[bytes, bytes]:
+    """The public key PEMs of the key period that signed `anchor`."""
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+    ed, pq = serialization.load_pem_public_key(node_pub), serialization.load_pem_public_key(node_pq)
+    if not isinstance(ed, Ed25519PublicKey) or not isinstance(pq, MLDSA65PublicKey):
+        raise TypeError('the data directory public keys are not Ed25519 and ML-DSA-65')
+    return _rotation.keys_for(anchors, str(anchor.get('key_id')), str(anchor.get('pq_key_id')),
+                              (node_pub, node_pq), (_key_id('ed25519:', ed), _key_id('mldsa65:', pq)),
+                              anchor.get('seq'))
 
 
 def build_receipt(data_dir: str | Path, entry_id: int,
                   anchor_seq: int | None = None) -> dict[str, Any]:
-    """Return the rf.receipt.v1 document for `entry_id` against the newest (or given) v4 anchor."""
+    """Return the rf.receipt.v1 document for `entry_id` against the newest (or given) Merkle anchor.
+
+    The receipt carries the public keys of the key period that signed its anchor: the
+    node's keys, or an earlier period's keys taken from the rotation anchors.
+    """
     if not isinstance(entry_id, int) or isinstance(entry_id, bool) or entry_id < 1:
         raise ValueError('entry id must be a positive integer')
     data = Path(data_dir).resolve()
@@ -93,7 +112,8 @@ def build_receipt(data_dir: str | Path, entry_id: int,
     if not db_path.is_file():
         raise FileNotFoundError(f'ledger database not found: {db_path}')
 
-    anchor = _select_anchor(_read_anchors(data / 'anchors.jsonl'), entry_id, anchor_seq)
+    anchors = _read_anchors(data / 'anchors.jsonl')
+    anchor = _select_anchor(anchors, entry_id, anchor_seq)
     if not pub_path.is_file() or not pq_path.is_file():
         raise ReceiptUnavailable('receipts need both the Ed25519 and the ML-DSA-65 public keys')
     tree_size = int(anchor['ledger_count'])
@@ -119,8 +139,7 @@ def build_receipt(data_dir: str | Path, entry_id: int,
         raise ValueError(f'ledger does not match the Merkle root of anchor {anchor["seq"]}; '
                          'run integrity verification before issuing receipts')
 
-    pub_pem = pub_path.read_bytes()
-    pq_pem = pq_path.read_bytes()
+    pub_pem, pq_pem = _period_pems(anchors, anchor, pub_path.read_bytes(), pq_path.read_bytes())
     public_key = serialization.load_pem_public_key(pub_pem)
     if not isinstance(public_key, Ed25519PublicKey):
         raise TypeError('public key is not Ed25519')
@@ -130,7 +149,7 @@ def build_receipt(data_dir: str | Path, entry_id: int,
         raise TypeError('post-quantum public key is not ML-DSA-65')
     if _key_id('ed25519:', public_key) != anchor['key_id'] or \
             _key_id('mldsa65:', pq_key) != anchor['pq_key_id']:
-        raise ValueError(f'public keys in the data directory did not sign anchor {anchor["seq"]}')
+        raise ValueError(f'the public keys of its key period did not sign anchor {anchor["seq"]}')
 
     entry = {'id': int(entry_row[0]), 'ts': entry_row[1], 'entry_type': entry_row[2],
              'payload': entry_row[3], 'prev_hash': entry_row[4], 'entry_hash': entry_row[5]}

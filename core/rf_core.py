@@ -22,10 +22,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 try:  # imported as core.rf_core (package) or as rf_core (core/ on sys.path)
     from . import rf_keyseal as _keyseal
     from . import rf_merkle as _merkle
+    from . import rf_rotation as _rotation
     from .rf_filelock import exclusive_file_lock
 except ImportError:
     import rf_keyseal as _keyseal  # type: ignore[no-redef]
     import rf_merkle as _merkle  # type: ignore[no-redef]
+    import rf_rotation as _rotation  # type: ignore[no-redef]
     from rf_filelock import exclusive_file_lock
 
 DATA_DIR = Path(os.environ.get('RF_DATA_DIR', '/data')).absolute()
@@ -47,7 +49,9 @@ MAX_ANCHOR_CHAIN_LENGTH = 1000000
 ANCHOR_SCHEMA_V2 = 'rf.anchor.v2'
 ANCHOR_SCHEMA_V3 = 'rf.anchor.v3'
 ANCHOR_SCHEMA_V4 = 'rf.anchor.v4'
-HYBRID_SCHEMAS = (ANCHOR_SCHEMA_V3, ANCHOR_SCHEMA_V4)
+ANCHOR_SCHEMA_V5 = _rotation.ANCHOR_SCHEMA_V5
+HYBRID_SCHEMAS = (ANCHOR_SCHEMA_V3, ANCHOR_SCHEMA_V4, ANCHOR_SCHEMA_V5)
+MERKLE_SCHEMAS = (ANCHOR_SCHEMA_V4, ANCHOR_SCHEMA_V5)
 ANCHOR_CORE_LEGACY = ('schema', 'seq', 'created_at', 'ledger_count', 'ledger_head',
                       'prev_anchor_hash')
 ANCHOR_CORE_V2 = ANCHOR_CORE_LEGACY + ('key_id',)
@@ -55,6 +59,9 @@ ANCHOR_CORE_V3 = ANCHOR_CORE_V2 + ('pq_key_id',)
 # v4 = v3 + an RFC 9162 Merkle root over entry hashes 1..ledger_count, so a single
 # entry can be proven with an O(log n) inclusion receipt (rf.receipt.v1).
 ANCHOR_CORE_V4 = ANCHOR_CORE_V3 + ('merkle_root',)
+# v5 = v4 + a commitment to the NEXT key pair (pre-rotation); a key rotation anchor's
+# core also holds a `rotation` object. Rules: core/rf_rotation.py.
+ANCHOR_CORE_V5 = ANCHOR_CORE_V4 + ('next_key_digest',)
 
 # Post-quantum co-signature: ML-DSA-65 (NIST FIPS 204), domain-separated by
 # context string. v3 anchors are valid only if BOTH signatures verify, so an
@@ -63,10 +70,20 @@ PQ_ALGORITHM = 'ML-DSA-65'
 PQ_KEY_PREFIX = 'mldsa65:'
 PQ_SIGNATURE_CONTEXT = b'rf.anchor.v3'
 # Each hybrid schema signs under its own ML-DSA context string (its schema name).
-PQ_CONTEXTS = {ANCHOR_SCHEMA_V3: b'rf.anchor.v3', ANCHOR_SCHEMA_V4: b'rf.anchor.v4'}
+PQ_CONTEXTS = {ANCHOR_SCHEMA_V3: b'rf.anchor.v3', ANCHOR_SCHEMA_V4: b'rf.anchor.v4',
+               ANCHOR_SCHEMA_V5: b'rf.anchor.v5'}
 PQ_MODES = ('auto', 'on', 'off')
 PQ_PRIVATE_KEY_NAME = 'signing_key_mldsa65.pem'
 PQ_PUBLIC_KEY_NAME = 'signing_key_mldsa65.pub.pem'
+
+# Key rotation. A rotation kit is a directory holding a prepared next key pair (private
+# keys sealed under RF_KEY_PASSPHRASE when set); keep it OFF the node, so stealing the
+# node's keys does not also steal the keys that can rotate past them. next_key.json in
+# the data directory names the prepared pair (public ids only) until anchors commit to it.
+NEXT_KEY_NAME = 'next_key.json'
+NEXT_KEY_SCHEMA = 'rf.next-key.v1'
+KIT_MANIFEST_NAME = 'rf-next-key.json'
+KIT_FILES = ('signing_key.pem', 'signing_key.pub.pem', PQ_PRIVATE_KEY_NAME, PQ_PUBLIC_KEY_NAME)
 
 
 def _secure_directory() -> None:
@@ -748,6 +765,75 @@ def _check_extends_newest_anchor(rows: list[tuple[Any, ...]], anchors: list[dict
                          f'({previous_created}); correct the clock before anchoring')
 
 
+def next_key_path() -> Path:
+    return DATA_DIR / NEXT_KEY_NAME
+
+
+def _commitment_in_force(anchors: list[dict[str, Any]]) -> tuple[str | None, int | None]:
+    """The next-key commitment of the current key period and the anchor that made it."""
+    commitment: str | None = None
+    since: int | None = None
+    for index, anchor in enumerate(anchors, 1):
+        if _rotation.is_rotation(anchor):
+            commitment, since = None, None
+        if anchor.get('schema') == ANCHOR_SCHEMA_V5 and commitment is None:
+            commitment, since = anchor.get('next_key_digest'), index
+    return commitment, since
+
+
+def _read_next_key() -> dict[str, Any] | None:
+    path = next_key_path()
+    if not path.exists():
+        return None
+    try:
+        record = json.loads(path.read_text(encoding='utf-8'))
+    except ValueError as exc:
+        raise ValueError(f'{NEXT_KEY_NAME} is not JSON') from exc
+    if (not isinstance(record, dict) or record.get('schema') != NEXT_KEY_SCHEMA
+            or not isinstance(record.get('key_id'), str)
+            or not isinstance(record.get('pq_key_id'), str)
+            or record.get('next_key_digest') != _rotation.next_key_digest(record['key_id'],
+                                                                          record['pq_key_id'])):
+        raise ValueError(f'{NEXT_KEY_NAME} is malformed')
+    return record
+
+
+def _check_node_keys_sign_newest(anchors: list[dict[str, Any]], key_id: str,
+                                 pq_signer: tuple[Any, str] | None) -> None:
+    """The node's keys must be the keys of the newest anchor's key period."""
+    if not anchors:
+        return
+    newest = anchors[-1]
+    if ('key_id' in newest and newest.get('key_id') != key_id) or (
+            pq_signer is not None and 'pq_key_id' in newest
+            and newest.get('pq_key_id') != pq_signer[1]):
+        raise ValueError(f'the node keys did not sign anchor {len(anchors)}; if a key rotation '
+                         'was interrupted, finish it: tools/rf_rotate_keys.py rotate --kit KIT')
+
+
+def _next_commitment(anchors: list[dict[str, Any]], key_id: str,
+                     pq_signer: tuple[Any, str] | None) -> str | None:
+    """The next_key_digest the new anchor must carry, or None for a v4 anchor.
+
+    Within a key period the commitment is the one its first v5 anchor made. A period
+    without one starts committing as soon as next keys are prepared (next_key.json).
+    """
+    commitment, since = _commitment_in_force(anchors)
+    staged = _read_next_key()
+    if commitment is None and staged is not None:
+        commitment = staged['next_key_digest']
+    elif commitment is not None and staged is not None and staged['next_key_digest'] != commitment:
+        raise ValueError(f'{NEXT_KEY_NAME} names other keys than the next keys committed at '
+                         f'anchor {since}; a key period cannot change its commitment')
+    if commitment is None:
+        return None
+    if pq_signer is None:
+        raise ValueError('next-key commitments (rf.anchor.v5) need post-quantum signing')
+    if commitment == _rotation.next_key_digest(key_id, pq_signer[1]):
+        raise ValueError('the prepared next keys are the current keys')
+    return commitment
+
+
 def create_anchor() -> dict[str, Any]:
     private, public, key_id = load_or_create_keypair()
     init_db()
@@ -765,6 +851,8 @@ def create_anchor() -> dict[str, Any]:
         created_at = _utc_now()
         _check_extends_newest_anchor(rows, anchors, created_at)
         pq_signer = _select_pq_signer(anchors)
+        _check_node_keys_sign_newest(anchors, key_id, pq_signer)
+        commitment = _next_commitment(anchors, key_id, pq_signer)
         previous_anchor_hash = (
             anchors[-1]['anchor_hash'] if anchors else '0' * 64
         )
@@ -784,9 +872,11 @@ def create_anchor() -> dict[str, Any]:
             'key_id': key_id,
         }
         if pq_signer is not None:
-            core['schema'] = ANCHOR_SCHEMA_V4
+            core['schema'] = ANCHOR_SCHEMA_V5 if commitment else ANCHOR_SCHEMA_V4
             core['pq_key_id'] = pq_signer[1]
             core['merkle_root'] = _merkle.merkle_root(str(item[5]) for item in rows)
+            if commitment:
+                core['next_key_digest'] = commitment
 
         anchor_hash = _canonical_anchor_hash(core)
         signed = anchor_hash.encode('ascii')
@@ -843,6 +933,39 @@ def verify_existing_ledger() -> tuple[tuple[bool, str], tuple[bool, str]]:
         return chain, _verify_anchor_records(anchors, key_id, conn, public_key)
 
 
+def _anchor_fields(anchor: dict[str, Any]) -> tuple[tuple[str, ...], set[str]]:
+    """The hashed core fields and the signature fields an anchor of its schema must have."""
+    schema = anchor.get('schema')
+    if 'key_id' not in anchor:
+        return ANCHOR_CORE_LEGACY, {'anchor_hash', 'signature'}
+    if schema == ANCHOR_SCHEMA_V5:
+        rotating = 'rotation' in anchor
+        planned = rotating and isinstance(anchor['rotation'], dict) and \
+            anchor['rotation'].get('mode') == 'planned'
+        return (ANCHOR_CORE_V5 + (('rotation',) if rotating else ()),
+                {'anchor_hash', 'signature', 'pq_signature'}
+                | (set(_rotation.ROTATION_SIGNATURES) if planned else set()))
+    if schema == ANCHOR_SCHEMA_V4:
+        return ANCHOR_CORE_V4, {'anchor_hash', 'signature', 'pq_signature'}
+    if schema == ANCHOR_SCHEMA_V3:
+        return ANCHOR_CORE_V3, {'anchor_hash', 'signature', 'pq_signature'}
+    return ANCHOR_CORE_V2, {'anchor_hash', 'signature'}
+
+
+def _period_public_keys(anchors: list[dict[str, Any]]) -> dict[str, Any]:
+    """Public key objects of every earlier key period, from the rotation anchors."""
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+    keys: dict[str, Any] = {}
+    for anchor in anchors:
+        if _rotation.is_rotation(anchor):
+            parsed = _rotation.parse_rotation(anchor)
+            keys[parsed['key_id']] = Ed25519PublicKey.from_public_bytes(parsed['ed_raw'])
+            keys[parsed['prev_key_id']] = Ed25519PublicKey.from_public_bytes(parsed['prev_ed_raw'])
+            keys[parsed['pq_key_id']] = MLDSA65PublicKey.from_public_bytes(parsed['pq_raw'])
+            keys[parsed['prev_pq_key_id']] = MLDSA65PublicKey.from_public_bytes(parsed['prev_pq_raw'])
+    return keys
+
+
 def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
                            snapshot: sqlite3.Connection | None = None,
                            public_key: Ed25519PublicKey | None = None) -> tuple[bool, str]:
@@ -851,9 +974,33 @@ def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
     previous_created = ''
     seen_pq = False
     seen_merkle = False
-    pq_public: tuple[Any, str] | None = None
     ledger_heads: list[str] = []
     merkle_claims: dict[int, list[tuple[int, str]]] = {}
+
+    # The node's keys are the keys of the newest key period; earlier periods' public keys
+    # come from the rotation anchors, which carry them.
+    node_pq: tuple[Any, str] | None = None
+    first_hybrid = next((i for i, a in enumerate(anchors, 1)
+                         if isinstance(a, dict) and a.get('schema') in HYBRID_SCHEMAS), None)
+    if first_hybrid is not None:
+        try:
+            node_pq = load_pq_public_key()
+        except Exception:
+            return False, 'post-quantum verification unavailable'
+        if node_pq is None:
+            return False, f'post-quantum public key missing for anchor {first_hybrid}'
+    try:
+        period_keys = _period_public_keys(anchors)
+        periods = _rotation.KeyPeriods.for_log(anchors, current_key_id,
+                                               node_pq[1] if node_pq else None)
+    except _rotation.RotationError as exc:
+        return False, str(exc)
+    except Exception:
+        return False, 'anchor verification initialization failed'
+    if public_key is not None:
+        period_keys[current_key_id] = public_key
+    if node_pq is not None:
+        period_keys[node_pq[1]] = node_pq[0]
 
     for index, anchor in enumerate(anchors, 1):
         try:
@@ -888,7 +1035,7 @@ def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
         legacy = 'key_id' not in anchor
         schema = anchor.get('schema')
         hybrid = schema in HYBRID_SCHEMAS
-        merkle = schema == ANCHOR_SCHEMA_V4
+        merkle = schema in MERKLE_SCHEMAS
 
         if legacy and hybrid:
             return False, f'anchor {index} claims {schema} without a key identity'
@@ -897,15 +1044,22 @@ def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
         if seen_merkle and not merkle:
             return False, f'merkle commitment downgrade at anchor {index}'
 
+        fields, signatures = _anchor_fields(anchor)
+        if not legacy and set(anchor) - set(fields) - signatures:
+            return False, f'anchor {index} has unexpected fields'
+        try:
+            periods.anchor(anchor, index)
+        except _rotation.RotationError as exc:
+            return False, str(exc)
+        key_id, pq_key_id = periods.key_id, periods.pq_key_id
+
         try:
             if legacy:
                 core = {key: anchor[key] for key in ANCHOR_CORE_LEGACY}
                 expected_hash = _legacy_anchor_hash(core)
             else:
-                if anchor.get('key_id') != current_key_id:
+                if anchor.get('key_id') != key_id:
                     return False, f'key identity mismatch at anchor {index}'
-                fields = (ANCHOR_CORE_V4 if merkle else
-                          ANCHOR_CORE_V3 if hybrid else ANCHOR_CORE_V2)
                 core = {key: anchor[key] for key in fields}
                 expected_hash = _canonical_anchor_hash(core)
                 if merkle:
@@ -921,34 +1075,36 @@ def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
             return False, f'anchor hash mismatch at {index}'
 
         try:
-            if public_key is None:
-                public_key = serialization.load_pem_public_key(PUBLIC_KEY_PATH.read_bytes())
-            public_key.verify(signature, anchor_hash.encode('ascii'))
+            if key_id not in period_keys:
+                # The node's own Ed25519 key, loaded on first use.
+                if key_id != current_key_id:
+                    raise LookupError(key_id)
+                period_keys[key_id] = serialization.load_pem_public_key(PUBLIC_KEY_PATH.read_bytes())
+            period_keys[key_id].verify(signature, anchor_hash.encode('ascii'))
         except Exception:
             return False, f'anchor signature invalid at {index}'
 
         if hybrid:
-            if pq_public is None:
-                try:
-                    pq_public = load_pq_public_key()
-                except Exception:
-                    return False, 'post-quantum verification unavailable'
-                if pq_public is None:
-                    return False, f'post-quantum public key missing for anchor {index}'
-            if anchor.get('pq_key_id') != pq_public[1]:
+            if anchor.get('pq_key_id') != pq_key_id or pq_key_id not in period_keys:
                 return False, f'post-quantum key identity mismatch at anchor {index}'
             try:
                 pq_signature = _b64_canonical(anchor['pq_signature'])
-                pq_public[0].verify(pq_signature, anchor_hash.encode('ascii'),
-                                    PQ_CONTEXTS[schema])
+                period_keys[pq_key_id].verify(pq_signature, anchor_hash.encode('ascii'),
+                                              PQ_CONTEXTS[schema])
             except Exception:
                 return False, f'post-quantum signature invalid at anchor {index}'
             seen_pq = True
             seen_merkle = seen_merkle or merkle
+        periods.signed(hybrid)
 
         previous_anchor_hash = anchor_hash
         previous_ledger_count = ledger_count
         previous_created = created
+
+    if periods.rotations and (periods.key_id, periods.pq_key_id) != (
+            current_key_id, node_pq[1] if node_pq else None):
+        return False, ('the node keys are not the keys of the newest key period; if a key '
+                       'rotation was interrupted, finish it: tools/rf_rotate_keys.py rotate --kit KIT')
 
     try:
         with (contextlib.nullcontext(snapshot) if snapshot is not None
@@ -1011,6 +1167,244 @@ def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
             return False, 'ledger head differs from latest anchor'
 
     return True, f'verified {len(anchors)} anchors'
+
+
+def _write_kit_file(directory: Path, name: str, data: bytes) -> None:
+    """Create one file of a rotation kit: mode 0600, never overwriting, fsynced."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(directory / name, flags, 0o600)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _kit_directory(kit_dir: str | Path) -> Path:
+    path = Path(kit_dir).absolute()
+    if path.resolve() == DATA_DIR.resolve():
+        raise ValueError('a rotation kit must not be the data directory itself; keep it off the node')
+    return path
+
+
+def _generate_kit(kit_dir: str | Path) -> dict[str, Any]:
+    """Generate a next key pair into a new rotation kit directory; return its ids."""
+    mldsa = _pq_module()
+    if mldsa is None:
+        raise ValueError('key rotation needs ML-DSA-65, which this cryptography build lacks')
+    path = _kit_directory(kit_dir)
+    path.mkdir(mode=stat.S_IRWXU, parents=True, exist_ok=True)
+    if any((path / name).exists() for name in (KIT_MANIFEST_NAME, *KIT_FILES)):
+        raise ValueError(f'{path} already holds a rotation kit; use an empty directory')
+    ed, pq = Ed25519PrivateKey.generate(), mldsa.MLDSA65PrivateKey.generate()
+    ed_raw = ed.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    key_id, pq_key_id = _key_id(ed_raw), _pq_key_id(_pq_raw(pq.public_key()))
+    spki = serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    passphrase = _keyseal.passphrase_from_env()
+    record = {'schema': NEXT_KEY_SCHEMA, 'key_id': key_id, 'pq_key_id': pq_key_id,
+              'next_key_digest': _rotation.next_key_digest(key_id, pq_key_id),
+              'created_at': _utc_now()}
+    _write_kit_file(path, 'signing_key.pem', _keyseal.serialize_private_key(ed, 'ed25519', passphrase))
+    _write_kit_file(path, PQ_PRIVATE_KEY_NAME, _keyseal.serialize_private_key(pq, 'mldsa65', passphrase))
+    _write_kit_file(path, 'signing_key.pub.pem', ed.public_key().public_bytes(*spki))
+    _write_kit_file(path, PQ_PUBLIC_KEY_NAME, pq.public_key().public_bytes(*spki))
+    _write_kit_file(path, KIT_MANIFEST_NAME, (_canonical_json(record) + '\n').encode('utf-8'))
+    return record
+
+
+def _read_kit(kit_dir: str | Path) -> dict[str, Any]:
+    """Load a rotation kit: its private keys must match its public keys and its manifest."""
+    mldsa = _pq_module()
+    if mldsa is None:
+        raise ValueError('key rotation needs ML-DSA-65, which this cryptography build lacks')
+    path = _kit_directory(kit_dir)
+    try:
+        record = json.loads((path / KIT_MANIFEST_NAME).read_text(encoding='utf-8'))
+        ed = _load_private_key_file(path / 'signing_key.pem', 'ed25519')
+        pq = _load_private_key_file(path / PQ_PRIVATE_KEY_NAME, 'mldsa65')
+    except FileNotFoundError as exc:
+        raise ValueError(f'{path} is not a complete rotation kit: {exc.filename} is missing') from exc
+    if not isinstance(ed, Ed25519PrivateKey) or not isinstance(pq, mldsa.MLDSA65PrivateKey):
+        raise ValueError(f'{path} holds keys of the wrong type')
+    ed_raw = ed.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    pq_raw = _pq_raw(pq.public_key())
+    key_id, pq_key_id = _key_id(ed_raw), _pq_key_id(pq_raw)
+    if not isinstance(record, dict) or (record.get('key_id'), record.get('pq_key_id')) != (key_id, pq_key_id):
+        raise ValueError(f'{path}: the private keys do not match {KIT_MANIFEST_NAME}')
+    return {'path': path, 'ed': ed, 'pq': pq, 'ed_raw': ed_raw, 'pq_raw': pq_raw,
+            'key_id': key_id, 'pq_key_id': pq_key_id,
+            'next_key_digest': _rotation.next_key_digest(key_id, pq_key_id)}
+
+
+def _node_public_ids() -> tuple[bytes, str, tuple[Any, str] | None]:
+    public = serialization.load_pem_public_key(PUBLIC_KEY_PATH.read_bytes())
+    if not isinstance(public, Ed25519PublicKey):
+        raise TypeError('the node public key is not Ed25519')
+    raw = public.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return raw, _key_id(raw), load_pq_public_key()
+
+
+def _install_kit(kit: dict[str, Any]) -> None:
+    """Make a kit's keys the node's keys. Idempotent, so an interrupted install can rerun.
+
+    Private keys first, then public keys, then the key id file, so a matching key id
+    file means the whole install finished.
+    """
+    spki = serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    _store_private_key(PRIVATE_KEY_PATH, kit['ed'], 'ed25519')
+    _store_private_key(pq_private_key_path(), kit['pq'], 'mldsa65')
+    _atomic_write(PUBLIC_KEY_PATH, kit['ed'].public_key().public_bytes(*spki), 0o600)
+    _atomic_write(pq_public_key_path(), kit['pq'].public_key().public_bytes(*spki), 0o600)
+    _write_text_atomic(KEY_ID_PATH, kit['key_id'] + '\n', 0o600)
+    _SEALED_KEY_CACHE.clear()
+    next_key_path().unlink(missing_ok=True)  # the log holds the commitment from now on
+
+
+def prepare_next_keys(kit_dir: str | Path, replace: bool = False) -> dict[str, Any]:
+    """Generate the next key pair into `kit_dir` and commit to it from the next anchor on.
+
+    For a key period without a commitment yet (every ledger before rf.anchor.v5). After
+    the first rotation each rotation prepares its own successor, so this is not needed
+    again. Move the kit off the node once it is written.
+    """
+    _secure_directory()
+    with _anchor_lock():
+        anchors = _read_anchors()
+        commitment, since = _commitment_in_force(anchors)
+        if commitment is not None:
+            raise ValueError(f'the next keys were committed at anchor {since}; rotate to them '
+                             '(tools/rf_rotate_keys.py rotate) instead of preparing others')
+        staged = _read_next_key()
+        if staged is not None and not replace:
+            raise ValueError(f'next keys {staged["key_id"]} are already prepared; no anchor has '
+                             'committed to them yet, so they can still be replaced (--replace)')
+        record = _generate_kit(kit_dir)
+        _write_text_atomic(next_key_path(), _canonical_json(record) + '\n', 0o600)
+    return {'status': 'prepared', 'kit': str(_kit_directory(kit_dir)), **record}
+
+
+def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
+                recovery: bool = False) -> dict[str, Any]:
+    """Rotate the node to the keys in `kit_dir`, committing to a new kit in `new_kit_dir`.
+
+    planned (default): the rotation anchor is signed by the new keys AND the current
+    keys. recovery: the current keys are lost or stolen, so only the new keys sign, and
+    the kit must hold exactly the keys the current period committed to.
+
+    The rotation anchor is appended first (the commit point), then the kit's keys are
+    installed. If installation is interrupted, rerun with the same kit: it finishes it.
+    """
+    mode = 'recovery' if recovery else 'planned'
+    kit = _read_kit(kit_dir)
+    init_db()
+    with _anchor_lock():
+        anchors = _read_anchors()
+        if not anchors:
+            raise ValueError('the ledger has no anchors yet; create one before rotating keys')
+        node_ed_raw, node_key_id, node_pq = _node_public_ids()
+        newest = anchors[-1]
+        kit_ids = (kit['key_id'], kit['pq_key_id'])
+        if _rotation.is_rotation(newest) and (newest.get('key_id'), newest.get('pq_key_id')) == kit_ids:
+            installed = (node_key_id, node_pq[1] if node_pq else None) == kit_ids and \
+                KEY_ID_PATH.exists() and KEY_ID_PATH.read_text(encoding='utf-8').strip() == kit['key_id']
+            if not installed:
+                _install_kit(kit)
+            return {'status': 'already installed' if installed else 'resumed',
+                    'seq': len(anchors), 'key_id': kit['key_id'], 'pq_key_id': kit['pq_key_id']}
+        if node_pq is None:
+            raise ValueError('key rotation needs a post-quantum (hybrid) ledger')
+        ok, reason = _verify_anchor_records(anchors, node_key_id)
+        if not ok:
+            raise ValueError(f'refusing to rotate the keys of a ledger that does not verify: {reason}')
+        periods = _rotation.KeyPeriods.for_log(anchors, node_key_id, node_pq[1])
+        for index, anchor in enumerate(anchors, 1):
+            periods.anchor(anchor, index)
+            periods.signed(anchor.get('schema') in HYBRID_SCHEMAS)
+        if newest.get('schema') not in HYBRID_SCHEMAS:
+            raise ValueError('the newest anchor has no post-quantum signature; create a hybrid anchor first')
+        if kit['key_id'] in periods.used or kit['pq_key_id'] in periods.used:
+            raise ValueError('the kit holds a key this ledger has used before')
+        if periods.commitment is not None and kit['next_key_digest'] != periods.commitment:
+            raise ValueError(f'the kit is not the key pair committed at anchor {periods.committed_at}; '
+                             'rotate to the committed kit')
+        if periods.commitment is None and recovery:
+            raise ValueError('a recovery rotation needs next keys committed in advance, and this '
+                             'key period has none')
+        if new_kit_dir is None:
+            raise ValueError('a rotation commits to the keys after it: give a new kit directory')
+        if _kit_directory(new_kit_dir).resolve() == kit['path'].resolve():
+            raise ValueError('the new kit directory must differ from the kit being installed')
+        if not recovery:
+            current_ed = _load_private_key_file(PRIVATE_KEY_PATH, 'ed25519')
+            current_pq = _load_private_key_file(pq_private_key_path(), 'mldsa65')
+            if current_ed.public_key().public_bytes(serialization.Encoding.Raw,
+                                                    serialization.PublicFormat.Raw) != node_ed_raw \
+                    or _pq_key_id(_pq_raw(current_pq.public_key())) != node_pq[1]:
+                raise ValueError('the node private keys do not match its public keys')
+
+        rows = _ledger_snapshot()
+        ok, reason = _check_chain_rows(rows)
+        if not ok:
+            raise ValueError(f'ledger verification failed: {reason}')
+        created_at = _utc_now()
+        _check_extends_newest_anchor(rows, anchors, created_at)
+        following = _generate_kit(new_kit_dir)
+        core = {
+            'schema': ANCHOR_SCHEMA_V5, 'seq': len(anchors) + 1, 'created_at': created_at,
+            'ledger_count': int(rows[-1][0]) if rows else 0,
+            'ledger_head': str(rows[-1][5]) if rows else '0' * 64,
+            'prev_anchor_hash': newest['anchor_hash'],
+            'key_id': kit['key_id'], 'pq_key_id': kit['pq_key_id'],
+            'merkle_root': _merkle.merkle_root(str(item[5]) for item in rows),
+            'next_key_digest': following['next_key_digest'],
+            'rotation': {
+                'mode': mode, 'prev_key_id': node_key_id, 'prev_pq_key_id': node_pq[1],
+                'prev_public_key': base64.b64encode(node_ed_raw).decode('ascii'),
+                'prev_pq_public_key': base64.b64encode(_pq_raw(node_pq[0])).decode('ascii'),
+                'prev_next_key_digest': periods.commitment,
+                'public_key': base64.b64encode(kit['ed_raw']).decode('ascii'),
+                'pq_public_key': base64.b64encode(kit['pq_raw']).decode('ascii'),
+            },
+        }
+        anchor_hash = _canonical_anchor_hash(core)
+        signed = anchor_hash.encode('ascii')
+        anchor = {**core, 'anchor_hash': anchor_hash,
+                  'signature': base64.b64encode(kit['ed'].sign(signed)).decode('ascii'),
+                  'pq_signature': base64.b64encode(
+                      kit['pq'].sign(signed, PQ_CONTEXTS[ANCHOR_SCHEMA_V5])).decode('ascii')}
+        if not recovery:
+            anchor['rotation_signature'] = base64.b64encode(
+                current_ed.sign(_rotation.ROTATION_ED25519_PREFIX + signed)).decode('ascii')
+            anchor['rotation_pq_signature'] = base64.b64encode(
+                current_pq.sign(signed, _rotation.ROTATION_CONTEXT)).decode('ascii')
+        periods.anchor(anchor, core['seq'])  # self-check against the rotation rules
+        _append_anchor_line(anchor)
+        _install_kit(kit)
+    return {'status': 'rotated', 'mode': mode, 'seq': core['seq'], 'anchor_hash': anchor_hash,
+            'previous_key_id': node_key_id, 'previous_pq_key_id': node_pq[1],
+            'key_id': kit['key_id'], 'pq_key_id': kit['pq_key_id'],
+            'committed_in_advance': periods.rotations[-1]['committed'],
+            'next_key_digest': following['next_key_digest'], 'new_kit': str(_kit_directory(new_kit_dir))}
+
+
+def key_status() -> dict[str, Any]:
+    """Public key-rotation status: keys in force, the commitment, rotations so far."""
+    anchors = _read_anchors()
+    _, node_key_id, node_pq = _node_public_ids()
+    commitment, since = _commitment_in_force(anchors)
+    staged = _read_next_key()
+    rotations = []
+    for index, anchor in enumerate(anchors, 1):
+        if _rotation.is_rotation(anchor):
+            rotations.append({'seq': index, 'mode': anchor['rotation'].get('mode'),
+                              'key_id': anchor.get('key_id'), 'pq_key_id': anchor.get('pq_key_id'),
+                              'committed_in_advance': anchor['rotation'].get('prev_next_key_digest') is not None})
+    newest = anchors[-1] if anchors else {}
+    pending = bool(anchors) and 'key_id' in newest and newest.get('key_id') != node_key_id
+    return {'key_id': node_key_id, 'pq_key_id': node_pq[1] if node_pq else None,
+            'next_key_digest': commitment, 'committed_at_anchor': since,
+            'prepared_next_key_id': staged['key_id'] if staged else None,
+            'rotations': rotations, 'install_pending': pending}
 
 
 def repair_anchor_log() -> dict[str, Any]:

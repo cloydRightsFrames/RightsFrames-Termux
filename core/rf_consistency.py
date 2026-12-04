@@ -1,6 +1,7 @@
 """Build rf.consistency.v1 append-only proofs between two anchors of a RightsFrames ledger.
 
-A consistency proof shows that the ledger signed by a later rf.anchor.v4 anchor is the
+A consistency proof shows that the ledger signed by a later Merkle anchor (rf.anchor.v4
+or v5) is the
 ledger signed by an earlier one with entries appended: no entry the earlier anchor
 covered was edited, removed or reordered. It is an RFC 9162 Merkle consistency path of
 at most about 2*log2(N) hashes between the two signed Merkle roots and discloses no
@@ -12,6 +13,10 @@ review can check everything written since without being given the records. Verif
 Read-only: opens the ledger database read-only and reads PUBLIC keys only; never a
 private key. Refuses to emit a proof that would not verify (self-check of both Merkle
 roots, the path and the key identities against the two anchors).
+
+If the keys were rotated between the two anchors, the proof carries the first anchor's
+keys and `rotations`: every rotation anchor in between, through which the verifier
+follows the keys to those that signed the second anchor.
 """
 from __future__ import annotations
 
@@ -26,11 +31,14 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 try:  # imported as core.rf_consistency (package) or as rf_consistency (core/ on sys.path)
     from . import rf_merkle as _merkle
+    from . import rf_rotation as _rotation
 except ImportError:
     import rf_merkle as _merkle  # type: ignore[no-redef]
+    import rf_rotation as _rotation  # type: ignore[no-redef]
 
 CONSISTENCY_SCHEMA = 'rf.consistency.v1'
 ANCHOR_SCHEMA_V4 = 'rf.anchor.v4'
+MERKLE_SCHEMAS = (ANCHOR_SCHEMA_V4, _rotation.ANCHOR_SCHEMA_V5)
 PUBLIC_KEY_NAME = 'signing_key.pub.pem'
 PQ_PUBLIC_KEY_NAME = 'signing_key_mldsa65.pub.pem'
 MAX_ANCHOR_LINE_BYTES = 65536
@@ -73,9 +81,9 @@ def _merkle_anchor(anchors: list[dict[str, Any]], seq: int) -> dict[str, Any]:
     if seq > len(anchors):
         raise LookupError(f'anchor {seq} does not exist ({len(anchors)} anchors)')
     anchor = anchors[seq - 1]
-    if anchor.get('schema') != ANCHOR_SCHEMA_V4:
+    if anchor.get('schema') not in MERKLE_SCHEMAS:
         raise ConsistencyUnavailable(f'anchor {seq} is {anchor.get("schema")}, not '
-                                     f'{ANCHOR_SCHEMA_V4}; it carries no Merkle commitment')
+                                     f'{ANCHOR_SCHEMA_V4} or later; it carries no Merkle commitment')
     count, root = anchor.get('ledger_count'), anchor.get('merkle_root')
     if not isinstance(count, int) or isinstance(count, bool) or count < 0 \
             or not isinstance(root, str) or anchor.get('seq') != seq:
@@ -128,26 +136,36 @@ def build_consistency_proof(data_dir: str | Path, first_seq: int,
             raise ValueError(f'ledger does not match the Merkle root of anchor {anchor["seq"]}; '
                              'run integrity verification before issuing consistency proofs')
 
-    pub_pem = pub_path.read_bytes()
-    pq_pem = pq_path.read_bytes()
-    public_key = serialization.load_pem_public_key(pub_pem)
-    if not isinstance(public_key, Ed25519PublicKey):
-        raise TypeError('public key is not Ed25519')
+    node_pub, node_pq = pub_path.read_bytes(), pq_path.read_bytes()
     from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
-    pq_key = serialization.load_pem_public_key(pq_pem)
-    if not isinstance(pq_key, MLDSA65PublicKey):
+    node_ed_key = serialization.load_pem_public_key(node_pub)
+    node_pq_key = serialization.load_pem_public_key(node_pq)
+    if not isinstance(node_ed_key, Ed25519PublicKey):
+        raise TypeError('public key is not Ed25519')
+    if not isinstance(node_pq_key, MLDSA65PublicKey):
         raise TypeError('post-quantum public key is not ML-DSA-65')
-    key_id, pq_key_id = _key_id('ed25519:', public_key), _key_id('mldsa65:', pq_key)
-    for anchor in (first, second):
-        if key_id != anchor.get('key_id') or pq_key_id != anchor.get('pq_key_id'):
-            raise ValueError(
-                f'public keys in the data directory did not sign anchor {anchor["seq"]}')
+    node_ids = (_key_id('ed25519:', node_ed_key), _key_id('mldsa65:', node_pq_key))
+    # The proof carries the first anchor's keys; the rotations in between lead the
+    # verifier from them to the keys of the second anchor.
+    pub_pem, pq_pem = _rotation.keys_for(anchors, str(first.get('key_id')), str(first.get('pq_key_id')),
+                                         (node_pub, node_pq), node_ids, first_seq)
+    rotations = [a for a in anchors[first_seq:second_seq - 1] if _rotation.is_rotation(a)]
+    expected = (first.get('key_id'), first.get('pq_key_id'))
+    for anchor in rotations + ([second] if _rotation.is_rotation(second) else []):
+        parsed = _rotation.parse_rotation(anchor)
+        if (parsed['prev_key_id'], parsed['prev_pq_key_id']) != expected:
+            raise ValueError(f'rotation anchor {anchor["seq"]} does not follow from the keys before it; '
+                             'run integrity verification')
+        expected = (parsed['key_id'], parsed['pq_key_id'])
+    if expected != (second.get('key_id'), second.get('pq_key_id')):
+        raise ValueError(f'the keys of anchor {second_seq} do not follow from anchor {first_seq}; '
+                         'run integrity verification')
 
     path = _merkle.consistency_path(hashes, first_size)
     if not _merkle.verify_consistency(first_size, second_size, path,
                                       first['merkle_root'], second['merkle_root']):
         raise ValueError('consistency path self-check failed; run integrity verification')
-    return {
+    proof = {
         'schema': CONSISTENCY_SCHEMA,
         'first_anchor': first,
         'second_anchor': second,
@@ -155,6 +173,9 @@ def build_consistency_proof(data_dir: str | Path, first_seq: int,
         'signing_key_pem': pub_pem.decode('ascii'),
         'pq_signing_key_pem': pq_pem.decode('ascii'),
     }
+    if rotations:
+        proof['rotations'] = rotations
+    return proof
 
 
 def canonical_proof(proof: dict[str, Any]) -> bytes:

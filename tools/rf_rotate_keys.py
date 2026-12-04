@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Rotate a RightsFrames node's signing keys with pre-committed next keys (rf.anchor.v5).
+
+  status   keys in force, the next-key commitment, rotations so far.
+  prepare  generate the NEXT key pair into a kit directory. From the next anchor on,
+           every anchor commits to it. Move the kit OFF the node (offline media, a
+           safe, a second site): whoever steals the node's keys then still cannot
+           rotate the ledger, and the owner can.
+  rotate   install the committed kit's keys with a signed rotation anchor. It also
+           commits to the keys after it (a new kit in --new-kit). Planned by default:
+           the current keys co-sign. --recovery when the current keys are lost or
+           stolen: only the committed kit can then rotate.
+
+    python tools/rf_rotate_keys.py --data-dir /data status
+    python tools/rf_rotate_keys.py --data-dir /data prepare --kit /media/usb/rf-kit-1
+    python tools/rf_rotate_keys.py --data-dir /data rotate --kit /media/usb/rf-kit-1 \
+        --new-kit /media/usb/rf-kit-2 [--recovery]
+
+Kits hold private keys. They are sealed under RF_KEY_PASSPHRASE when it is set, as the
+node's keys are. If a rotation is interrupted after its anchor was written, run the
+same rotate command again: it finishes installing the keys. The tool verifies the
+ledger before and after, and exits non-zero unless both pass.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description='Signed key rotation for a RightsFrames node.')
+    parser.add_argument('--data-dir', default=os.environ.get('RF_DATA_DIR'))
+    sub = parser.add_subparsers(dest='command', required=True)
+    sub.add_parser('status', help='show keys, commitment and rotations')
+    prepare = sub.add_parser('prepare', help='generate and commit to the next key pair')
+    prepare.add_argument('--kit', required=True, help='new, empty directory for the next key pair')
+    prepare.add_argument('--replace', action='store_true',
+                         help='replace prepared next keys that no anchor has committed to yet')
+    rotate = sub.add_parser('rotate', help='rotate to the committed key pair')
+    rotate.add_argument('--kit', required=True, help='the kit committed to (from prepare or the last rotation)')
+    rotate.add_argument('--new-kit', help='new, empty directory for the key pair after this one')
+    rotate.add_argument('--recovery', action='store_true',
+                        help='the current keys are lost or stolen: rotate without them')
+    args = parser.parse_args(argv)
+    if not args.data_dir:
+        parser.error('--data-dir or RF_DATA_DIR is required')
+    data_dir = Path(args.data_dir).resolve()
+    if not (data_dir / 'ledger.db').is_file():
+        print(f'rf-rotate-keys: no ledger.db in {data_dir}', file=sys.stderr)
+        return 1
+    # rf_core resolves its data directory at import time.
+    os.environ['RF_DATA_DIR'] = str(data_dir)
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from core import rf_core
+
+    try:
+        if args.command == 'status':
+            result = rf_core.key_status()
+        elif args.command == 'prepare':
+            result = rf_core.prepare_next_keys(args.kit, replace=args.replace)
+        else:
+            result = rf_core.rotate_keys(args.kit, args.new_kit, recovery=args.recovery)
+    except (OSError, ValueError, TypeError) as exc:
+        print(f'rf-rotate-keys: {exc}', file=sys.stderr)
+        return 1
+    chain_ok, chain_reason = rf_core.verify_chain()
+    anchors_ok, anchors_reason = rf_core.verify_anchors()
+    result['chain'], result['anchors'] = chain_reason, anchors_reason
+    print(json.dumps(result, indent=2, sort_keys=True))
+    if args.command == 'rotate' and result.get('status') in ('rotated', 'resumed'):
+        print(f'rf-rotate-keys: the node now signs with {result["key_id"]}. Move the new kit off '
+              'the node, update key pins to the new key ids, and delete the used kit once '
+              'this node has a verified backup.', file=sys.stderr)
+    elif args.command == 'prepare':
+        print(f'rf-rotate-keys: next keys {result["key_id"]} prepared. Move {result["kit"]} off '
+              'the node; the next anchor commits to it.', file=sys.stderr)
+    return 0 if chain_ok and anchors_ok else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

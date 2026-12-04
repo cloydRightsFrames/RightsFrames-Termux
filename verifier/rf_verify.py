@@ -582,8 +582,10 @@ def _check_anchor(anchor: dict[str, Any], index: int, public_key: Ed25519PublicK
         if created < previous_ts:
             _fail(f'anchor time regressed at {index}')
     rotation = _rotation(anchor, index) if rotating else None
-    if committing and isinstance(anchor.get('pq_key_id'), str) and \
-            anchor['next_key_digest'] == next_key_digest(anchor['key_id'], anchor['pq_key_id']):
+    # Only well-formed key ids can be hashed; any other id fails the key check below.
+    if committing and isinstance(anchor.get('key_id'), str) and _KEY_ID.match(anchor['key_id']) \
+            and isinstance(anchor.get('pq_key_id'), str) and _PQ_KEY_ID.match(anchor['pq_key_id']) \
+            and anchor['next_key_digest'] == next_key_digest(anchor['key_id'], anchor['pq_key_id']):
         _fail(f'anchor {index} commits to its own keys as the next keys')
     core = {name: anchor[name] for name in core_keys}
     try:

@@ -30,7 +30,11 @@ could recover it) re-signs rewritten history, and a downgrade strips the
 ML-DSA-65 signatures; both are rejected without any anchor pin. Four
 single-entry receipt checks close the run: an honest receipt verifies, and an
 edited entry, a quantum-forged receipt and an attacker ledger's receipt are
-rejected. Exit status 0 means every expectation held. See [docs/EVALUATION.md](docs/EVALUATION.md) for the
+rejected. Three key-rotation checks follow: a node that committed to its next
+keys rotates to them and verifies against a pin of its first key, and a thief
+holding the stolen keys who rotates the ledger to keys of their own is rejected,
+whether the forged rotation is planned or a recovery. Exit status 0 means every
+expectation held. See [docs/EVALUATION.md](docs/EVALUATION.md) for the
 threat model, verification paths, and known limitations.
 
 ## Check the Live Record (one command)
@@ -101,6 +105,7 @@ described — with the test scripts included in this repo.
 | ML-DSA-65 co-signature (`rf.anchor.v3`, `rf.anchor.v4`) | Forgery by an attacker who can break or steal Ed25519 | Both signatures must verify; downgrade is rejected |
 | RFC 9162 Merkle root in every hybrid anchor (`rf.anchor.v4`) | Proving one entry without exposing the others | O(log n) inclusion receipt, `rf_verify.py --receipt` |
 | RFC 9162 consistency proof between two anchors (`rf.consistency.v1`) | History rewritten behind an anchor someone already pinned | O(log n) append-only proof with no entries in it, `rf_verify.py --consistency` |
+| Signed key rotation with pre-committed next keys (`rf.anchor.v5`) | Stolen signing keys used to take over the record; moving the record to new keys or a new owner | Each rotation must install the keys committed in advance and follow from the keys before it; a recovery rotation needs no old key |
 | Signing keys sealed at rest (`rf.sealed-key.v1`) | Key theft from disks, backups and copies of the data directory | Argon2id/scrypt + AES-256-GCM; `RF_REQUIRE_SEALED_KEYS=1` fails closed |
 | RFC 3161 time-stamps of each daily anchor from independent authorities | A record built later and backdated, even by someone holding the keys | `verifier/rf_timestamp.py`: CMS signature, RFC 3161 rules and the chain to pinned authority roots, checked at the authority's signing time |
 
@@ -136,6 +141,21 @@ from now on. Each review therefore starts from the pin the last one ended with, 
 receipt against the newer anchor is then checked against a pin the reviewer derived
 rather than one the operator supplied. A ledger rewritten by someone holding both
 signing keys cannot be made consistent with a pin taken before the rewrite.
+
+## Rotate Signing Keys Without Breaking the Record
+
+Every anchor can commit to the NEXT key pair, which the owner keeps off the node.
+A rotation installs those keys with a signed rotation anchor, so the record
+continues unbroken under new keys: after a suspected compromise, on a schedule,
+or for a new owner. Auditors keep their old pins.
+
+    python tools/rf_rotate_keys.py --data-dir /data prepare --kit /media/usb/rf-kit-1
+    python tools/rf_rotate_keys.py --data-dir /data rotate --kit /media/usb/rf-kit-1 --new-kit /media/usb/rf-kit-2
+    python tools/rf_rotate_keys.py --data-dir /data status
+
+If the node's keys are stolen, the thief cannot rotate to keys of their own, because
+the committed keys are not theirs. The owner rotates past them with `--recovery`,
+without the stolen keys. Format and rules: [docs/EVIDENCE-BUNDLE-SPEC.md](docs/EVIDENCE-BUNDLE-SPEC.md#key-rotation-rfanchorv5).
 
 ## Signing Keys Sealed at Rest
 

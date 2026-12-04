@@ -488,7 +488,7 @@ export_proofs() {
   elif ((rc == 0 && ${pairs:-0} == 0)); then
     note "proofs" "first pin; the first proof is published with the next one"
   elif ((rc == 0 && ${not_hybrid:-0} > 0)); then
-    warn "proofs" "the newest anchors are not hybrid (rf.anchor.v4); no proof to publish"
+    warn "proofs" "the newest anchors are not hybrid (rf.anchor.v4 or later); no proof to publish"
   fi
 }
 

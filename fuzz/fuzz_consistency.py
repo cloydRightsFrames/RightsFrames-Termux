@@ -46,6 +46,17 @@ def _swap_anchors(doc: Any, _rng: random.Random) -> None:
         doc['first_anchor'], doc['second_anchor'] = doc['second_anchor'], doc['first_anchor']
 
 
+def _genuine_ledger(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """The genuine ledger (plain or rotated) whose anchor the accepted proof starts from."""
+    first = doc.get('first_anchor')
+    for anchors in (WORLD.anchors, WORLD.rotated_anchors):
+        seq = first.get('seq') if isinstance(first, dict) else None
+        if isinstance(seq, int) and not isinstance(seq, bool) and 1 <= seq <= len(anchors) \
+                and _harness.exact(first) == _harness.exact(anchors[seq - 1]):
+            return anchors
+    return WORLD.anchors  # anchor_at below reports the forgery
+
+
 def test_one_input(data: bytes) -> None:
     pins = PIN_MODES[len(data) % len(PIN_MODES)]
     try:
@@ -53,8 +64,11 @@ def test_one_input(data: bytes) -> None:
     except rf_verify.VerificationError:
         return
     doc = json.loads(data)
-    first = _harness.anchor_at(WORLD.anchors, doc.get('first_anchor'), 'first anchor')
-    second = _harness.anchor_at(WORLD.anchors, doc.get('second_anchor'), 'second anchor')
+    anchors = _genuine_ledger(doc)
+    first = _harness.anchor_at(anchors, doc.get('first_anchor'), 'first anchor')
+    second = _harness.anchor_at(anchors, doc.get('second_anchor'), 'second anchor')
+    for rotation in doc.get('rotations', []):
+        _harness.anchor_at(anchors, rotation, 'rotation anchor')
     if first['seq'] >= second['seq']:
         raise AssertionError(f'verifier accepted a proof from anchor {first["seq"]} to {second["seq"]}')
     expected = ('VERIFIED', first['anchor_hash'], second['anchor_hash'],
@@ -65,5 +79,5 @@ def test_one_input(data: bytes) -> None:
 
 
 if __name__ == '__main__':
-    _harness.run(test_one_input, [_harness.dumps(proof) for proof in WORLD.proofs],
+    _harness.run(test_one_input, [_harness.dumps(proof) for proof in WORLD.proofs + WORLD.rotated_proofs],
                  _harness.JsonMutator(fixups=(_rehash_anchors, _swap_anchors)))

@@ -254,6 +254,29 @@ def test_an_honest_record_verifies_and_the_report_says_what_was_checked(buyer, g
     assert '<script' not in page and 'http://' not in page and 'https://' not in page
 
 
+def test_a_key_rotation_mid_record_verifies_and_is_reported(tmp_path):
+    """The node prepares next keys, then rotates between two daily pins (anchor 3)."""
+    node = Node(tmp_path / 'node')
+    node.day()
+    rotate = ['tools/rf_rotate_keys.py', '--data-dir', str(node.data)]
+    node.python(*rotate, 'prepare', '--kit', str(tmp_path / 'kit1'))
+    node.day()
+    node.python(*rotate, 'rotate', '--kit', str(tmp_path / 'kit1'), '--new-kit', str(tmp_path / 'kit2'))
+    node.day()
+    node.day()
+    buyer = Buyer(tmp_path, node.bare)
+    proc = buyer.check()
+    assert proc.returncode == 0, proc.out
+    report = buyer.report()
+    assert report['verdict'] == 'VERIFIED'
+    record = report['record']
+    assert record['key_rotation_anchors'] == [3] and record['key_sets'] == 2
+    pins = [json.loads(line) for line in node.pins.read_text(encoding='utf-8').splitlines()]
+    assert record['key_id'] == pins[-1]['key_id'] != pins[0]['key_id']
+    chain = next(c for c in report['checks'] if c['name'] == 'chain')
+    assert any('signing keys rotated at anchor(s) #3' in d for d in chain['details'])
+
+
 def test_since_passes_when_the_branch_only_grew(published, tmp_path):
     node_dir = tmp_path / 'node'
     node = Node(node_dir)
