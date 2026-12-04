@@ -8,6 +8,7 @@ Termux:API, crontab and termux-services are stand-ins on PATH.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -170,7 +171,7 @@ fi
         return [json.loads(line)['seq'] for line in self.pins.read_text().splitlines() if line.strip()]
 
     def entry_types(self) -> list[str]:
-        with sqlite3.connect(self.data / 'ledger.db') as conn:
+        with contextlib.closing(sqlite3.connect(self.data / 'ledger.db')) as conn:
             return [row[0] for row in conn.execute('SELECT entry_type FROM ledger_entries ORDER BY id')]
 
     def status(self) -> dict:
@@ -269,7 +270,7 @@ def test_a_missing_pins_file_is_restored_from_github(phone):
 
 def test_a_tampered_ledger_stops_the_run_before_anchoring(phone):
     assert phone.run().returncode == 0
-    with sqlite3.connect(phone.data / 'ledger.db') as conn:
+    with contextlib.closing(sqlite3.connect(phone.data / 'ledger.db')) as conn, conn:
         # Canonical JSON, so only the hash chain can catch it.
         conn.execute('UPDATE ledger_entries SET payload = ? WHERE id = 2',
                      (json.dumps({'n': 99}, sort_keys=True, separators=(',', ':')),))
