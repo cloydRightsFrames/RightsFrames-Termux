@@ -2,14 +2,16 @@
 """Check the RightsFrames node's published record in one command, and write a report.
 
 The Termux node publishes to the rf-node-pins branch once a day (termux/rf-daily.sh):
-a pin for each signed ledger anchor, and the append-only proof between each two
-consecutive pins. This tool fetches that branch and checks, offline and with the
-project's independent verifier (verifier/rf_verify.py), that:
+a pin for each signed ledger anchor, the append-only proof between each two
+consecutive pins, and RFC 3161 time-stamps of each anchor from independent
+time-stamping authorities. This tool fetches that branch and checks, offline and with
+the project's independent verifiers (verifier/rf_verify.py, verifier/rf_timestamp.py),
+that:
 
   history  the branch was only ever appended to: one root, no merges, each commit's
            pins file starts with the previous commit's byte for byte, and no
-           published proof was ever changed or removed (with --since: the commit
-           you checked last time is still in the history)
+           published proof or time-stamp was ever changed or removed (with --since:
+           the commit you checked last time is still in the history)
   pins     the pins file is well formed, with increasing anchor numbers
   proofs   every proof verifies pinned to BOTH of its anchors: both hybrid-signed
            (Ed25519 + ML-DSA-65) under the same keys, the RFC 9162 consistency path
@@ -17,6 +19,12 @@ project's independent verifier (verifier/rf_verify.py), that:
            signed anchors (key, ledger size, time)
   chain    consecutive pins are linked by proofs: how long the unbroken run is, and
            how many calendar days its signed anchor times cover
+  timestamps
+           every time-stamp token verifies over its pin's anchor hash and chains to
+           a pinned authority root (--tsa-roots, default verifier/tsa-roots.pem);
+           the days the authorities, not the node, vouch for; anchors whose token
+           came long after their signed time (their signed time is unconfirmed: a
+           backdated record shows up here)
   github   (best effort, needs the network) GitHub's public rules API shows the
            branch refuses deletion and non-fast-forward pushes
   demo     tools/rf_demo.py builds a fresh ledger and every tampering attack on it
@@ -27,7 +35,8 @@ default). No ledger entry is needed or disclosed. On Windows, tools/rf-buyer-che
 sets up Python and runs this.
 
     python tools/rf_buyer_check.py [--since COMMIT] [--skip-demo] [--skip-github]
-        [--no-fetch] [--repo DIR] [--remote NAME] [--branch NAME] [--out-dir DIR] [--json]
+        [--no-fetch] [--repo DIR] [--remote NAME] [--branch NAME] [--tsa-roots PEM]
+        [--out-dir DIR] [--json]
 
 Verdict: VERIFIED, FAILED (a check failed: the record does not verify), or NOTHING TO
 VERIFY YET (no check failed, but no append-only proof is published yet).
@@ -51,11 +60,17 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-TOOL_VERSION = '1.0.0'
+TOOL_VERSION = '1.1.0'
 REPORT_SCHEMA = 'rf.buyer-check.v1'
 ROOT = Path(__file__).resolve().parents[1]
 PINS_NAME = 'node-pins.jsonl'
 PROOF_NAME = re.compile(r'^(\d{8})-(\d{8})\.json\Z')
+TOKEN_NAME = re.compile(r'^(\d{8})-([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)\.tst\Z')
+PUBLISHED_DIRS = ('proofs', 'timestamps')  # files there are published once, never changed
+# A token within this long after its anchor's signed time confirms that time.
+ON_TIME = dt.timedelta(hours=1)
+# How far the node's clock may run ahead of a time-stamping authority's.
+CLOCK_SKEW = dt.timedelta(minutes=5)
 HEX64 = re.compile(r'^[0-9a-f]{64}\Z')
 GITHUB_URL = re.compile(r'github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/*\Z')
 ATTACK_FREE = 0  # rf_demo expectations with expected_exit 0 are honest inputs, not attacks
@@ -65,8 +80,10 @@ GITHUB_BRANCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]*\Z')
 
 # One caveat per paragraph.
 CAVEATS = [' '.join(paragraph.split()) for paragraph in """
-Anchor times are signed by the node, but the node sets its own clock. They show when
-the node says each anchor was made, not an independent timestamp.
+Anchor times are signed by the node, which sets its own clock. Only the RFC 3161
+time-stamps are independent: each shows its anchor existed no later than the time an
+outside authority signed. That rests on trusting those authorities, and revocation of
+their certificates is not checked.
 
 Each proof shows the ledger was only appended to between two anchors. It does not
 disclose or judge what the entries say.
@@ -84,9 +101,8 @@ class CheckError(Exception):
     """The check could not run (exit 2)."""
 
 
-def _load_verifier():
-    name = 'rf_verify_buyer'
-    spec = importlib.util.spec_from_file_location(name, ROOT / 'verifier' / 'rf_verify.py')
+def _load_verifier(name: str = 'rf_verify_buyer', file: str = 'rf_verify.py'):
+    spec = importlib.util.spec_from_file_location(name, ROOT / 'verifier' / file)
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -205,25 +221,27 @@ def check_history(git: Git, tip: str, since: str | None, report: Report) -> dict
         problems.append(f'merge commit {c["sha"][:12]}; the branch must be linear')
 
     pins_versions: list[tuple[str, str]] = []  # (commit, blob)
-    proofs: dict[str, str] = {}
+    published: dict[str, dict[str, str]] = {d: {} for d in PUBLISHED_DIRS}
+    what = {'proofs': 'proof', 'timestamps': 'time-stamp'}
     others: set[str] = set()
     for c in commits:
         for status, path, _old, new in c['changes']:
+            top, _, name = path.partition('/')
             if path == PINS_NAME:
                 if status == 'D':
                     problems.append(f'commit {c["sha"][:12]} deletes {PINS_NAME}')
                 else:
                     pins_versions.append((c['sha'], new))
-            elif path.startswith('proofs/'):
-                name = path[len('proofs/'):]
-                if status == 'A' and name not in proofs:
-                    proofs[name] = new
+            elif top in published and name:
+                files = published[top]
+                if status == 'A' and name not in files:
+                    files[name] = new
                 elif status == 'D':
-                    problems.append(f'commit {c["sha"][:12]} removes published proof {name}')
-                    proofs.pop(name, None)
+                    problems.append(f'commit {c["sha"][:12]} removes published {what[top]} {name}')
+                    files.pop(name, None)
                 else:
-                    problems.append(f'commit {c["sha"][:12]} changes published proof {name}')
-                    proofs[name] = new
+                    problems.append(f'commit {c["sha"][:12]} changes published {what[top]} {name}')
+                    files[name] = new
             elif path != 'README.md':
                 others.add(path)
     if not pins_versions:
@@ -260,9 +278,10 @@ def check_history(git: Git, tip: str, since: str | None, report: Report) -> dict
         first, last = commits[0]['date'][:10], commits[-1]['date'][:10]
         report.add('history', 'pass',
                    f'{len(commits)} commit(s), {first} to {last}, one root, linear: pins only '
-                   'appended, no published proof changed or removed', details)
+                   'appended, no published proof or time-stamp changed or removed', details)
     final_pins = blobs[pins_versions[-1][1]] if pins_versions else b''
-    return {'commits': len(commits), 'pins_blob': final_pins, 'proofs': proofs,
+    return {'commits': len(commits), 'pins_blob': final_pins, 'proofs': published['proofs'],
+            'timestamps': published['timestamps'],
             'first_commit': commits[0]['sha'] if commits else None}
 
 
@@ -381,8 +400,29 @@ def _runs(flags: list[bool]) -> list[tuple[int, int]]:
     return runs
 
 
+def _time(stamp: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(stamp.replace('Z', '+00:00')).astimezone(dt.timezone.utc)
+
+
 def _day(stamp: str) -> dt.date:
-    return dt.datetime.fromisoformat(stamp.replace('Z', '+00:00')).astimezone(dt.timezone.utc).date()
+    return _time(stamp).date()
+
+
+def _span(seqs: list[int]) -> str:
+    """'#1, #3 to #5' for [1, 3, 4, 5]."""
+    parts, start = [], None
+    for index, seq in enumerate(seqs):
+        if start is None:
+            start = seq
+        if index + 1 == len(seqs) or seqs[index + 1] != seq + 1:
+            parts.append(f'#{start}' if start == seq else f'#{start} to #{seq}')
+            start = None
+    return ', '.join(parts)
+
+
+def _duration(delta: dt.timedelta) -> str:
+    hours = delta.total_seconds() / 3600
+    return f'{hours / 24:.1f} days' if hours >= 48 else f'{hours:.1f} hours'
 
 
 def check_chain(pins: list[dict[str, Any]], verified: dict[tuple[int, int], dict[str, Any]],
@@ -436,6 +476,112 @@ def check_chain(pins: list[dict[str, Any]], verified: dict[tuple[int, int], dict
                f'longest daily streak {best}',
                [] if len(days) == span else [f'{span - len(days)} day(s) in that span have no anchor'])
     return record
+
+
+def check_timestamps(git: Git, ts_verifier, roots, tokens: dict[str, str], pins: list[dict[str, Any]],
+                     record: dict[str, Any], report: Report) -> None:
+    """Verify every published RFC 3161 token over its pin's anchor hash, and say which
+    anchor times the authorities confirm."""
+    by_seq = {p['seq']: p for p in pins}
+    stamped: dict[int, dict[str, Any]] = {}  # seq -> earliest authority time and hosts
+    problems: list[str] = []
+    blobs = git.blobs(list(tokens.values()))
+    for name in sorted(tokens):
+        match = TOKEN_NAME.match(name)
+        if not match:
+            problems.append(f'timestamps/{name} is not a time-stamp file name')
+            continue
+        seq, host = int(match.group(1)), match.group(2)
+        if seq not in by_seq:
+            problems.append(f'timestamps/{name}: anchor {seq} is not pinned')
+            continue
+        try:
+            result = ts_verifier.verify_token(blobs[tokens[name]],
+                                              bytes.fromhex(by_seq[seq]['anchor_hash']), roots)
+        except ts_verifier.TimestampError as exc:
+            problems.append(f'timestamps/{name} does not verify: {exc}')
+            continue
+        when = _time(result['gen_time'])
+        entry = stamped.setdefault(seq, {'time': when, 'hosts': []})
+        entry['time'] = min(entry['time'], when)
+        entry['hosts'].append(host)
+    if problems:
+        report.add('timestamps', 'fail', problems[0], problems[1:])
+        return
+    if not tokens:
+        report.add('timestamps', 'warn', 'no independent time-stamps published yet: anchor times rest '
+                   'on the node\'s clock alone (rf-daily 1.2.0 or later publishes them)')
+        return
+
+    # When the token came, relative to the anchor's own signed time.
+    on_time, late, ahead, unknown = [], [], [], []
+    worst = dt.timedelta(0)
+    for seq, entry in sorted(stamped.items()):
+        signed = by_seq[seq].get('anchor_created_at')
+        if not isinstance(signed, str):
+            unknown.append(seq)
+            continue
+        try:
+            delay = entry['time'] - _time(signed)
+        except ValueError:
+            unknown.append(seq)
+            continue
+        if delay < -CLOCK_SKEW:
+            ahead.append(seq)
+        elif delay > ON_TIME:
+            late.append(seq)
+            worst = max(worst, delay)
+        else:
+            on_time.append(seq)
+    first_on_time = on_time[0] if on_time else None
+    backfilled = [s for s in late if first_on_time is not None and s < first_on_time]
+    late_after = [s for s in late if s not in backfilled]
+    missing_after = [p['seq'] for p in pins if first_on_time is not None
+                     and p['seq'] > first_on_time and p['seq'] not in stamped]
+
+    hosts = sorted({h for entry in stamped.values() for h in entry['hosts']})
+    days = sorted({entry['time'].date() for entry in stamped.values()})
+    run = range(record.get('run_first_anchor', 0), record.get('run_last_anchor', -1) + 1)
+    run_days = sorted({stamped[s]['time'].date() for s in run if s in stamped})
+    record.update({
+        'timestamp_tokens': len(tokens), 'timestamped_pins': len(stamped), 'tsa_hosts': hosts,
+        'timestamped_on_time': len(on_time), 'timestamped_late': len(late),
+        'independent_days': len(days), 'independent_first_day': days[0].isoformat(),
+        'independent_last_day': days[-1].isoformat()})
+    if record.get('longest_run'):
+        record.update({'run_timestamped': sum(1 for s in run if s in stamped), 'run_anchors': len(run),
+                       'run_independent_days': len(run_days)})
+
+    details, warnings = [], []
+    newest = pins[-1]['seq'] if pins else None
+    if newest is not None and newest not in stamped:
+        warnings.append(f'the newest pin (#{newest}) has no time-stamp yet')
+    if stamped and not on_time:
+        warnings.append('no anchor was time-stamped within an hour of its signed time, so none of the '
+                        'signed times is independently confirmed (a record made, or backdated, '
+                        'all at once looks like this)')
+    if late_after:
+        warnings.append(f'anchor(s) {_span(late_after)} time-stamped up to {_duration(worst)} after '
+                        'their signed times: those signed times are not independently confirmed')
+    if missing_after:
+        warnings.append(f'anchor(s) {_span(missing_after)} have no time-stamp, though anchors before '
+                        'them do')
+    if ahead:
+        warnings.append(f'anchor(s) {_span(ahead)} claim a signed time after their time-stamp: the '
+                        'node\'s clock was ahead')
+    if backfilled:
+        details.append(f'anchor(s) {_span(backfilled)} were time-stamped later, when time-stamping '
+                       'began; the token still bounds when each existed')
+    if unknown:
+        details.append(f'pin(s) {_span(unknown)} carry no signed time to compare with')
+    unstamped = [p['seq'] for p in pins if p['seq'] not in stamped and p['seq'] not in missing_after
+                 and p['seq'] != newest]
+    if unstamped:
+        details.append(f'pin(s) {_span(unstamped)} have no time-stamp (made before time-stamping began)')
+    summary = (f'{len(tokens)} token(s) from {", ".join(hosts)} verify for {len(stamped)} of {len(pins)} '
+               f'pin(s); the authorities vouch for {len(days)} day(s), {days[0]} to {days[-1]}; '
+               f'{len(on_time)} anchor time(s) independently confirmed')
+    report.add('timestamps', 'warn' if warnings else 'pass', summary, warnings + details)
 
 
 def https_only_opener() -> urllib.request.OpenerDirector:
@@ -511,9 +657,16 @@ def headline(record: dict[str, Any], verdict: str) -> str:
                 'cannot be verified. Check again after the node\'s next daily run.')
     if record.get('longest_run'):
         days = record['days_covered']
+        stamps = ''
+        if record.get('run_timestamped'):
+            independent = record['run_independent_days']
+            share = ('' if record['run_timestamped'] == record['run_anchors']
+                     else f' ({record["run_timestamped"]} of {record["run_anchors"]} anchors)')
+            stamps = (f', independently time-stamped on {independent} '
+                      f'day{"" if independent == 1 else "s"}{share}')
         return (f'{record["longest_run"]} consecutive append-only proofs verify '
                 f'(anchors #{record["run_first_anchor"]} to #{record["run_last_anchor"]}, signed on '
-                f'{days} day{"" if days == 1 else "s"}), hybrid Ed25519 + ML-DSA-65, no rewrites.')
+                f'{days} day{"" if days == 1 else "s"}{stamps}), hybrid Ed25519 + ML-DSA-65, no rewrites.')
     return 'The published record verifies.'
 
 
@@ -529,7 +682,8 @@ def write_html(path: Path, data: dict[str, Any]) -> None:
                     f'{"<ul>" + details + "</ul>" if details else ""}</td></tr>')
     stats = []
     for label, key in (('Proofs verified', 'proofs_verified'), ('Longest unbroken run', 'longest_run'),
-                       ('Days covered', 'days_covered'), ('Pins', 'pins'),
+                       ('Days covered', 'days_covered'),
+                       ('Independently time-stamped days', 'independent_days'), ('Pins', 'pins'),
                        ('Ledger entries (latest)', 'ledger_entries_end')):
         if record.get(key) is not None:
             stats.append(f'<div class="stat"><div class="n">{e(str(record[key]))}</div>'
@@ -589,8 +743,8 @@ pre {{ background:var(--card); border:1px solid var(--line); border-radius:10px;
 <h2>What this does not show</h2><ul>{caveats}</ul>
 <h2>Check again later</h2><p>Run this to confirm nothing published up to now was rewritten in between:</p>
 <pre>{e(data['next_check'])}</pre>
-<p class="dim">rf-buyer-check {e(data['tool_version'])}. Verified offline with verifier/rf_verify.py; no ledger
-entry was needed or disclosed.</p>
+<p class="dim">rf-buyer-check {e(data['tool_version'])}. Verified offline with verifier/rf_verify.py and
+verifier/rf_timestamp.py; no ledger entry was needed or disclosed.</p>
 </main></body></html>
 """
     path.write_text(page, encoding='utf-8')
@@ -606,6 +760,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--no-fetch', action='store_true', help='check the copy already fetched')
     parser.add_argument('--skip-demo', action='store_true', help='do not run tools/rf_demo.py')
     parser.add_argument('--skip-github', action='store_true', help='do not ask GitHub for the branch rules')
+    parser.add_argument('--tsa-roots', help='pinned time-stamping authority roots, PEM '
+                        '(default: verifier/tsa-roots.pem)')
     parser.add_argument('--out-dir', help='report directory (default: <repo>/.rf-buyer-check)')
     parser.add_argument('--json', action='store_true', help='print the JSON report instead of a summary')
     parser.add_argument('--rerun', default='python tools/rf_buyer_check.py --since',
@@ -622,11 +778,17 @@ def main(argv: list[str] | None = None) -> int:
         if git.text('rev-parse', '--is-inside-work-tree', check=False) != 'true':
             raise CheckError(f'{repo} is not a git checkout')
         verifier = _load_verifier()
+        ts_verifier = _load_verifier('rf_timestamp_buyer', 'rf_timestamp.py')
+        try:
+            tsa_roots = ts_verifier.load_roots(args.tsa_roots)
+        except (OSError, ValueError, ts_verifier.TimestampError) as exc:
+            raise CheckError(f'cannot read the TSA roots: {exc}') from None
         tip = fetch(git, args.remote, args.branch, report, args.no_fetch)
         history = check_history(git, tip, args.since, report)
         pins = check_pins(history['pins_blob'], report)
         verified = check_proofs(git, verifier, history['proofs'], pins, report)
         record = check_chain(pins, verified, report)
+        check_timestamps(git, ts_verifier, tsa_roots, history['timestamps'], pins, record, report)
         if not args.skip_github and not args.no_fetch:
             check_github(git, args.remote, args.branch, report)
         demo = None if args.skip_demo else check_demo(report)
@@ -657,9 +819,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f'RightsFrames record check ({args.branch} at {tip[:12]})')
         for check in report.checks:
-            print(f'  [{check["status"].upper():<4}] {check["name"]:<8} {check["summary"]}')
+            print(f'  [{check["status"].upper():<4}] {check["name"]:<10} {check["summary"]}')
             for detail in check['details']:
-                print(f'                  {detail}')
+                print(f'                    {detail}')
         print(f'\n{verdict}: {data["headline"]}')
         print(f'Report: {html_path}')
         print('Check again later (shows nothing published up to now was rewritten):')

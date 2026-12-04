@@ -9,6 +9,7 @@ own must be caught by --since.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
@@ -18,6 +19,9 @@ import sys
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tsa_stub  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / 'tools' / 'rf_buyer_check.py'
@@ -70,13 +74,17 @@ class Github:
     def commit(self, files: dict[str, bytes], parents: list[str], message: str) -> str:
         def blob(content: bytes) -> str:
             return self.git('hash-object', '-w', '--stdin', data=content).decode().strip()
-        proofs = ''.join(f'100644 blob {blob(v)}\t{k[len("proofs/"):]}\n'
-                         for k, v in sorted(files.items()) if k.startswith('proofs/'))
-        root = ''.join(f'100644 blob {blob(v)}\t{k}\n'
-                       for k, v in sorted(files.items()) if not k.startswith('proofs/'))
-        if proofs:
-            sub = self.git('mktree', data=proofs.encode()).decode().strip()
-            root += f'040000 tree {sub}\tproofs\n'
+        subdirs: dict[str, str] = {}
+        root = ''
+        for path, content in sorted(files.items()):
+            top, _, name = path.partition('/')
+            if name:
+                subdirs[top] = subdirs.get(top, '') + f'100644 blob {blob(content)}\t{name}\n'
+            else:
+                root += f'100644 blob {blob(content)}\t{path}\n'
+        for top, entries in subdirs.items():
+            sub = self.git('mktree', data=entries.encode()).decode().strip()
+            root += f'040000 tree {sub}\t{top}\n'
         tree = self.git('mktree', data=root.encode()).decode().strip()
         args = ['commit-tree', tree]
         for parent in parents:
@@ -104,23 +112,50 @@ class Github:
         return parent[0]
 
 
-class Node:
-    """A node that signs, pins and publishes once a 'day', as termux/rf-daily.sh does."""
+# rf_pin_anchor.py with the node's clock set to argv[1]: a node can claim any time.
+PIN_AT = """
+import runpy, sys
+sys.path.insert(0, 'core')
+import rf_core
+when = sys.argv.pop(1)
+rf_core._utc_now = lambda: when
+sys.argv[0] = 'tools/rf_pin_anchor.py'
+runpy.run_path('tools/rf_pin_anchor.py', run_name='__main__')
+"""
 
-    def __init__(self, tmp: Path, pq: bool = True):
+
+def _iso(when: dt.datetime) -> str:
+    return when.astimezone(dt.timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')
+
+
+class Node:
+    """A node that signs, pins and publishes once a 'day', as termux/rf-daily.sh does.
+
+    With `tsa` (a served tsa_stub.StubTSA: (tsa, url, roots)), it also publishes an
+    RFC 3161 time-stamp of each new anchor, as rf-daily 1.2.0 does.
+    """
+
+    def __init__(self, tmp: Path, pq: bool = True, tsa=None):
         self.tmp = tmp
         self.data, self.pins, self.bare = tmp / 'data', tmp / 'pins.jsonl', tmp / 'github.git'
         self.data.mkdir(parents=True)
-        self.env = _env(RF_DATA_DIR=str(self.data), RF_PQ_SIGNING='on' if pq else 'off')
+        self.env = _env(RF_DATA_DIR=str(self.data), RF_PQ_SIGNING='on' if pq else 'off',
+                        no_proxy='127.0.0.1,localhost', NO_PROXY='127.0.0.1,localhost')
         _run(['git', 'init', '-q', '--bare', str(self.bare)], self.env)
         self.github = Github(self.bare, self.env)
         self.days = 0
+        self.tsa = tsa
 
     def python(self, *args: str) -> subprocess.CompletedProcess:
         return _run([sys.executable, *args], self.env, cwd=ROOT)
 
-    def day(self) -> None:
-        self.python('tools/rf_pin_anchor.py', 'pin', '--create-anchor', '--pins', str(self.pins))
+    def day(self, when: dt.datetime | None = None) -> None:
+        """One daily run; `when` is the time the node's clock claims (default: now)."""
+        pin = ['pin', '--create-anchor', '--pins', str(self.pins)]
+        if when is None:
+            self.python('tools/rf_pin_anchor.py', *pin)
+        else:
+            self.python('-c', PIN_AT, _iso(when), *pin)
         self.days += 1
         parent: list[str] = []
         published: dict[str, bytes] = {}
@@ -137,6 +172,15 @@ class Node:
         files['node-pins.jsonl'] = self.pins.read_bytes()
         for proof in sorted(out.glob('*.json')) if out.exists() else []:
             files[f'proofs/{proof.name}'] = proof.read_bytes()
+        if self.tsa is not None:
+            _tsa, url, roots = self.tsa
+            have.write_text(''.join(k[len('timestamps/'):] + '\n' for k in published
+                                    if k.startswith('timestamps/')))
+            stamps = self.tmp / f'stamps-{self.days}'
+            self.python('tools/rf_timestamp_anchor.py', '--pins', str(self.pins), '--have-file', str(have),
+                        '--out-dir', str(stamps), '--tsa', url, '--roots', str(roots))
+            for token in sorted(stamps.glob('*.tst')):
+                files[f'timestamps/{token.name}'] = token.read_bytes()
         self.github.set_tip(self.github.commit(files, parent, f'pins: node anchor #{self.days}\n'))
 
 
@@ -192,7 +236,8 @@ def test_an_honest_record_verifies_and_the_report_says_what_was_checked(buyer, g
     assert report['schema'] == 'rf.buyer-check.v1' and report['verdict'] == 'VERIFIED'
     assert report['tip'] == github.tip() and report['commits'] == 5
     assert buyer.status() == {'history': 'pass', 'pins': 'pass', 'proofs': 'pass', 'chain': 'pass',
-                              'days': 'pass', 'demo': 'pass'}
+                              'days': 'pass', 'timestamps': 'warn', 'demo': 'pass'}
+    assert 'no independent time-stamps published yet' in proc.out
     record = report['record']
     assert record['pins'] == 5 and record['proofs_verified'] == 4
     assert record['longest_run'] == record['current_run'] == 4
@@ -340,7 +385,8 @@ def test_a_node_without_hybrid_anchors_has_nothing_to_verify(tmp_path):
     assert 'no append-only proofs published yet' in proc.out
     assert 'does not verify' not in proc.out, 'nothing is wrong, there is just nothing to verify'
     assert buyer.report()['verdict'] == 'NOTHING TO VERIFY YET'
-    assert buyer.status() == {'history': 'pass', 'pins': 'pass', 'proofs': 'none', 'chain': 'none'}
+    assert buyer.status() == {'history': 'pass', 'pins': 'pass', 'proofs': 'none', 'chain': 'none',
+                              'timestamps': 'warn'}
 
 
 def test_a_missing_branch_cannot_be_checked(tmp_path):
@@ -460,3 +506,181 @@ def test_the_powershell_script_runs_the_check(buyer, github, shell):
 
     proc = _run(cmd[:-1] + ['-Since', 'not-a-commit'], buyer.env, check=False)
     assert proc.returncode == 2
+
+
+# ------------------------------------------------------------- time-stamps ---
+@pytest.fixture(scope='module')
+def tsa_service(tmp_path_factory):
+    """A local stand-in time-stamping authority, and a roots file that pins it."""
+    tsa = tsa_stub.StubTSA(name='TSA A')
+    url, stop = tsa_stub.serve(tsa_stub.tsa_handler(tsa))
+    roots = tmp_path_factory.mktemp('tsa') / 'tsa-roots.pem'
+    roots.write_bytes(tsa.roots_pem())
+    yield tsa, url, roots
+    stop()
+
+
+def _days_ago(count: int) -> list[dt.datetime]:
+    """One time per day, oldest first, ending yesterday at this time of day."""
+    now = dt.datetime.now(dt.timezone.utc)
+    return [now - dt.timedelta(days=count - index) for index in range(count)]
+
+
+@pytest.fixture(scope='module')
+def stamped(tmp_path_factory, tsa_service) -> Path:
+    """Five daily anchors, each time-stamped by the authority minutes after it was signed."""
+    tsa = tsa_service[0]
+    node = Node(tmp_path_factory.mktemp('stamped-node'), tsa=tsa_service)
+    try:
+        for when in _days_ago(5):
+            tsa.clock = lambda when=when: when + dt.timedelta(seconds=90)
+            node.day(when)
+    finally:
+        tsa.clock = None
+    return node.bare
+
+
+@pytest.fixture
+def stamped_github(stamped, tmp_path) -> Github:
+    bare = tmp_path / 'github.git'
+    shutil.copytree(stamped, bare)
+    return Github(bare, _env())
+
+
+def _stamp_check(buyer: Buyer, roots: Path, *args: str) -> subprocess.CompletedProcess:
+    return buyer.check('--skip-demo', '--tsa-roots', str(roots), *args)
+
+
+def _tokens(files: dict[str, bytes]) -> list[str]:
+    return sorted(k for k in files if k.startswith('timestamps/'))
+
+
+def test_independent_time_stamps_confirm_every_day_of_the_record(stamped_github, tsa_service, tmp_path):
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    proc = _stamp_check(buyer, tsa_service[2])
+    assert proc.returncode == 0, proc.out
+    assert ('VERIFIED: 4 consecutive append-only proofs verify (anchors #1 to #5, signed on 5 days, '
+            'independently time-stamped on 5 days), hybrid Ed25519 + ML-DSA-65, no rewrites.') in proc.out
+    assert buyer.status()['timestamps'] == 'pass'
+    record = buyer.report()['record']
+    assert record['timestamp_tokens'] == record['timestamped_pins'] == 5
+    assert record['timestamped_on_time'] == 5 and record['timestamped_late'] == 0
+    assert record['independent_days'] == record['days_covered'] == 5
+    assert record['tsa_hosts'] == ['127.0.0.1']
+    assert '5 anchor time(s) independently confirmed' in proc.out
+    page = (buyer.out / 'rf-buyer-report.html').read_text(encoding='utf-8')
+    assert 'Independently time-stamped days' in page
+    proc.out.encode('ascii')
+
+
+def test_a_backdated_record_is_exposed_by_its_time_stamps(tsa_service, tmp_path):
+    """A node (or anyone with its keys) builds 'five days' of record in one sitting.
+
+    Every proof verifies: the record is self-consistent. But no authority will sign a
+    time in the past, so each token carries today's date, and the check says so.
+    """
+    node = Node(tmp_path / 'node', tsa=tsa_service)
+    for when in _days_ago(5):
+        node.day(when)
+    buyer = Buyer(tmp_path, node.bare)
+    proc = _stamp_check(buyer, tsa_service[2])
+    assert proc.returncode == 0, proc.out  # append-only integrity holds; the dates do not
+    assert 'signed on 5 days, independently time-stamped on 1 day)' in proc.out
+    assert buyer.status()['timestamps'] == 'warn'
+    assert 'no anchor was time-stamped within an hour of its signed time' in proc.out
+    record = buyer.report()['record']
+    assert record['timestamped_on_time'] == 0 and record['timestamped_late'] == 5
+    assert record['independent_days'] == 1 and record['days_covered'] == 5
+
+
+def test_a_gap_in_time_stamping_is_reported(tsa_service, tmp_path):
+    """The authority is unreachable on day 3; day 4's run time-stamps anchors 3 and 4."""
+    tsa = tsa_service[0]
+    node = Node(tmp_path / 'node', tsa=tsa_service)
+    try:
+        for index, when in enumerate(_days_ago(4)):
+            tsa.clock = lambda when=when: when + dt.timedelta(seconds=60)
+            node.tsa = None if index == 2 else tsa_service
+            node.day(when)
+    finally:
+        tsa.clock = None
+    buyer = Buyer(tmp_path, node.bare)
+    proc = _stamp_check(buyer, tsa_service[2])
+    assert proc.returncode == 0, proc.out
+    assert buyer.status()['timestamps'] == 'warn'
+    assert 'anchor(s) #3 time-stamped up to 24.0 hours after their signed times' in proc.out
+    record = buyer.report()['record']
+    assert (record['timestamped_on_time'], record['timestamped_late']) == (3, 1)
+
+
+def _change_token(files):
+    name = _tokens(files)[1]
+    return {**files, name: files[name][:-1] + bytes([files[name][-1] ^ 1])}
+
+
+def _remove_token(files):
+    return {k: v for k, v in files.items() if k != _tokens(files)[0]}
+
+
+@pytest.mark.parametrize('change, message', [
+    (_change_token, 'changes published time-stamp 00000002-127.0.0.1.tst'),
+    (_remove_token, 'removes published time-stamp 00000001-127.0.0.1.tst'),
+])
+def test_a_published_time_stamp_is_never_changed_or_removed(stamped_github, tsa_service, tmp_path,
+                                                            change, message):
+    stamped_github.append(change)
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    proc = _stamp_check(buyer, tsa_service[2])
+    assert proc.returncode == 1, proc.out
+    assert message in proc.out
+    assert buyer.status()['history'] == 'fail'
+
+
+def _moved_token(files):
+    """Anchor #4's genuine token, published as if it were a second token for anchor #5."""
+    return {**files, 'timestamps/00000005-localhost.tst': files['timestamps/00000004-127.0.0.1.tst']}
+
+
+def _foreign_token(files):
+    other = tsa_stub.StubTSA(name='Unpinned')
+    pins = [json.loads(line) for line in files['node-pins.jsonl'].decode().splitlines() if line]
+    token = other.token(bytes.fromhex(pins[-1]['anchor_hash']))
+    return {**files, 'timestamps/00000005-localhost.tst': token}
+
+
+def _unpinned_token(files):
+    return {**files, 'timestamps/00000009-127.0.0.1.tst': files['timestamps/00000004-127.0.0.1.tst']}
+
+
+def _misnamed_token(files):
+    return {**files, 'timestamps/latest.tst': files['timestamps/00000004-127.0.0.1.tst']}
+
+
+@pytest.mark.parametrize('change, message', [
+    (_moved_token, 'timestamps/00000005-localhost.tst does not verify: time-stamp is not over this digest'),
+    (_foreign_token, 'does not verify: TSA certificate does not chain to a pinned TSA root'),
+    (_unpinned_token, 'timestamps/00000009-127.0.0.1.tst: anchor 9 is not pinned'),
+    (_misnamed_token, 'timestamps/latest.tst is not a time-stamp file name'),
+])
+def test_a_time_stamp_that_does_not_verify_fails_the_check(stamped_github, tsa_service, tmp_path,
+                                                           change, message):
+    stamped_github.append(change)
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    proc = _stamp_check(buyer, tsa_service[2])
+    assert proc.returncode == 1, proc.out
+    assert message in proc.out
+    assert buyer.status()['timestamps'] == 'fail' and buyer.report()['verdict'] == 'FAILED'
+
+
+def test_time_stamps_from_an_authority_the_buyer_does_not_pin_fail(stamped_github, tmp_path):
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    proc = buyer.check('--skip-demo')  # the default roots: DigiCert, Sectigo, GlobalSign, SSL.com
+    assert proc.returncode == 1, proc.out
+    assert 'does not chain to a pinned TSA root' in proc.out
+
+
+def test_unreadable_tsa_roots_cannot_be_checked(buyer, tmp_path):
+    (tmp_path / 'empty.pem').write_text('')
+    proc = buyer.check('--skip-demo', '--tsa-roots', str(tmp_path / 'empty.pem'))
+    assert proc.returncode == 2, proc.out
+    assert 'cannot read the TSA roots' in proc.out

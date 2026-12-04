@@ -18,6 +18,9 @@ from pathlib import Path
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tsa_stub  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'termux' / 'rf-daily.sh'
 GITHUB_URL = 'https://github.com/cloydRightsFrames/RightsFrames-Termux.git'
@@ -68,7 +71,9 @@ class Phone:
             GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
             GIT_AUTHOR_NAME='node', GIT_AUTHOR_EMAIL='node@example.invalid',
             GIT_COMMITTER_NAME='node', GIT_COMMITTER_EMAIL='node@example.invalid',
-            RF_PQ_SIGNING='on' if pq else 'off', RF_REPO_DIR=str(self.repo), RF_DAILY_RETRY_DELAYS='0')
+            RF_PQ_SIGNING='on' if pq else 'off', RF_REPO_DIR=str(self.repo), RF_DAILY_RETRY_DELAYS='0',
+            # Off unless a test turns it on with local stand-in services: no test reaches a real TSA.
+            RF_TSA_URLS='', no_proxy='127.0.0.1,localhost', NO_PROXY='127.0.0.1,localhost')
         self.stub('sshd', 'exit 1\n')
         self.stub('apt-mark', 'exit 0\n')
         self.stub('termux-notification', f'printf "%s\\n" "$*" >> {self.notes}\n')
@@ -144,6 +149,16 @@ fi
         return {line.split('\t')[1]: line.split()[2]
                 for line in proc.stdout.decode().splitlines() if line}
 
+    def timestamps(self, commit: str | None = None) -> dict[str, str]:
+        """Published time-stamp token file name -> blob id."""
+        proc = self.github('ls-tree', f'{commit or BRANCH}:timestamps', check=False)
+        return {line.split('\t')[1]: line.split()[2]
+                for line in proc.stdout.decode().splitlines() if line}
+
+    def anchor_hashes(self) -> dict[int, str]:
+        return {json.loads(line)['seq']: json.loads(line)['anchor_hash']
+                for line in self.pins.read_text().splitlines() if line.strip()}
+
     def parents(self, commit: str) -> list[str]:
         return self.github('rev-list', '--parents', '-n', '1', commit).stdout.decode().split()[1:]
 
@@ -189,6 +204,7 @@ def test_first_run_migrates_checkout_pins_anchors_and_creates_the_branch(phone):
     assert tree == ['README.md', 'node-pins.jsonl']
     # This ledger signs Ed25519-only anchors, which an append-only proof cannot cover.
     assert 'not hybrid' in proc.out and phone.proofs() == {}
+    assert 'off (RF_TSA_URLS is empty)' in proc.out and phone.timestamps() == {}
 
     # The attestation is recorded first, so the new anchor covers it.
     types = phone.entry_types()
@@ -403,6 +419,9 @@ def test_status_reports_the_last_run_and_schedule(phone):
     {'RF_DAILY_BRANCH': '../main'},
     {'RF_DAILY_BRANCH': '-rf'},
     {'RF_DAILY_RETRY_DELAYS': '30;reboot'},
+    {'RF_TSA_URLS': 'file:///etc/passwd'},
+    {'RF_TSA_URLS': 'http://timestamp.example/;reboot'},
+    {'RF_TSA_URLS': 'http://a.example/one http://a.example/two'},
 ])
 def test_bad_settings_are_usage_errors(phone, env):
     proc = phone.run(**env)
@@ -487,3 +506,124 @@ exec {sys.executable} "$@"
     assert proc.returncode == 0, proc.out
     assert list(phone.proofs()) == ['00000001-00000002.json', '00000002-00000003.json']
 
+
+
+# ------------------------------------------------------------- time-stamps ---
+class Service:
+    """A local stand-in time-stamp service that can be switched off or made to lie."""
+
+    def __init__(self, tsa: tsa_stub.StubTSA, host: str):
+        self.tsa, self.mode, self.requests = tsa, 'ok', []
+        self.impostor = tsa_stub.StubTSA(name='Impostor')
+        url, self.stop = tsa_stub.serve(self.answer)
+        self.url = url.replace('127.0.0.1', host)
+
+    def answer(self, body: bytes, headers) -> tuple[int, str, bytes]:
+        self.requests.append(body)
+        if self.mode == 'down':
+            return 503, 'text/plain', b'service unavailable'
+        if self.mode == 'impostor':  # a well-formed token from a TSA nobody pinned
+            return 200, 'application/timestamp-reply', self.impostor.answer(body)
+        return tsa_stub.tsa_handler(self.tsa)(body, headers)
+
+
+@pytest.fixture
+def services(tmp_path):
+    a = Service(tsa_stub.StubTSA(name='TSA A'), '127.0.0.1')
+    b = Service(tsa_stub.StubTSA(name='TSA B'), 'localhost')
+    roots = tmp_path / 'tsa-roots.pem'
+    roots.write_bytes(a.tsa.roots_pem() + b.tsa.roots_pem())
+    yield a, b, {'RF_TSA_URLS': f'{a.url} {b.url}', 'RF_TSA_ROOTS': str(roots)}
+    a.stop()
+    b.stop()
+
+
+def _names(seqs, hosts=('127.0.0.1', 'localhost')) -> set[str]:
+    return {f'{seq:08d}-{host}.tst' for seq in seqs for host in hosts}
+
+
+def test_each_run_publishes_independent_time_stamps_of_its_anchor(phone, services):
+    a, b, env = services
+    proc = phone.run(**env)
+    assert proc.returncode == 0, proc.out
+    stamps = phone.timestamps()
+    assert set(stamps) == _names([1, 2]), 'the new anchor and the migrated one'
+    assert 'anchor #2 time-stamped by 127.0.0.1 (' in proc.out and ', localhost (' in proc.out
+
+    # Each token verifies on its own, over its pin's anchor hash, to the right service.
+    verifier = tsa_stub.load_verifier()
+    roots = verifier.load_roots(env['RF_TSA_ROOTS'])
+    hashes = phone.anchor_hashes()
+    for name in stamps:
+        token = phone.github('show', f'{BRANCH}:timestamps/{name}').stdout
+        result = verifier.verify_token(token, bytes.fromhex(hashes[int(name[:8])]), roots)
+        assert result['tsa'] == ('TSA A Signer' if '127.0.0.1' in name else 'TSA B Signer')
+    # Only an anchor hash ever leaves the phone.
+    for body in a.requests + b.requests:
+        assert len(body) < 100 and any(bytes.fromhex(h) in body for h in hashes.values())
+
+    message = phone.github('log', '-1', '--format=%B', phone.tip()).stdout.decode()
+    assert 'timestamps: 4\n' in message
+    assert phone.status()['timestamps'] == 4
+    readme = phone.github('show', f'{BRANCH}:README.md').stdout.decode()
+    assert 'timestamps/SSSSSSSS-HOST.tst' in readme
+    assert 'timestamps   4 independent time-stamp(s) on GitHub' in phone.run('status').out
+
+    # The next day asks only about the new anchor; published tokens are never redone.
+    asked = len(a.requests)
+    proc = phone.run(**env)
+    assert proc.returncode == 0, proc.out
+    after = phone.timestamps()
+    assert set(after) == _names([1, 2, 3])
+    assert all(after[name] == blob for name, blob in stamps.items())
+    assert len(a.requests) == asked + 1
+
+
+def test_a_time_stamp_outage_is_reported_and_the_gap_is_filled_later(phone, services):
+    a, b, env = services
+    b.mode = 'down'
+    proc = phone.run(**env)
+    assert proc.returncode == 0, proc.out
+    assert set(phone.timestamps()) == _names([1, 2], ['127.0.0.1'])
+    assert 'request(s) to a time-stamp service failed' in proc.out and 'HTTP 503' in proc.out
+
+    a.mode = 'down'
+    proc = phone.run(**env)
+    assert proc.returncode == 4, proc.out
+    assert 'no time-stamp for anchor #3' in proc.out
+    assert phone.published() == phone.pins.read_bytes(), 'the pin is published anyway'
+    assert phone.status()['result'] == 'attention'
+    assert 'has no independent time-stamp yet' in phone.notifications()
+
+    a.mode = b.mode = 'ok'
+    proc = phone.run(**env)
+    assert proc.returncode == 0, proc.out
+    stamps = set(phone.timestamps())
+    assert _names([3, 4]) <= stamps, 'the missed anchor is time-stamped by the next run'
+    assert '00000001-localhost.tst' not in stamps, 'an anchor with a token is not asked about again'
+
+
+def test_a_time_stamp_that_does_not_verify_is_never_published(phone, services):
+    a, b, env = services
+    a.mode = b.mode = 'impostor'
+    proc = phone.run(**env)
+    assert proc.returncode == 4, proc.out
+    assert 'does not chain to a pinned TSA root' in proc.out
+    assert phone.timestamps() == {}
+    assert phone.published() == phone.pins.read_bytes()
+
+
+def test_the_buyer_check_confirms_the_time_stamps_rf_daily_publishes(tmp_path, services):
+    phone = Phone(tmp_path, pq=True)
+    _a, _b, env = services
+    for _ in range(2):
+        proc = phone.run(**env)
+        assert proc.returncode == 0, proc.out
+    check, report = buyer_check(phone, '--tsa-roots', env['RF_TSA_ROOTS'])
+    assert check.returncode == 0, check.out
+    assert report['verdict'] == 'VERIFIED'
+    assert {c['name']: c['status'] for c in report['checks']}['timestamps'] == 'pass', check.out
+    record = report['record']
+    assert record['timestamped_pins'] == 3 and record['timestamped_on_time'] == 3
+    assert record['tsa_hosts'] == ['127.0.0.1', 'localhost']
+    assert 'independently time-stamped on 1 day)' in check.out
