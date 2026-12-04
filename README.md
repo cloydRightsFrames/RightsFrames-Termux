@@ -355,7 +355,17 @@ so they are not an independent code review.
 
 ## License
 
-MIT — see LICENSE.
+- **MIT: the independent verifier and the buyer's tools.** That is `verifier/`, the
+  one-command buyer check, the release verifier, and the evidence-bundle spec. Anyone
+  can audit and run them without asking.
+- **Functional Source License 1.1 (FSL-1.1-ALv2): everything else, from v0.5.0 on.**
+  You can read, run, evaluate and pilot it, and use it inside your own organisation.
+  Offering it to others as a competing commercial product or service needs a
+  commercial license. Each version becomes Apache-2.0 two years after its release.
+- **Earlier versions stay MIT.** v0.4.0 and every earlier release remain MIT.
+
+See [LICENSING.md](LICENSING.md) for which license covers which file, and
+[docs/IP-OWNERSHIP.md](docs/IP-OWNERSHIP.md) for who owns what.
 
 ## Contact
 

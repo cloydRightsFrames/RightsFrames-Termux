@@ -1,0 +1,44 @@
+{
+  "schema": "rf.contributor-rights.v1",
+  "owner": "Charlie Loyd",
+  "about": "Every account that may author or commit to this repository, and the basis on which the owner holds the rights in what it contributes. tools/rf_contributor_rights.py checks every pull request against the copy of this file on the base branch, so a pull request cannot add its own author. See docs/IP-OWNERSHIP.md.",
+  "accounts": {
+    "cloydRightsFrames": {
+      "kind": "owner",
+      "holder": "Charlie Loyd",
+      "basis": "The owner's primary GitHub account."
+    },
+    "charlieloydrightsframes2027": {
+      "kind": "owner",
+      "holder": "Charlie Loyd",
+      "basis": "A GitHub account of the owner; see legal/OWNERSHIP-DECLARATION.md."
+    },
+    "JessicaGypsy": {
+      "kind": "owner",
+      "holder": "Charlie Loyd",
+      "basis": "A GitHub account of the owner (confirmed by the owner on 2026-12-04); see legal/OWNERSHIP-DECLARATION.md."
+    },
+    "claude": {
+      "kind": "ai-tool",
+      "holder": "Charlie Loyd",
+      "basis": "Claude Code (Anthropic), operated by the owner, who directs, reviews and merges its output. Anthropic's terms assign to the user its rights, if any, in the output.",
+      "co_author_pattern": "^Claude(?: [A-Z][a-z]+)?(?: [0-9]+(?:\\.[0-9]+)?)?$"
+    },
+    "github-advanced-security[bot]": {
+      "kind": "ai-tool",
+      "holder": "Charlie Loyd",
+      "basis": "GitHub Copilot Autofix suggestions accepted by the owner.",
+      "co_author_names": ["Copilot Autofix powered by AI"]
+    },
+    "dependabot[bot]": {
+      "kind": "automation",
+      "holder": "Charlie Loyd",
+      "basis": "GitHub Dependabot: dependency version and hash updates, merged by the owner."
+    },
+    "web-flow": {
+      "kind": "platform",
+      "committer_only": true,
+      "basis": "GitHub's committer identity for merges and web edits; it authors no content."
+    }
+  }
+}

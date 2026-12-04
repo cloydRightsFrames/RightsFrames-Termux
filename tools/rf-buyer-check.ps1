@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Charlie Loyd
+# SPDX-License-Identifier: MIT
 <#
 .SYNOPSIS
   One-command check of the RightsFrames node's published record, for Windows.

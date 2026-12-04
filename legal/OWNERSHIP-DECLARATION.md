@@ -1,0 +1,63 @@
+# Declaration of sole authorship, ownership and control
+
+**Project:** RightsFrames-Termux, https://github.com/cloydRightsFrames/RightsFrames-Termux
+**Covers:** every commit on the `main` branch up to and including the date of
+signature, and every release up to and including v0.4.0.
+
+This is a prepared form for the owner to read, complete and sign. It is not legal
+advice. Have it reviewed by a lawyer in your jurisdiction before relying on it in a
+sale or license, and ask whether it must be notarised.
+
+---
+
+I, **Charlie Loyd** (the "Owner"), declare:
+
+1. **Accounts.** I alone have controlled each of the following GitHub accounts at all
+   times when it authored, committed or merged anything in the Project:
+   - `cloydRightsFrames`
+   - `charlieloydrightsframes2027`
+   - `JessicaGypsy`
+
+2. **Other commit identities.** The following commit identities, which are not
+   linked to a GitHub account, are mine:
+   - "Charlie Loyd", at my Microsoft 365 domain `RightsFrames.onmicrosoft.com`;
+   - "rightsframes", at `rightsframes.local`, a machine I used.
+
+3. **No other contributors.** No other person or organisation authored any part of
+   the Project, through these accounts and identities or otherwise. Dependency
+   updates by GitHub Dependabot were reviewed and merged by me.
+
+4. **AI-assisted work.** Code and text produced with AI tools (Claude Code by
+   Anthropic and GitHub Copilot Autofix) were produced at my direction, under my own
+   accounts with those providers. I reviewed and merged them. I have not given any
+   other person rights in them.
+
+5. **No transfer.** I have not assigned, exclusively licensed, pledged or otherwise
+   encumbered my rights in the Project. Its only licenses are the public ones:
+   - the MIT License for v0.4.0 and earlier;
+   - the MIT License and the Functional Source License 1.1 (ALv2 future license),
+     file by file as stated in `LICENSING.md` and `REUSE.toml`, from then on.
+
+6. **Employment and clients** (tick one):
+   - [ ] No employer, client, school or other party has a claim to the Project or any
+     part of it, whether under an employment, contractor or other agreement.
+   - [ ] Exceptions, with details: ______________________________________________
+
+7. **Third-party material.** To my knowledge, the Project contains no third-party code
+   copied into it other than as listed in `THIRD-PARTY-NOTICES.md` and in
+   `docs/IP-OWNERSHIP.md`.
+
+I declare that the above is true and complete to the best of my knowledge and belief.
+
+Signature: ________________________________
+
+Name: Charlie Loyd
+
+Date: ____________________  Place: ____________________
+
+---
+
+After signing, keep the original. Record the SHA-256 of the signed copy in
+`docs/IP-OWNERSHIP.md`. It can also be recorded in the RightsFrames ledger, so its
+existence on that date is anchored, pinned and independently time-stamped like any
+other entry.

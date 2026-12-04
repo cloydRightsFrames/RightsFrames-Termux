@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Charlie Loyd
+# SPDX-License-Identifier: MIT
 """Check the RightsFrames node's published record in one command, and write a report.
 
 The Termux node publishes to the rf-node-pins branch once a day (termux/rf-daily.sh):

@@ -1,0 +1,49 @@
+name: Contributor Rights
+
+# Every commit of a pull request must come from an account in the contributor
+# register (.github/contributor-rights.json), on which the owner's rights rest
+# (docs/IP-OWNERSHIP.md). The register and the checker are taken from the base
+# branch, so a pull request cannot register its own author or change the check.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rightsframes-contributor-rights-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contributor-rights:
+    name: Contributor rights register
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout the merge commit and its base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Every commit comes from a registered account
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # HEAD is the merge commit; HEAD^1 is the base branch it merges into.
+          if git cat-file -e HEAD^1:tools/rf_contributor_rights.py 2>/dev/null; then
+            git show HEAD^1:tools/rf_contributor_rights.py > "$RUNNER_TEMP/rf_contributor_rights.py"
+            TOOL="$RUNNER_TEMP/rf_contributor_rights.py"
+          else
+            echo 'note: the base branch has no checker yet; using the copy in this pull request'
+            TOOL=tools/rf_contributor_rights.py
+          fi
+          python3 "$TOOL" --repo "$REPO" --pr "$PR" --register-ref HEAD^1

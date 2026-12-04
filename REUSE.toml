@@ -1,0 +1,46 @@
+version = 1
+SPDX-PackageName = "RightsFrames-Termux"
+SPDX-PackageSupplier = "Charlie Loyd"
+SPDX-PackageDownloadLocation = "https://github.com/cloydRightsFrames/RightsFrames-Termux"
+
+# Which license applies to which file. See LICENSE and LICENSING.md.
+# When more than one table matches a file, the last matching table applies.
+# tests/test_licensing.py keeps this file, the license texts and the SPDX
+# headers in agreement, and fails if any tracked file is not covered.
+
+# Everything not listed below: Functional Source License 1.1, ALv2 future license.
+[[annotations]]
+path = "**"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Charlie Loyd"
+SPDX-License-Identifier = "FSL-1.1-ALv2"
+
+# The independent verifier, the buyer's and auditor's verification tools, the
+# specifications needed to write another verifier, and their tests: MIT, so
+# anyone can audit and run them without asking. verifier/tsa-roots.pem and
+# tests/data/tsa/ hold certificates and time-stamp tokens published by the
+# time-stamping authorities named in them.
+[[annotations]]
+path = [
+    "verifier/**",
+    "tools/rf_buyer_check.py",
+    "tools/rf-buyer-check.ps1",
+    "tools/requirements-buyer-check.txt",
+    "tools/verify_release_external.sh",
+    "docs/EVIDENCE-BUNDLE-SPEC.md",
+    "docs/EXTERNAL-VERIFICATION.md",
+    "tests/test_rf_timestamp.py",
+    "tests/tsa_stub.py",
+    "tests/data/tsa/**",
+    "tests/test_verifier_hostile_input.py",
+    "tests/test_evidence_verifier.py",
+    "tests/test_rf_buyer_check.py",
+    "fuzz/_harness.py",
+    "fuzz/fuzz_bundle.py",
+    "fuzz/fuzz_receipt.py",
+    "fuzz/fuzz_consistency.py",
+    "fuzz/fuzz_timestamp.py",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Charlie Loyd"
+SPDX-License-Identifier = "MIT"

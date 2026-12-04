@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Charlie Loyd
+# SPDX-License-Identifier: MIT
 """RightsFrames independent evidence-bundle verifier (rf.evidence.v1 and rf.evidence.v2).
 
 Dependencies: Python 3.10+ and `cryptography` (Ed25519; ML-DSA-65 for v2 bundles).
