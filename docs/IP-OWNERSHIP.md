@@ -13,7 +13,8 @@ license.
   No other person has contributed.
 - **Declaration:** the owner confirms this in a signed declaration,
   [`legal/OWNERSHIP-DECLARATION.md`](../legal/OWNERSHIP-DECLARATION.md). Status:
-  prepared, awaiting signature.
+  signed. See [Signed declaration](#signed-declaration) for the fingerprint of the
+  signed copy.
 - **Enforcement:** a CI check refuses any pull request containing commits from an
   account outside the contributor register,
   [`.github/contributor-rights.json`](../.github/contributor-rights.json). The check
@@ -108,5 +109,34 @@ The README's disclosure section says the same in short.
   [`CONTRIBUTING.md`](../CONTRIBUTING.md#contributor-terms). Their account is then
   added to the register in a separate, reviewed pull request before their own pull
   request can pass.
-- Once signed, record the declaration's SHA-256 here. Keep the signed original
-  outside the repository.
+- If the declaration is ever re-signed, for example to cover later releases, add
+  the new copy's SHA-256 to the table below. Keep every signed original outside
+  the repository.
+
+## Signed declaration
+
+The owner signed the declaration electronically, as a filled-in PDF of
+[`legal/OWNERSHIP-DECLARATION.md`](../legal/OWNERSHIP-DECLARATION.md). The signed
+PDF is kept by the owner, outside the repository. Its SHA-256 fingerprint is
+recorded here so that anyone given the PDF can confirm it is the same file:
+
+| Recorded | Covers | SHA-256 of the signed PDF |
+|---|---|---|
+| 2026-12-04 | `main` up to the date of signature; releases up to v0.4.0 | `7305a0566a9f370979011bc813bb3fd6fcb492274aa36117af898a4d9eac4645` |
+
+To check a copy, compute its SHA-256 and compare it with the table:
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\OWNERSHIP-DECLARATION.pdf
+```
+
+```sh
+sha256sum OWNERSHIP-DECLARATION.pdf
+```
+
+PowerShell prints the hash in upper case; it is the same value.
+
+The fingerprint proves which file was signed, not who signed it or that its
+contents are true. The owner's statements in it carry whatever legal weight a
+signed declaration has in the owner's jurisdiction; a lawyer should advise on
+whether a notarised, wet-ink original is also needed for a sale.
