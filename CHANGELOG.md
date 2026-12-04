@@ -4,7 +4,7 @@ All notable changes to this project. Versions follow semantic versioning;
 every release is an annotated tag built, reproduced and attested by
 `.github/workflows/provenance-gate.yml`.
 
-## Unreleased
+## v0.6.0
 
 ### Added
 - **Witness cosignatures against split views** (`docs/WITNESSING.md`). Pins show that the
@@ -75,6 +75,8 @@ every release is an annotated tag built, reproduced and attested by
 - `docs/INDEPENDENT-REVIEW-SCOPE.md` covers key rotation, external signers, witnessing
   and the published-record check (claims 14 to 18), in two phases, with the steps to
   start an engagement.
+- The `PKCS#11 signer on SoftHSM2` CI job is a required check for every change to main
+  (17 required checks), so a change that breaks signing in a real token cannot merge.
 - `tools/rf_seal_keys.py` also seals the checkpoint key. `tools/rf_rotate_keys.py`
   checks the anchor log with public keys only (`verify_anchor_log`) after a rotation,
   so the check also passes on a node whose keys are held in devices.
