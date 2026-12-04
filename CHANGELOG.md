@@ -86,6 +86,67 @@ every release is an annotated tag built, reproduced and attested by
   `# rf-daily`. `status` shows the last run.
   Covered by `tests/test_rf_daily.py` against a real sealed ledger and a local stand-in
   for GitHub.
+- `termux/rf-daily.sh` 1.1.0 also publishes, each day, the `rf.consistency.v1` proof
+  from the previous pin to the new one: `proofs/AAAAAAAA-BBBBBBBB.json` on
+  `rf-node-pins`, next to the pins file and a README. Each proof is exported by the new
+  `tools/rf_pin_proofs.py` and checked by the independent verifier, pinned to both
+  anchors, before it is published. A published proof is never exported again or
+  replaced. A failed proof is held back, reported (exit 4) and retried by the next run.
+- `tools/rf_buyer_check.py`: one-command check of the node's published record for anyone
+  evaluating it. It checks that `rf-node-pins` was only ever appended to: one root, no
+  merges, pins grown byte for byte, no proof changed or removed. With `--since`, the tip
+  from an earlier check must still be in the history. It verifies every proof pinned to
+  both anchors and checks that the pins agree with the signed anchors on key, ledger
+  size and time. It reports the unbroken run and the days covered, reads GitHub's
+  public branch rules, and runs the tamper demo. It writes HTML and JSON reports with
+  the caveats stated, and never writes a credential from the remote URL into them.
+  `tools/rf-buyer-check.ps1` runs it on Windows (PowerShell 5.1 or 7): it finds Python
+  3.10+ and installs `tools/requirements-buyer-check.txt` (cryptography only, hashes
+  copied from `core/requirements.txt`) into a private environment, then opens the report.
+  Covered by `tests/test_rf_buyer_check.py`, which also runs on Windows: every way of
+  rewriting, removing or forging published evidence fails the check, and a rewrite that
+  is consistent on its own is caught by `--since`.
+- Independent time: RFC 3161 time-stamps of every daily anchor.
+  - `verifier/rf_timestamp.py`: an independent time-stamp token verifier that imports
+    only `cryptography`. Strict DER (definite minimal lengths, size and depth limits,
+    nothing trailing), exactly one signer, signed content type and message digest, ESS
+    SigningCertificateV2 (v1, SHA-1 by definition, is checked for form only; the verifier
+    computes no SHA-1), RSA >= 2048 / ECDSA P-256..P-521 / Ed25519 with SHA-2,
+    a signer certificate whose extended key usage is exactly id-kp-timeStamping and
+    critical (RFC 3161 section 2.3), and a chain to a pinned root built and checked by
+    the verifier itself (signatures, CA basic constraints and path length, key usage,
+    validity at the token's own time, no unhandled critical extension). A certificate
+    with a pinned root's subject and key is that root, so cross-signed copies work.
+    `verifier/tsa-roots.pem` pins four roots (DigiCert, Sectigo via USERTrust,
+    GlobalSign, SSL.com), each with its SHA-256 fingerprint.
+  - `tools/rf_timestamp_anchor.py`: asks each configured authority to time-stamp a pin's
+    anchor hash (random nonce, certReq), keeps a token only after verifying it, never
+    overwrites, and fills older gaps newest first. Only the anchor hash is sent.
+  - `termux/rf-daily.sh` 1.2.0 time-stamps each new anchor with DigiCert and Sectigo
+    (`RF_TSA_URLS`, `RF_TSA_ROOTS`) and publishes the tokens as
+    `timestamps/<seq>-<host>.tst` on `rf-node-pins`, never changing a published one. No
+    token for the new anchor is reported as needing attention; one service failing is a
+    warning; later runs fill the gap.
+  - `tools/rf_buyer_check.py` 1.1.0 verifies every token over its pin's anchor hash
+    (`--tsa-roots`), treats a changed or removed token like a rewritten proof, and
+    reports the days the authorities vouch for next to the days the node's clock
+    claims. A record built in one sitting and backdated, by anyone holding the node's
+    keys, verifies as append-only but shows "independently time-stamped on 1 day" and
+    a warning that no anchor time is confirmed. `tools/rf-buyer-check.ps1 -TsaRoots`.
+  - Tests: `tests/test_rf_timestamp.py` (real DigiCert, Sectigo, GlobalSign and SSL.com
+    tokens, verified offline for good and cross-checked with `openssl ts -verify`; a
+    FreeTSA token that must not verify; every RFC 3161 rule broken one at a time by a
+    stand-in authority in `tests/tsa_stub.py`; strict-DER cases; every check removed one
+    at a time is caught by some test), plus rf-daily and buyer-check runs against local
+    stand-in authorities, including outages, impostors and a backdated record.
+  - `fuzz/fuzz_timestamp.py`: a DER-structure-aware fuzz target (graft, delete,
+    duplicate, retag subtrees of real tokens). It fails on any exception other than
+    `TimestampError` and on any accepted token whose signed content differs from a
+    genuine one. Added to `fuzz.yml`. Before release it found a SignerInfo with a missing
+    field that raised `IndexError` instead of `TimestampError` (never accepted); the
+    field count is now checked, with a regression test.
+- `docs/INDEPENDENT-REVIEW-SCOPE.md`: claim 13 (time-stamp verification) and the
+  time-stamp verifier in scope.
 
 ### Security
 - Anchor signatures were accepted in more than one base64 spelling. `b64decode(validate=True)`

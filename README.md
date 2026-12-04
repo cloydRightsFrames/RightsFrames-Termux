@@ -10,7 +10,9 @@ hash-chained, independently anchored against truncation, and signed against
 forgery with a hybrid of Ed25519 and the post-quantum ML-DSA-65 (NIST FIPS 204)
 — verifiable by any third party with Python and the `cryptography` package. The independent verifier
 imports nothing from RightsFrames itself. No trust in the operator required
-once an anchor hash is held outside the operator's infrastructure.
+once an anchor hash is held outside the operator's infrastructure. Each day's
+anchor is also time-stamped by independent RFC 3161 authorities (DigiCert,
+Sectigo), so its date does not rest on the operator's clock.
 
 ## Prove It Yourself (one command)
 
@@ -30,6 +32,41 @@ single-entry receipt checks close the run: an honest receipt verifies, and an
 edited entry, a quantum-forged receipt and an attacker ledger's receipt are
 rejected. Exit status 0 means every expectation held. See [docs/EVALUATION.md](docs/EVALUATION.md) for the
 threat model, verification paths, and known limitations.
+
+## Check the Live Record (one command)
+
+The demo attacks a ledger it has just made. This checks the real one. Every day the
+Termux node publishes a pin, an append-only proof and independent RFC 3161 time-stamps
+to the `rf-node-pins` branch, and anyone can verify the whole run from a clone of this
+repository:
+
+    # Windows (PowerShell): installs Python's cryptography package privately, opens a report
+    powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1
+
+    # Linux, macOS, Termux
+    python -m pip install --require-hashes -r tools/requirements-buyer-check.txt
+    python tools/rf_buyer_check.py
+
+The check confirms that the branch was only ever appended to: one root, no merges, the
+pins only grew, and no proof was changed or removed. It verifies every proof with
+`verifier/rf_verify.py`, pinned to both of the proof's anchors (Ed25519 + ML-DSA-65,
+RFC 9162 consistency). It verifies every time-stamp token with
+`verifier/rf_timestamp.py` against pinned authority roots (`verifier/tsa-roots.pem`),
+over the anchor hash it claims, and refuses any token that was changed or removed. It
+then reports the unbroken run, the days its signed anchor times cover, and the days the
+authorities vouch for. It also reads GitHub's public rules for the branch and runs the
+tamper demo. It writes `.rf-buyer-check/rf-buyer-report.html` and `.json`. No ledger
+entry is needed or disclosed.
+
+The time-stamps close the gap a pure signature chain leaves. Someone holding the node's
+keys could build a self-consistent record in one sitting and date it as if it had grown
+for months. No authority will sign a time in the past, so every token in such a record
+carries the day it was really made, and the check says so: "signed on 90 days,
+independently time-stamped on 1 day".
+
+It ends with a `--since <tip>` command. Run that later to show that nothing published
+up to the first check was rewritten in between. Exit status: 0 verified, 1 failed or
+nothing to verify yet, 2 could not run.
 
 ## Commercial Pilot
 
@@ -65,6 +102,7 @@ described — with the test scripts included in this repo.
 | RFC 9162 Merkle root in every hybrid anchor (`rf.anchor.v4`) | Proving one entry without exposing the others | O(log n) inclusion receipt, `rf_verify.py --receipt` |
 | RFC 9162 consistency proof between two anchors (`rf.consistency.v1`) | History rewritten behind an anchor someone already pinned | O(log n) append-only proof with no entries in it, `rf_verify.py --consistency` |
 | Signing keys sealed at rest (`rf.sealed-key.v1`) | Key theft from disks, backups and copies of the data directory | Argon2id/scrypt + AES-256-GCM; `RF_REQUIRE_SEALED_KEYS=1` fails closed |
+| RFC 3161 time-stamps of each daily anchor from independent authorities | A record built later and backdated, even by someone holding the keys | `verifier/rf_timestamp.py`: CMS signature, RFC 3161 rules and the chain to pinned authority roots, checked at the authority's signing time |
 
 ## Prove One Entry, Disclose Nothing Else
 
@@ -144,7 +182,7 @@ someone other than its author) and these checks, all enforced in CI:
 | Container built as documented, run read-only, non-root, with no Linux capabilities, auth and restart durability tested, image scanned by Trivy | `container.yml` |
 | Supply-chain policy as code: every action pinned to a commit SHA, every `pip install` hash-locked, least-privilege `permissions`, a timeout on every job, no `pull_request_target`, release controls present | `tools/verify_supply_chain_policy.py` |
 | Release: annotated tag, two independent builds that must match byte for byte, SLSA Build L3 provenance, a reproducible CycloneDX SBOM attested to the release artifact, and an hourly re-verification of the latest release | `provenance-gate.yml`, `continuous-release-integrity.yml` |
-| Coverage-guided fuzzing (Atheris / libFuzzer) of the verifier's bundle, receipt and consistency-proof parsers, and of the two Merkle implementations against each other: two minutes per target on every change, fifteen each week | `fuzz.yml`, `fuzz/` |
+| Coverage-guided fuzzing (Atheris / libFuzzer) of the verifier's bundle, receipt and consistency-proof parsers, of the RFC 3161 time-stamp token verifier (DER-structure-aware, seeded with real DigiCert, Sectigo, GlobalSign and SSL.com tokens), and of the two Merkle implementations against each other: two minutes per target on every change, fifteen each week | `fuzz.yml`, `fuzz/` |
 | OpenSSF Scorecard published weekly | `scorecard.yml` |
 
 Every dependency, including the CI tools, is installed from a hash-locked
@@ -250,8 +288,10 @@ remain what detects rewritten history.
 
 `termux/rf-daily.sh` runs once a day from cron. It records an attestation in the ledger,
 signs an anchor that covers it, pins the anchor, and pushes the pins file to the
-`rf-node-pins` branch of this repository on GitHub. That copy grows by one pin a day and
-lives off the phone. Each run:
+`rf-node-pins` branch of this repository on GitHub. It also pushes the proof that the
+newly signed ledger is the previous one with entries appended, and RFC 3161 time-stamps
+of the new anchor from independent authorities. That record grows by one pin, one proof
+and its time-stamps a day and lives off the phone. Each run:
 
 1. fetches `rf-node-pins` and stops unless the phone's pins file extends GitHub's copy
    byte for byte. A missing file is restored from GitHub; the first run starts from
@@ -260,9 +300,20 @@ lives off the phone. Each run:
 3. runs `rf-attest --record`. A failing check is reported, and the day is still
    anchored;
 4. appends an audit entry, signs a new anchor and pins it;
-5. commits the pins file to `rf-node-pins` as a fast-forward of GitHub's copy, never
-   forced, and pushes it with retries. A pin that could not be pushed is kept and goes
-   out with the next run.
+5. exports the `rf.consistency.v1` proof from the previous pin to the new one with
+   `tools/rf_pin_proofs.py` and checks it with the independent verifier, pinned to both
+   anchors. A proof holds two signed anchors and two public keys, and no ledger entry.
+   Published proofs are never redone. A proof that fails is held back, reported, and
+   exported again by the next run. Ed25519-only anchors cannot be proven and are skipped;
+6. asks DigiCert and Sectigo to time-stamp the new anchor's hash with
+   `tools/rf_timestamp_anchor.py`, and keeps each token only after verifying it against
+   the pinned authority roots, the exact anchor hash and the request's nonce. Only the
+   hash leaves the phone. Anchors without a token (a day the services were unreachable,
+   or pins made before time-stamping) are time-stamped by later runs, newest first, and
+   published tokens are never redone. `RF_TSA_URLS` lists the services (empty: off);
+7. commits the pins file, `proofs/`, `timestamps/` and a README to `rf-node-pins` as a
+   fast-forward of GitHub's copy, never forced, and pushes it with retries. Anything that
+   could not be pushed is kept and goes out with the next run.
 
 Cron reads none of `~/.bashrc`, so the defaults match the node's layout:
 `~/rightsframes-data`, `~/.rightsframes/secrets/rf_key_passphrase`, sealed keys required,
@@ -271,11 +322,12 @@ that file in `~/.bashrc`, so interactive `rf-attest` checks the same pins.
 
     bash ~/RightsFrames-Termux/termux/rf-daily.sh --install   # once: rf-daily command, cron job at 03:17
     rf-daily                                                   # run now
-    rf-daily status                                            # last run, schedule, crond, pins
+    rf-daily status                                            # last run, schedule, crond, pins, proofs, time-stamps
 
-Exit codes: 0 done, 4 needs attention (pins or ledger refused, or an attestation
-failure), 5 anchored and pinned on the phone but not pushed, 1 usage or setup error. A
-non-zero run also posts a Termux:API notification.
+Exit codes: 0 done, 4 needs attention (pins or ledger refused, a proof that did not
+verify, no time-stamp for the new anchor, or an attestation failure), 5 anchored and
+pinned on the phone but not pushed, 1 usage or setup error. A non-zero run also posts a
+Termux:API notification.
 
 A repository ruleset that blocks force-pushes and deletion on `rf-node-pins` makes the
 published copy append-only. It holds against someone with the phone's GitHub credential
@@ -291,7 +343,11 @@ who holds the operator's signing keys (and, for sealed keys, the passphrase)
 can rewrite history consistently; only
 anchor hashes pinned outside the operator's infrastructure (`pins/`,
 `--pin-anchor`) detect that. Entries written after the newest anchor are not
-covered by any signature until the next anchor. No third-party security
+covered by any signature until the next anchor. Anchor times come from the
+node's own clock. RFC 3161 time-stamps bound them from one side only: each shows
+its anchor existed no later than the authority's time, which rests on trusting
+DigiCert and Sectigo; revocation of their certificates is not checked, and pins
+made before time-stamping began carry only a later token. No third-party security
 audit has been performed yet; [docs/INDEPENDENT-REVIEW-SCOPE.md](docs/INDEPENDENT-REVIEW-SCOPE.md)
 is the statement of work for one. Changes to `main` need two approvals, but
 today those come from the maintainer's second account and one collaborator,

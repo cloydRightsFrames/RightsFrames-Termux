@@ -21,7 +21,10 @@ third party can verify offline, without trusting the operator.
 | Inclusion receipts | `core/rf_receipt.py`, `tools/rf_export_receipt.py` | `rf.receipt.v1`: proves one entry without the rest |
 | Consistency proofs | `core/rf_consistency.py`, `tools/rf_export_consistency.py` | `rf.consistency.v1`: proves a later anchor only appended to an earlier one, with no entries |
 | Key sealing | `core/rf_keyseal.py`, `tools/rf_seal_keys.py` | `rf.sealed-key.v1`: private keys encrypted at rest |
-| Fuzz targets | `fuzz/`, `.github/workflows/fuzz.yml` | Atheris / libFuzzer runs of the verifier's parsers and of both Merkle implementations |
+| Time-stamp verifier | `verifier/rf_timestamp.py`, `verifier/tsa-roots.pem` | Independent RFC 3161 token verification (strict DER, CMS signature, ESS SigningCertificateV2, critical timeStamping EKU, chain to pinned roots at the authority's time); imports nothing from RightsFrames |
+| Daily time-stamps | `tools/rf_timestamp_anchor.py` | Gets and verifies DigiCert and Sectigo tokens over each pinned anchor hash for `rf-daily` |
+| Live record check | `tools/rf_buyer_check.py`, `tools/rf-buyer-check.ps1` | Verifies the node's published daily pins, proofs and time-stamps (`rf-node-pins`) and writes a report |
+| Fuzz targets | `fuzz/`, `.github/workflows/fuzz.yml` | Atheris / libFuzzer runs of the verifier's parsers, of the time-stamp verifier, and of both Merkle implementations |
 | Release provenance | `.github/workflows/slsa-build-l3.yml`, `tools/verify_release_external.sh` | Reproducible release tarball with SLSA provenance |
 
 ## Security model
@@ -101,32 +104,48 @@ Strict flags for auditors:
    post-quantum and receipt checks are skipped (eight expectations). Exit status 0 means all held. `--keep DIR` keeps every
    forged bundle for inspection.
 
-2. **Full test suite**:
+2. **The live record** (under a minute): the Termux node publishes a pin and an
+   append-only proof every day to the `rf-node-pins` branch. From a clone:
+
+       powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1      # Windows
+       python tools/rf_buyer_check.py                                         # elsewhere
+
+   Checks that the branch was only ever appended to and verifies every proof pinned to
+   both of its anchors. Reports the unbroken run of daily proofs and the days its signed
+   anchor times cover, reads GitHub's public rules for the branch, and runs the demo
+   above. Writes `.rf-buyer-check/rf-buyer-report.html`. Keep the `--since <tip>`
+   command it prints, and run it at your next review: it fails if anything published up
+   to now was rewritten in between.
+
+3. **Full test suite**:
 
        python -m pip install --require-hashes -r core/requirements.txt -r core/requirements-test.txt
        python -m pytest -q
 
    CI runs the same suite on Ubuntu and Windows (`.github/workflows/verify.yml`).
 
-3. **Coverage**:
+4. **Coverage**:
 
        python -m pip install coverage
        python -m coverage run --source=core,verifier,cli,enterprise,tools -m pytest -q
        python -m coverage report
 
-4. **Release provenance**: follow [EXTERNAL-VERIFICATION.md](EXTERNAL-VERIFICATION.md)
+5. **Release provenance**: follow [EXTERNAL-VERIFICATION.md](EXTERNAL-VERIFICATION.md)
    to verify a release tarball's attestation, checksum, tag object, and
    byte-for-byte reproduction from the public source tree.
 
-5. **Bundle format**: [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md).
-   The verifier, receipts and consistency proofs included, is under 900 lines and can be re-implemented independently.
+6. **Bundle format**: [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md).
+   The verifier, receipts and consistency proofs included, is about 900 lines; the
+   RFC 3161 time-stamp verifier is about 550 more. Each can be re-implemented
+   independently, and `tests/test_rf_timestamp.py` cross-checks the second against
+   `openssl ts -verify` on real tokens.
 
 ## Known limitations
 
 - **No third-party security audit yet.** The claims above are tested by the
   author's adversarial tests and the demo, not by an independent reviewer.
   [INDEPENDENT-REVIEW-SCOPE.md](INDEPENDENT-REVIEW-SCOPE.md) defines the review
-  that would change this, with the twelve claims it must confirm or refute.
+  that would change this, with the thirteen claims it must confirm or refute.
 - **Key custody.** The operator's Ed25519 and ML-DSA-65 private keys live on
   the operator's host, sealed at rest when a passphrase is configured. An
   attacker with both keys (and, if sealed, the passphrase or the running
@@ -147,6 +166,13 @@ Strict flags for auditors:
   append cut short by a crash is detected and must be repaired with
   `tools/rf_repair_anchor_log.py`, which keeps the fragment and records the repair
   in the ledger.
+- **Time.** Anchor times come from the operator's clock. RFC 3161 tokens from
+  DigiCert and Sectigo show each anchor existed no later than the authority's
+  time; they do not show it did not exist earlier, they rest on trusting those
+  authorities, and certificate revocation is not checked (validity is checked
+  at the authority's signing time, so old tokens keep verifying). Anchors made
+  before time-stamping began, or on a day the authorities were unreachable,
+  carry only a later token; the record check reports them.
 - **Unanchored tail.** Entries written after the newest anchor carry no
   signature, and no inclusion receipt can be issued for them, until the next
   anchor is created and pinned.

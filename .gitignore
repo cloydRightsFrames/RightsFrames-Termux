@@ -11,3 +11,6 @@ fuzz-artifacts/
 /oom-*
 /timeout-*
 /slow-unit-*
+
+# tools/rf-buyer-check.ps1 and tools/rf_buyer_check.py: private venv and reports
+.rf-buyer-check/

@@ -19,12 +19,13 @@ Android/Termux node.
 
 ## 2. In scope
 
-About 2,700 lines of Python, pinned to one commit of
+About 3,750 lines of Python, pinned to one commit of
 `github.com/cloydRightsFrames/RightsFrames-Termux` named in the engagement letter.
 
 | Component | Path | Lines | Review focus |
 |---|---|---|---|
-| Independent verifier | `verifier/rf_verify.py` | ~700 | Every check; fail-closed behaviour; parser strictness; trust-level logic |
+| Independent verifier | `verifier/rf_verify.py` | ~900 | Every check; fail-closed behaviour; parser strictness; trust-level logic |
+| Time-stamp verifier | `verifier/rf_timestamp.py`, `verifier/tsa-roots.pem` | ~550 | DER strictness, CMS signed-attribute handling, RFC 3161 section 2.3 certificate rules, chain building to pinned roots |
 | Ledger core | `core/rf_core.py` | ~970 | Entry hashing, anchor creation and verification, downgrade rules, snapshot use, crash consistency, key loading |
 | Merkle tree | `core/rf_merkle.py` | ~180 | RFC 9162 conformance (tree head, inclusion paths) |
 | Inclusion receipts | `core/rf_receipt.py`, `tools/rf_export_receipt.py` | ~230 | That a receipt proves exactly what the verifier reports |
@@ -81,6 +82,13 @@ Each claim is falsifiable. A finding is any input that violates one.
     hostile parameters cannot make the loader allocate unbounded memory or CPU.
 12. **Auth atomicity (secondary).** A credential change and its ledger audit entry
     commit in one transaction; an idempotent write is applied at most once.
+13. **Time-stamps.** `verify_token` returns a result only for a DER TimeStampToken
+    whose TSTInfo imprint is the SHA-256 digest given, whose signed attributes carry
+    id-ct-TSTInfo and the TSTInfo's digest, whose signature verifies under exactly one
+    certificate in the token with a critical extended key usage of exactly
+    id-kp-timeStamping, and whose chain reaches a certificate with the subject and key
+    of a pinned root, every link valid at the token's own time. Every other input,
+    malformed DER included, raises `TimestampError` and never another exception.
 
 ## 4. Attacker model
 
@@ -92,7 +100,8 @@ claim says otherwise:
   held elsewhere;
 - hold the Ed25519 private key (claim 4), or both private keys (claim 3);
 - craft arbitrary bundle ZIPs and receipt JSON, including malformed, oversized,
-  duplicate-key and non-canonical inputs;
+  duplicate-key and non-canonical inputs, and arbitrary time-stamp tokens built from
+  genuine ones (claim 13) without any authority's private key;
 - interleave writes with `append_entry` and `create_anchor` (claims 9 and 12);
 - interrupt the process at any instruction (claim 10).
 

@@ -1,7 +1,8 @@
 name: Fuzz
 
 # Coverage-guided fuzzing (Atheris / libFuzzer) of the independent verifier's three
-# document parsers and of the two RFC 9162 Merkle implementations against each other.
+# document parsers, of the RFC 3161 time-stamp token verifier, and of the two RFC 9162
+# Merkle implementations against each other.
 # A short run on every change, a longer one each week. See fuzz/_harness.py.
 
 on:
@@ -27,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [receipt, consistency, bundle, merkle]
+        target: [receipt, consistency, bundle, merkle, timestamp]
     env:
       TARGET: ${{ matrix.target }}
       # Seconds of fuzzing per target: short on a change, longer on the weekly run.
