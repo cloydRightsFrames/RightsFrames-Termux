@@ -23,9 +23,9 @@ Members:
     power of two below n, odd nodes never duplicated. Ed25519 `signature` and ML-DSA-65 `pq_signature`
     over the ASCII `anchor_hash`, ML-DSA context string `rf.anchor.v4`. The verifier recomputes every
     `merkle_root` from the ledger.
-  - `rf.anchor.v5` (hybrid, Merkle, next-key commitment) core: v4 core plus `next_key_digest`; ML-DSA
-    context string `rf.anchor.v5`. A key rotation anchor's core also holds `rotation`. See
-    [Key rotation](#key-rotation-rfanchorv5) below.
+  - `rf.anchor.v5` (hybrid, Merkle, next-key commitment, written by v0.5.0+) core: v4 core plus
+    `next_key_digest`; ML-DSA context string `rf.anchor.v5`. A key rotation anchor's core also holds
+    `rotation`. See [Key rotation](#key-rotation-rfanchorv5) below.
   - Legacy anchors (no `key_id`) hash `json.dumps(core, sort_keys=True)` and may not claim `rf.anchor.v3`.
   - Each anchor must satisfy `ledger_head == entry_hash of entry[ledger_count]` and chain to its
     predecessor through `prev_anchor_hash`.

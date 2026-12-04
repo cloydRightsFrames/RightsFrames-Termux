@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---|---|
-| Latest release (`v0.4.x`) | Yes: security fixes are released as a new patch version |
+| Latest release (`v0.5.x`) | Yes: security fixes are released as a new patch version |
 | Older releases | No: upgrade to the latest release |
 
 Every release can be verified independently, without trusting this
