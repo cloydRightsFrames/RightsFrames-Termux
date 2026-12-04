@@ -708,6 +708,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 try:
                     server.serve_forever()
                 except KeyboardInterrupt:
+                    # Expected on Ctrl-C: allow graceful exit; cleanup runs in finally.
                     pass
                 finally:
                     server.server_close()
