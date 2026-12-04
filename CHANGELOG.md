@@ -6,6 +6,28 @@ every release is an annotated tag built, reproduced and attested by
 
 ## Unreleased
 
+### Added
+- Signed key rotation, independent verifier side (`rf.anchor.v5`). A v5 anchor commits
+  to the NEXT key pair (`next_key_digest`), fixed for the key period by its first v5
+  anchor. A rotation anchor carries the previous and the new public keys and is signed
+  by the new keys. A planned rotation is also signed by the previous keys. A recovery
+  rotation, used when the current keys are lost or stolen, is valid only to the keys
+  committed in advance.
+  - The verifier refuses:
+    - a rotation to keys that were not committed;
+    - a rotation that misstates or hides the commitment;
+    - a change of commitment within a period;
+    - a v5 to v4 downgrade;
+    - reuse of a retired key;
+    - a rotation that does not start from the keys in force;
+    - an anchor that commits to its own keys.
+  - Bundles carry the current keys. A key pin may name the key of any period, with a
+    warning to move a pin of a retired key.
+  - Consistency proofs list the rotations between their two anchors (`rotations`).
+  - Receipts accept v5 anchors.
+  - The node does not create v5 anchors yet: that comes with the core side of this
+    change.
+
 ### Fixed
 - `tools/rf_buyer_check.py` 1.1.1: the history line gave the first and last commit dates
   in the committer's own time zone, while every other date in the report is UTC. A
