@@ -344,7 +344,7 @@ def test_receipt_against_older_pinned_anchor(ledger):
 
 @needs_pq
 def test_receipt_selection_errors(ledger, tmp_path, monkeypatch):
-    with pytest.raises(rf_receipt.ReceiptUnavailable, match='no rf.anchor.v4 anchor covers entry 8'):
+    with pytest.raises(rf_receipt.ReceiptUnavailable, match='no rf.anchor.v4 or later anchor covers entry 8'):
         rf_receipt.build_receipt(ledger['base'], 8)
     with pytest.raises(rf_receipt.ReceiptUnavailable, match='not entry 5'):
         rf_receipt.build_receipt(ledger['base'], 5, anchor_seq=1)

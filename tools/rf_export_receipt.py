@@ -3,7 +3,7 @@
 
 The receipt proves that ONE ledger entry is in the hybrid-signed (Ed25519 + ML-DSA-65)
 ledger without revealing any other entry: the entry, an RFC 9162 Merkle inclusion path,
-the rf.anchor.v4 anchor that signs the Merkle root, and both public keys.
+the rf.anchor.v4 or v5 anchor that signs the Merkle root, and both public keys.
 
     python tools/rf_export_receipt.py --data-dir /data --entry-id 42 --out receipt-42.json
     python verifier/rf_verify.py receipt-42.json --receipt --pin-anchor SEQ:HASH
@@ -59,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='Export a single-entry inclusion receipt.')
     parser.add_argument('--data-dir', default=os.environ.get('RF_DATA_DIR'))
     parser.add_argument('--entry-id', type=int, required=True)
-    parser.add_argument('--anchor-seq', type=int, help='prove against this rf.anchor.v4 anchor')
+    parser.add_argument('--anchor-seq', type=int, help='prove against this rf.anchor.v4 or v5 anchor')
     parser.add_argument('--out', required=True, help='output file (must not exist)')
     args = parser.parse_args(argv)
     if not args.data_dir:

@@ -51,7 +51,8 @@ INTERESTING: tuple[Any, ...] = (
     None, True, False, 0, 1, -1, 2, 2 ** 31, 2 ** 63, 2 ** 64, 10 ** 30, 0.5, -0.0, 1.0,
     '', ' ', 'a', '0' * 64, 'f' * 64, 'F' * 64, '0' * 63, '0' * 65, 'A' * 300,
     '\ud800', '\udfff', '\x00', 'é', '\n',
-    'rf.anchor.v2', 'rf.anchor.v3', 'rf.anchor.v4', 'rf.receipt.v1', 'rf.consistency.v1',
+    'rf.anchor.v2', 'rf.anchor.v3', 'rf.anchor.v4', 'rf.anchor.v5', 'rf.receipt.v1', 'rf.consistency.v1',
+    'planned', 'recovery',
     'rf.evidence.v1', 'rf.evidence.v2', 'ed25519:' + '0' * 64, 'mldsa65:' + '0' * 64,
     '2026-01-01T00:00:00.000000Z', '0000-00-00T00:00:00.000000Z',
     [], {}, [[]], [None], {'a': 1}, _INF, _NEG_INF, _NAN, _HUGE,
@@ -122,6 +123,35 @@ class World:
         bundle = self.dir / 'genuine.zip'
         rf_export_evidence.export_bundle(data, bundle)
         self.bundle = bundle.read_bytes()
+
+        # A ledger that commits to its next keys and rotates to them (rf.anchor.v5), for the
+        # key-rotation paths. Its kit keys are random: rotation never needs fixed keys.
+        rotating = self.dir / 'rotating'
+        self._point(rotating)
+        self._install_keys(
+            ed25519.Ed25519PrivateKey.from_private_bytes(
+                hashlib.sha256(b'rightsframes fuzz ed25519 rotating test key').digest()),
+            mldsa.MLDSA65PrivateKey.from_seed_bytes(
+                hashlib.sha256(b'rightsframes fuzz ml-dsa-65 rotating test key').digest()))
+        self.rotated_anchors: list[dict[str, Any]] = []
+        for upto, step in ((3, None), (5, 'prepare'), (5, 'rotate'), (7, None)):
+            for number in range(self._count(), upto):
+                rf_core.append_entry('fuzz.rotating', {'n': number})
+            if step == 'prepare':
+                rf_core.prepare_next_keys(self.dir / 'kit-1')
+            if step == 'rotate':
+                rf_core.rotate_keys(self.dir / 'kit-1', self.dir / 'kit-2')
+                self.rotated_anchors = rf_core._read_anchors()
+            else:
+                self.rotated_anchors.append(rf_core.create_anchor())
+        self.rotated_key_id = self.rotated_anchors[0]['key_id']
+        self.rotated_entries = self._entries()
+        self.rotated_proofs = [
+            rf_consistency.build_consistency_proof(rotating, first, second)
+            for first, second in ((1, 4), (2, 3), (3, 4), (1, 3))]
+        rotated_bundle = self.dir / 'rotated.zip'
+        rf_export_evidence.export_bundle(rotating, rotated_bundle)
+        self.rotated_bundle = rotated_bundle.read_bytes()
 
         # An Ed25519-only ledger, for the pre-hybrid (rf.evidence.v1 / rf.anchor.v2) paths.
         os.environ['RF_PQ_SIGNING'] = 'off'

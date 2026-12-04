@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Charlie Loyd
+# SPDX-License-Identifier: MIT
 """Independent RFC 3161 time-stamp token verifier.
 
 Checks that an RFC 3161 TimeStampToken (a CMS SignedData over a TSTInfo) was issued

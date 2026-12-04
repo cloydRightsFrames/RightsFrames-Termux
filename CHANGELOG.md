@@ -4,6 +4,66 @@ All notable changes to this project. Versions follow semantic versioning;
 every release is an annotated tag built, reproduced and attested by
 `.github/workflows/provenance-gate.yml`.
 
+## Unreleased
+
+### Added
+- Signed key rotation with pre-committed next keys (`rf.anchor.v5`). A v5 anchor commits
+  to the NEXT key pair (`next_key_digest`), fixed for the key period by its first v5
+  anchor. A rotation anchor carries the previous and the new public keys and is signed
+  by the new keys. A planned rotation is also signed by the previous keys. A recovery
+  rotation, used when the current keys are lost or stolen, is valid only to the keys
+  committed in advance, so a thief holding the current keys cannot rotate the ledger to
+  keys of their own. Format: `docs/EVIDENCE-BUNDLE-SPEC.md`.
+  - Node (`core/rf_core.py`, `core/rf_rotation.py`):
+    - `tools/rf_rotate_keys.py prepare` writes the next key pair to a kit directory
+      meant to live off the node, sealed under `RF_KEY_PASSPHRASE` when set. Every
+      anchor from then on commits to it.
+    - `rotate` appends the rotation anchor, commits to a new kit, then installs the
+      keys. An interrupted rotation is finished by running the same command again.
+      `--recovery` rotates without the current keys.
+    - `status` shows the keys in force, the commitment and past rotations.
+    - Local verification walks the key periods with the same rules as the verifier.
+    - The node refuses to anchor with keys that are not the newest period's.
+  - Independent verifier, which refuses:
+    - a rotation to keys that were not committed;
+    - a rotation that misstates or hides the commitment;
+    - a change of commitment within a period;
+    - a v5 to v4 downgrade;
+    - reuse of a retired key;
+    - a rotation that does not start from the keys in force;
+    - an anchor that commits to its own keys.
+  - Bundles carry the current keys. A key pin may name the key of any period, with a
+    warning to move a pin of a retired key and a warning for uncommitted rotations.
+  - Consistency proofs list the rotations between their two anchors (`rotations`).
+    Receipts carry the keys of their anchor's period. Daily proofs (`rf_pin_proofs.py`)
+    accept v5 anchors.
+  - `tools/rf_buyer_check.py` 1.2.0 compares each pin with its own anchor's key, reports
+    rotations, and gives the newest key as the record's key.
+  - The demo adds three checks (17 in all): an honest committed rotation verifies
+    against a pin of the first key, and a thief with the stolen keys who rotates to
+    keys of their own is rejected, both as a planned and as a recovery rotation.
+  - Fuzzing covers a rotated ledger. It found a crash on a hostile key id in a v5
+    anchor, now fixed with a regression test.
+
+- External signers (`core/rf_signer.py`, `docs/EXTERNAL-SIGNERS.md`): either private
+  key, or both, can stay in an HSM, KMS or other device. The node holds only the public
+  key and runs `RF_ED25519_SIGNER_COMMAND` or `RF_MLDSA65_SIGNER_COMMAND` once per
+  signature, with a small JSON protocol.
+  - ML-DSA-65 requests include the FIPS 204 external mu, for devices that sign a
+    precomputed mu. Tests check it against `cryptography`'s `sign_mu` and `verify_mu`.
+  - The node verifies every returned signature before writing it. A wrong, malformed
+    or missing signature leaves the anchor log untouched.
+  - The node refuses a device key that is not the ledger's key, or a key file present
+    next to a signer command.
+  - Not yet tested against a real device. Rotation refuses to run while a signer is
+    configured.
+
+### Fixed
+- `tools/rf_buyer_check.py` 1.2.0: the history line gave the first and last commit dates
+  in the committer's own time zone, while every other date in the report is UTC. A
+  phone at UTC-5 publishing in the evening showed "2026-12-03 to 2026-12-03" next to
+  anchor and time-stamp days ending 2026-12-04. Commit dates are now reported in UTC.
+
 ## v0.4.0
 
 ### Removed

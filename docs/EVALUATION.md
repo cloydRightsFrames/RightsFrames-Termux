@@ -150,10 +150,26 @@ Strict flags for auditors:
   the operator's host, sealed at rest when a passphrase is configured. An
   attacker with both keys (and, if sealed, the passphrase or the running
   process's memory) can rewrite history consistently; only anchor pins held
-  elsewhere detect it. Hardware-backed keys (HSM, TPM, Android Keystore) are
-  not supported: ML-DSA-65 is not yet available in them.
-- **Key rotation.** A ledger is bound to one Ed25519 and one ML-DSA-65 key
-  pair; there is no signed key-rotation record yet.
+  elsewhere detect it. Either key can instead stay in an HSM, KMS or other
+  device through an external signer command
+  ([EXTERNAL-SIGNERS.md](EXTERNAL-SIGNERS.md)). The node verifies every
+  signature the device returns.
+  - The ML-DSA-65 external-mu computation is checked against the FIPS 204
+    implementation in `cryptography`.
+  - Limit: no real HSM or KMS has been tested.
+  - Limit: rotation does not yet run with keys held in a device.
+  - Limit: a device stops key theft, not misuse of a compromised running node.
+- **Key rotation** (`rf.anchor.v5`, `tools/rf_rotate_keys.py`). Anchors commit
+  in advance to the next key pair, which the owner keeps off the node. A
+  rotation installs those keys and is signed by the new keys and, when
+  planned, by the old ones. If the current keys are stolen, the thief cannot
+  rotate to keys of their own, and the owner can still rotate without the
+  stolen keys (recovery).
+  - Limit: until the rotation, the thief can still sign anchors and fork the
+    record from the last anchor they saw. Anchor pins held elsewhere decide
+    which fork is genuine, as they do today.
+  - Limit: ledgers that have not prepared next keys can rotate only with the
+    old keys' signatures. The verifier warns about such rotations.
 - **Post-quantum scope.** ML-DSA-65 protects anchor signatures. Entry and
   anchor hashing use SHA-256, which keeps a large margin against known quantum
   attacks. Ledgers anchored before upgrading stay Ed25519-only until the first

@@ -14,7 +14,7 @@ whole run with tools/rf_buyer_check.py.
 
 --have-file lists proof file names already published, one per line; those pairs are
 skipped, so a published proof is never re-exported or replaced. Pairs whose anchors
-are not hybrid rf.anchor.v4 anchors (made before post-quantum signing) cannot be
+are not hybrid Merkle anchors (rf.anchor.v4 or v5; older ones predate post-quantum signing) cannot be
 proven and are skipped. Read-only for the ledger; never reads a private key; refuses
 to overwrite an existing file.
 
@@ -31,7 +31,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ANCHOR_V4 = 'rf.anchor.v4'
+MERKLE_SCHEMAS = ('rf.anchor.v4', 'rf.anchor.v5')
 PROOF_NAME = re.compile(r'^(\d{8})-(\d{8})\.json\Z')
 
 
@@ -79,7 +79,7 @@ def export_pin_proofs(data_dir, pins_path, out_dir, have=()) -> dict:
         if a not in schemas or b not in schemas:
             result['failed'].append((name, f'anchor {a if a not in schemas else b} is not in the ledger'))
             continue
-        if schemas[a] != ANCHOR_V4 or schemas[b] != ANCHOR_V4:
+        if schemas[a] not in MERKLE_SCHEMAS or schemas[b] not in MERKLE_SCHEMAS:
             result['not_hybrid'] += 1
             continue
         out_dir.mkdir(parents=True, exist_ok=True)

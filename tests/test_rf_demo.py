@@ -23,7 +23,7 @@ def test_demo_all_expectations_hold(capsys):
     assert report['passed'] is True
     checks = {item['check']: item for item in report['results']}
     hybrid = report['post_quantum'] != 'unavailable'
-    assert len(checks) == (14 if hybrid else 8)
+    assert len(checks) == (17 if hybrid else 8)
     pinned = checks['honest bundle, operator pins held externally']
     assert pinned['exit'] == 0 and 'anchor_pinned' in pinned['outcome']
     if hybrid:

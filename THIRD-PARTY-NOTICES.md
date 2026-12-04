@@ -1,6 +1,6 @@
 # Third-party acknowledgments and license inventory
 
-Review date: 2026-11-27. Scope: the public RightsFrames-Termux source at commit `89c9b58e00aedb94da5ba8f60f75480c9ea7c26e`. This is a preliminary inventory, not an SBOM or a license clearance certificate. All upstream rights remain with their respective owners. The repository MIT license does not replace third-party terms. Verify exact distribution metadata, copyright notices, complete license text, modifications and bundled components before release.
+Review date: 2026-11-27. Scope: the public RightsFrames-Termux source at commit `89c9b58e00aedb94da5ba8f60f75480c9ea7c26e`. This is a preliminary inventory, not an SBOM or a license clearance certificate. All upstream rights remain with their respective owners. The repository's own licenses (MIT and FSL-1.1-ALv2, see LICENSING.md) do not replace third-party terms. Verify exact distribution metadata, copyright notices, complete license text, modifications and bundled components before release.
 
 ## Python dependency inventory
 

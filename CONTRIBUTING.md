@@ -85,3 +85,27 @@ squash-only. Releases are cut by pushing an annotated `v*` tag on a green
 
 Conventional prefixes: `feat`, `fix`, `ci`, `build`, `chore`, `docs`,
 `test`, `security`, with an optional scope, e.g. `ci(deps): ...`.
+
+## Contributor terms
+
+RightsFrames is offered under two licenses (MIT for the verifier side, FSL-1.1-ALv2
+for the rest; see `LICENSING.md`) and under commercial licenses. That is only
+possible while one owner holds the rights in all of it. So:
+
+- Commits are accepted only from accounts in the contributor register,
+  `.github/contributor-rights.json`. The `Contributor rights register` check refuses
+  any other author, committer or `Co-authored-by` name. It reads the register from
+  the base branch, so a pull request cannot add its own author.
+- Someone who is not the owner first signs a contributor agreement with the owner.
+  In it they assign the copyright in their contributions to the owner, or grant the
+  owner a perpetual, irrevocable, worldwide, royalty-free license to use, sublicense
+  and relicense them, including under commercial terms. They also confirm that they
+  have the right to do so, for example that no employer claims the work. Their
+  account is then added to the register, with that basis, in a separate pull request
+  reviewed by the owner.
+- Commit with an e-mail address linked to your registered GitHub account: an
+  unlinked address fails the check.
+- Say when a change was written with an AI tool. Use a `Co-authored-by` trailer the
+  register recognises, such as `Claude`.
+
+`docs/IP-OWNERSHIP.md` records who has contributed and on what basis.
