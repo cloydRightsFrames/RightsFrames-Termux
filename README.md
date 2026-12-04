@@ -1,0 +1,33 @@
+# rf-node-pins
+
+Written only by `termux/rf-daily.sh` on the RightsFrames Termux node. Every day the
+node signs a new ledger anchor (Ed25519 + ML-DSA-65), pins it here, and publishes the
+proof that the ledger it signs is the previous day's ledger with entries appended.
+
+- `node-pins.jsonl`: one line per daily anchor (seq, anchor_hash, ledger_count,
+  key_id, times). Lines are only ever appended.
+- `proofs/AAAAAAAA-BBBBBBBB.json`: an rf.consistency.v1 append-only proof from pinned
+  anchor A to pinned anchor B: two signed anchors and two public keys, no ledger
+  entry. A published proof is never changed or removed.
+- `timestamps/SSSSSSSS-HOST.tst`: an RFC 3161 time-stamp token from the time-stamping
+  authority at HOST (DigiCert, Sectigo) over the anchor hash of pin S. It shows, without
+  trusting the phone's clock, that the anchor existed no later than the time the
+  authority signed. A published token is never changed or removed.
+
+The branch only fast-forwards; a repository ruleset makes GitHub refuse rewrites and
+deletion.
+
+## Check it yourself
+
+From a clone of the repository's main branch:
+
+    # Windows (PowerShell)
+    powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1
+
+    # Linux, macOS or Termux
+    python3 -m pip install --require-hashes -r tools/requirements-buyer-check.txt
+    python3 tools/rf_buyer_check.py
+
+It verifies every proof against every pin and every time-stamp against the pinned
+authority roots, checks that this branch's history was only ever appended to, runs the
+tamper demo, and writes an HTML and JSON report.
