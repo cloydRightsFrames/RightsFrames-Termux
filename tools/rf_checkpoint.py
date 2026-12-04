@@ -131,7 +131,7 @@ def leaves_text(anchor_hashes: list[str], first: int) -> bytes:
 
 def _write_new(path: Path, data: bytes) -> None:
     """Write a new file; never replaces one, and leaves nothing behind when it fails."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, 'wb') as handle:
             handle.write(data)
