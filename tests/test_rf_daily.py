@@ -681,8 +681,9 @@ def _checkpoints(phone: Phone) -> dict[str, str]:
     return {line.split('\t')[1]: line.split()[2] for line in proc.stdout.decode().splitlines() if line}
 
 
-def _witnessed_phone(tmp_path: Path, witness: Witness, pq: bool = False) -> Phone:
-    """A phone whose anchor log the witness cosigns, set up as docs/WITNESSING.md says."""
+def _witnessed_phone(tmp_path: Path, witness: Witness, pq: bool = False, listed: bool = True) -> Phone:
+    """A phone whose anchor log the witness cosigns, set up as docs/WITNESSING.md says;
+    with listed=False the witness runs but has not been told about this log yet."""
     phone = Phone(tmp_path, pq=pq)
     env = {**phone.env, 'RF_DATA_DIR': str(phone.data),
            'RF_KEY_PASSPHRASE_FILE': str(phone.secrets / 'rf_key_passphrase'), 'RF_REQUIRE_SEALED_KEYS': '1'}
@@ -691,7 +692,9 @@ def _witnessed_phone(tmp_path: Path, witness: Witness, pq: bool = False) -> Phon
     assert 'custody: sealed file' in out, 'sealed with the anchor keys\' passphrase'
     log_vkey = next(line.split(': ', 1)[1] for line in out.splitlines()
                     if line.startswith('log verifier key: '))
-    witness.trust(log_vkey)
+    phone.log_vkey = log_vkey
+    if listed:
+        witness.trust(log_vkey)
     witness.start()
     phone.python(env, *tool, 'add-witness', '--vkey', witness.vkey, '--url', witness.url)
     return phone
@@ -713,7 +716,7 @@ def test_witnesses_cosign_the_anchor_log_every_run_and_the_buyer_check_holds_the
     assert published == (phone.data / 'witnessed_checkpoint.txt').read_bytes()
     assert b'\n\xe2\x80\x94 witness.test/daily ' in published
     message = phone.github('log', '-1', '--format=%B', phone.tip()).stdout.decode()
-    assert 'checkpoints: 1\n' in message and 'rf-daily 1.3.0\n' in message
+    assert 'checkpoints: 1\n' in message and 'rf-daily 1.3.1\n' in message
     assert phone.status()['checkpoints'] == 1 and phone.status()['witnessed_size'] == 2
     readme = phone.github('show', f'{BRANCH}:README.md').stdout.decode()
     assert 'checkpoints/SSSSSSSS.checkpoint' in readme and '--witness VKEY' in readme
@@ -755,6 +758,38 @@ def test_witnesses_cosign_the_anchor_log_every_run_and_the_buyer_check_holds_the
     assert check.returncode == 0, check.out
     assert {c['name']: c['status'] for c in report['checks']}['witnesses'] == 'warn'
     assert 'cosigned by witness.test/daily, but those cosignatures were not checked' in check.out
+
+
+def test_a_new_log_waits_quietly_for_the_witnesses_to_list_it(tmp_path, witness):
+    # Witnesses added before the witness network lists the log: each run says it is
+    # waiting, without an alarm, until the witness knows the log; then it cosigns.
+    phone = _witnessed_phone(tmp_path, witness, listed=False)
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    assert ('waiting for the witnesses to list this log: 0 of 1 required cosignature(s) so far; '
+            'the next run asks again') in proc.out
+    assert phone.status()['result'] == 'ok'
+    assert phone.notifications().strip() == 'remove rf-daily', 'no alarm is posted'
+    assert phone.published() == phone.pins.read_bytes(), 'the day is anchored and published'
+    assert _checkpoints(phone) == {}
+    assert 'witnesses: waiting: yes' in phone.log()
+    witness.stop()
+    witness.trust(phone.log_vkey)  # the witness network lists the log
+    witness.start()
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    assert 'anchors #1 to #3 cosigned by 1 witness(es), quorum 1; publishing 00000003.checkpoint' in proc.out
+    assert set(_checkpoints(phone)) == {'00000003.checkpoint', '00000003.leaves'}
+    # From now on the same answer is an alarm: a witness that cosigned this log and no
+    # longer knows it is not waiting for anything.
+    witness.stop()
+    config = witness.dir / witness.module.CONFIG_NAME
+    config.write_text(json.dumps({**json.loads(config.read_text()), 'logs': []}))
+    witness.start()
+    proc = phone.run()
+    assert proc.returncode == 4, proc.out
+    assert 'witness.test/daily refused: the witness does not know this log' in proc.out
+    assert 'too few witnesses cosigned anchor #4' in phone.notifications()
 
 
 @pytest.mark.parametrize('damage, message', [

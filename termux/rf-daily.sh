@@ -32,7 +32,8 @@
 #       tools/rf_checkpoint.py), signs a checkpoint of the anchor log and asks
 #       each witness to cosign it with the proof that it extends what that
 #       witness cosigned before; with the quorum met, the cosigned checkpoint and
-#       the anchor hashes it adds are published (docs/WITNESSING.md)
+#       the anchor hashes it adds are published (docs/WITNESSING.md); while the
+#       witnesses have not listed a new log yet, the run only warns
 #    9  commits the pins file, the proofs, the time-stamps, the checkpoints and
 #       a README to rf-node-pins as a fast-forward (never forced) and pushes it,
 #       retrying; anything that could not be pushed goes out with the next run
@@ -55,7 +56,8 @@
 #
 #  Exit codes: 0 done; 4 needs attention (pins or ledger refused, a failing
 #  attestation check, no time-stamp for the new anchor, or too few witness
-#  cosignatures); 5 anchored and pinned on the phone but not pushed;
+#  cosignatures once the witnesses list the log); 5 anchored and pinned on the
+#  phone but not pushed;
 #  1 usage or setup error. A non-zero run also posts a Termux:API notification.
 #  Log: ~/.rightsframes/daily/rf-daily.log  Last run: ~/.rightsframes/daily/last-run.json
 # =============================================================================
@@ -63,7 +65,7 @@
 set -Eeuo pipefail
 umask 077
 
-readonly RF_DAILY_VERSION="1.3.0"
+readonly RF_DAILY_VERSION="1.3.1"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly PINS_NAME="node-pins.jsonl"
 # Marks the cron and ~/.bashrc lines this script owns. Other tools also tag lines
@@ -544,7 +546,7 @@ timestamp_anchor() {
 
 # ------------------------------------------------------------ 8 witnesses ---
 witness_anchor() {
-  local out rc=0 have size cosigned quorum published detail
+  local out rc=0 have size cosigned quorum published waiting detail
   if [[ ! -f $RF_DATA_DIR/witnesses.conf ]]; then
     note "witnesses" "off (no witnesses configured; see docs/WITNESSING.md)"
     return 0
@@ -559,6 +561,7 @@ witness_anchor() {
   cosigned="$(printf '%s\n' "$out" | sed -n 's/^cosignatures: \([0-9][0-9]*\)$/\1/p')"
   quorum="$(printf '%s\n' "$out" | sed -n 's/^quorum: \([0-9][0-9]*\)$/\1/p')"
   published="$(printf '%s\n' "$out" | sed -n 's/^published: \([0-9]\{8\}\.checkpoint\)$/\1/p')"
+  waiting="$(printf '%s\n' "$out" | sed -n 's/^waiting: yes$/yes/p')"
   # Published files never change, so only a complete pair from a run that succeeded goes out.
   if ((rc == 0)) && [[ -n $published ]] && ! [[ -f $WORK_DIR/checkpoints/$published \
         && -f $WORK_DIR/checkpoints/${published%.checkpoint}.leaves ]]; then
@@ -575,6 +578,13 @@ witness_anchor() {
         ok "witnesses" "anchors #1 to #$size cosigned by $cosigned witness(es), quorum $quorum; already published"
       fi ;;
     3)
+      if [[ $waiting == yes ]]; then
+        # The quorum was never met and the only witnesses that did not cosign do not know
+        # this log yet: a new log waits for the witness network to list it. No fork shows
+        # this way: a witness that cosigned before, or any other refusal, is never waiting.
+        warn "witnesses" "waiting for the witnesses to list this log: ${cosigned:-0} of ${quorum:-?} required cosignature(s) so far; the next run asks again (docs/WITNESSING.md)"
+        return 0
+      fi
       # awk reads all of its input, so no pipe closes early under pipefail.
       detail="$(printf '%s\n' "$out" \
         | sed -n 's/^witness: \([^ ]*\) \(unreachable\|refused\|invalid\|conflict\): \(.*\)$/\1 \2: \3/p' \

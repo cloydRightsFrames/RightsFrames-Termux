@@ -50,7 +50,9 @@ implementations (`golang.org/x/mod/sumdb/note`, `github.com/transparency-dev/for
    ```
 
    The output shows the origin and the **log verifier key** (`origin+keyhash+key`). This
-   is what witnesses are configured with.
+   is what witnesses are configured with. On a node whose anchor keys are sealed or
+   held in a device, `init` refuses to write the checkpoint key as a plaintext file:
+   without `RF_KEY_PASSPHRASE_FILE` it stops and writes nothing.
 
 2. Back up `~/rightsframes-data/checkpoint_key.pem` off the phone, next to your key
    kit. The file is sealed, so it is safe to store without the passphrase. If the key
@@ -79,15 +81,38 @@ implementations (`golang.org/x/mod/sumdb/note`, `github.com/transparency-dev/for
    python tools/rf_checkpoint.py --data-dir ~/rightsframes-data quorum 1
    ```
 
+   `add-witness` refuses to run before `init`, and `quorum` refuses to run before a
+   witness is added.
+
 5. From then on, every `rf-daily` run (1.3.0 or later) signs a checkpoint after
    anchoring, asks every witness, and publishes the cosigned checkpoint on
    `rf-node-pins` when the quorum is met. When too few witnesses cosign, the day is
    still anchored, pinned and published. The run exits 4 and posts a notification,
    and the next run asks again with a proof covering both days.
 
+   A witness added before it configured your log does not raise that alarm. Until the
+   quorum is met for the first time, a run where every witness that did not cosign
+   answered that it does not know the log (and never cosigned it) only warns that it
+   is waiting for the witnesses to list the log (`rf-daily` 1.3.1 or later). Anything
+   else still exits 4: a witness that refuses for another reason or cannot be reached,
+   a witness that cosigned the log before and no longer knows it, and any shortfall
+   after the quorum was first met.
+
+6. Only after the first cosigned checkpoint is published, tell the people who check
+   your record which witnesses to require. For this repository's daily record check,
+   set the repository variables `RF_WITNESS_KEYS` (the witnesses' verifier keys, taken
+   from their operators) and `RF_WITNESS_QUORUM`. With `RF_WITNESS_KEYS` set and no
+   cosigned checkpoint published, the check fails.
+
 `python tools/rf_checkpoint.py --data-dir ~/rightsframes-data show` prints the origin,
 the log verifier key, where the key is held, every witness with the size it last
 cosigned, and the newest witnessed checkpoint.
+
+**Turning witnessing off.** `remove-witness --name NAME` for each witness. Removing the
+last one deletes `witnesses.conf`, so `rf-daily` reports witnesses as off rather than
+failing. The checkpoints already published stay. Anyone who checks your record with
+`--witness`, including the daily record check through `RF_WITNESS_KEYS`, will see
+those checkpoints fall behind, so tell them first.
 
 ### Files
 

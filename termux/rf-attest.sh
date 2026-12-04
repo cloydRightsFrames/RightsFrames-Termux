@@ -44,7 +44,7 @@
 set -Eeuo pipefail
 umask 077
 
-readonly RF_ATTEST_VERSION="1.2.1"
+readonly RF_ATTEST_VERSION="1.2.2"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly REPORT_SCHEMA="rf.node-attestation.v1"
 
@@ -453,6 +453,36 @@ readonly HISTORY_FILES=(.bash_history .zsh_history .python_history)
 readonly CREDENTIAL_VARS=(ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_ADMIN_KEY OPENAI_API_KEY
                           GITHUB_TOKEN GH_TOKEN AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN RF_KEY_PASSPHRASE)
 
+# The line numbers in file $1 where secret kind $2 appears. Only line numbers come out:
+# the matching text never leaves the pipe. A private key counts only when key material
+# follows its header, on the same line (a one-line key with escaped newlines) or on the
+# next (a PEM body line, or the Proc-Type line of an encrypted PKCS#1 key). A command that
+# only names the header, such as a search for it, holds no key. On the header's own line,
+# key material is a run of 40 or more base64 characters with digits and both cases and
+# few slashes; a path after a search for the header is not.
+secret_lines() {
+  local f=$1 i=$2
+  if [[ ${SECRET_KINDS[i]} == private_key ]]; then
+    awk 'function keylike(w,   slashes) {
+           if (length(w) < 40 || w !~ /[0-9]/ || w !~ /[A-Z]/ || w !~ /[a-z]/) return 0
+           slashes = gsub(/\//, "/", w)
+           return slashes * 10 <= length(w)
+         }
+         want { if ((length($0) >= 40 && $0 ~ /^[A-Za-z0-9+\/]+=*$/) || $0 ~ /^Proc-Type:/) print want
+                want = 0 }
+         /-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----/ {
+           rest = $0
+           sub(/.*-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----/, "", rest)
+           gsub(/[^A-Za-z0-9+\/]/, " ", rest)
+           n = split(rest, words, " ")
+           for (k = 1; k <= n; k++) if (keylike(words[k])) { print NR; next }
+           want = NR
+         }' "$f" 2>/dev/null || true
+  else
+    grep -naE -e "${SECRET_RES[i]}" -- "$f" 2>/dev/null | cut -d: -f1 || true
+  fi
+}
+
 check_secrets() {
   section "Secrets"
   local -a files=() exposed=() findings=()
@@ -472,7 +502,6 @@ check_secrets() {
 
   for f in "${files[@]}"; do
     for i in "${!SECRET_KINDS[@]}"; do
-      # Line numbers only: the matching text never leaves grep's pipe.
       while IFS= read -r line; do
         [[ -n $line && -z ${seen[$f:$line]:-} ]] || continue
         seen[$f:$line]=1
@@ -490,7 +519,7 @@ check_secrets() {
         else
           findings+=("$(tilde "$f"):$line ${SECRET_KINDS[i]}")
         fi
-      done < <(grep -naE -e "${SECRET_RES[i]}" -- "$f" 2>/dev/null | cut -d: -f1 || true)
+      done < <(secret_lines "$f" "$i")
     done
   done
 

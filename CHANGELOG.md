@@ -79,6 +79,27 @@ every release is an annotated tag built, reproduced and attested by
   checks the anchor log with public keys only (`verify_anchor_log`) after a rotation,
   so the check also passes on a node whose keys are held in devices.
 
+### Fixed
+- **`rf-attest` 1.2.2** no longer reports a private key where only its PEM header
+  appears. A shell history line that searched for the header (`grep -l -- '-----BEGIN
+  PRIVATE KEY-----'`) was reported as an exposed private key. A private key now counts
+  only when key material follows its header on the same line or the next, and still
+  only line numbers are reported.
+- **Witness setup in any order** (`core/rf_checkpoint.py`, `termux/rf-daily.sh` 1.3.1):
+  - Until the quorum is first met, a witness that answers that it does not know the
+    log, and never cosigned it, means the log is waiting to be listed. `submit`
+    reports `waiting: yes`, and `rf-daily` warns instead of exiting 4 and posting a
+    notification. A witness that cosigned before and no longer knows the log, any
+    other refusal, an unreachable witness, and any shortfall after the quorum was
+    first met still exit 4.
+  - `init` refuses to write a plaintext checkpoint key on a node whose anchor keys are
+    sealed or held in a device. When the key is missing, the error names the whole
+    command, with the data directory and `RF_KEY_PASSPHRASE_FILE`.
+  - `add-witness` refuses to run before `init`, and `quorum` refuses to run before a
+    witness is added. Removing the last witness deletes `witnesses.conf`, which turns
+    witnessing off instead of leaving a file that fails every daily run. `show` lists
+    a quorum only when there are witnesses.
+
 ## v0.5.0
 
 ### Changed
