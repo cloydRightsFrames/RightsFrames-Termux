@@ -74,6 +74,7 @@ ECDSA_WITH = {'1.2.840.10045.4.3.2': hashes.SHA256, '1.2.840.10045.4.3.3': hashe
               '1.2.840.10045.4.3.4': hashes.SHA512}
 OID_ED25519 = '1.3.101.112'
 EC_CURVES = ('secp256r1', 'secp384r1', 'secp521r1')
+CURVE_NAMES = {'secp256r1': 'P-256', 'secp384r1': 'P-384', 'secp521r1': 'P-521'}
 # Critical extensions this verifier evaluates; any other critical one fails closed.
 HANDLED_CRITICAL = {ExtensionOID.BASIC_CONSTRAINTS, ExtensionOID.KEY_USAGE,
                     ExtensionOID.EXTENDED_KEY_USAGE}
@@ -446,6 +447,18 @@ def _load_certificate(der: bytes) -> x509.Certificate:
     return cert
 
 
+def key_algorithm(cert: x509.Certificate) -> str:
+    """The algorithm of a certificate's key, for reports: RSA-4096, ECDSA P-256, Ed25519."""
+    key = cert.public_key()
+    if isinstance(key, rsa.RSAPublicKey):
+        return f'RSA-{key.key_size}'
+    if isinstance(key, ec.EllipticCurvePublicKey):
+        return f'ECDSA {CURVE_NAMES.get(key.curve.name, key.curve.name)}'
+    if isinstance(key, ed25519.Ed25519PublicKey):
+        return 'Ed25519'
+    return type(key).__name__
+
+
 def verify_token(token: bytes, digest: bytes, roots: Sequence[x509.Certificate]) -> dict[str, Any]:
     """Verify an RFC 3161 TimeStampToken over a SHA-256 digest; return what the TSA signed."""
     try:
@@ -519,6 +532,7 @@ def _verify_token(token: bytes, digest: bytes, roots: Sequence[x509.Certificate]
             'tsa': _name(leaf), 'root': _name(chain[-1]), 'policy': info['policy'],
             'serial': format(info['serial'], 'x'), 'nonce': info['nonce'],
             'tsa_certificate_sha256': hashlib.sha256(leaf_der).hexdigest(),
+            'tsa_key_algorithm': key_algorithm(leaf),
             'chain': [_name(leaf), *(_name(c) for c in chain)]}
 
 

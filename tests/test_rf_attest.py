@@ -72,7 +72,8 @@ class Node:
             path.mkdir()
         self.data.mkdir(mode=0o700)
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith(('GIT_', 'RF_')) and k not in CREDENTIAL_VARS}
+                    if (not k.startswith(('GIT_', 'RF_')) or k == 'RF_SIGNATURE_SUITE')
+                    and k not in CREDENTIAL_VARS}
         self.env.update(
             HOME=str(self.home), PREFIX=str(self.prefix), PATH=f'{self.stubs}:{os.environ["PATH"]}',
             GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',

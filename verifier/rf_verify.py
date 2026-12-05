@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Charlie Loyd
 # SPDX-License-Identifier: MIT
-"""RightsFrames independent evidence-bundle verifier (rf.evidence.v1, v2 and v3).
+"""RightsFrames independent evidence-bundle verifier (rf.evidence.v1 to v4).
 
-Dependencies: Python 3.10+ and `cryptography` (Ed25519; ML-DSA-65 for v2 bundles).
+Dependencies: Python 3.10+ and `cryptography` (Ed25519; ML-DSA for v2 to v4 bundles),
+plus verifier/rf_slhdsa.py next to this file for SLH-DSA (rf.anchor.v6, rf.evidence.v4).
 Imports nothing from RightsFrames, so it can be reviewed or rewritten independently.
 
-Post-quantum: rf.anchor.v3 anchors carry an Ed25519 signature AND an ML-DSA-65
-(FIPS 204) signature over the same anchor hash; both must verify. Once a v3 anchor
-appears, every later anchor must be v3 (downgrade = failure). Because each anchor
-hash-chains to its predecessor and commits to a ledger head, the newest v3 anchor
-protects the whole ledger prefix it covers. --require-pq fails unless the newest
-anchor is v3; --pin-pq-key-id pins the ML-DSA-65 key.
+Post-quantum: rf.anchor.v3 to v5 anchors carry an Ed25519 signature AND an ML-DSA-65
+(FIPS 204) signature over the same anchor hash; both must verify. Once a post-quantum
+anchor appears, every later anchor must be one too (downgrade = failure). Because each
+anchor hash-chains to its predecessor and commits to a ledger head, the newest
+post-quantum anchor protects the whole ledger prefix it covers. --require-pq fails
+unless the newest anchor is post-quantum; --pin-pq-key-id pins the ML-DSA key.
+
+Signature suite v6: rf.anchor.v6 anchors carry three signatures over the anchor hash,
+Ed25519, ML-DSA-87 (FIPS 204, the level CNSA 2.0 names for national security systems)
+and SLH-DSA-SHA2-256s (FIPS 205, which rests on SHA-256 alone), and all three must
+verify, so an anchor stays unforgeable while any one of the three algorithms holds. A
+ledger never returns from v6, and a ledger with post-quantum anchors enters v6 only
+through a key rotation signed by its keys in force. --require-slh-dsa fails unless the
+newest anchor is v6; --pin-slh-key-id pins the SLH-DSA key. The report lists which
+anchors rely on which algorithms (signature_suites).
 
 Pin coverage: anchor pins prove history only up to the newest pinned anchor. Entries
 after it are reported as entries_beyond_pin (warning); --require-full-pin fails then.
@@ -69,17 +79,26 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 BUNDLE_SCHEMA = 'rf.evidence.v1'
 BUNDLE_SCHEMA_V2 = 'rf.evidence.v2'
 BUNDLE_SCHEMA_V3 = 'rf.evidence.v3'
+# v4: the keys of signature suite v6 (Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s), with or
+# without a witnessed checkpoint.
+BUNDLE_SCHEMA_V4 = 'rf.evidence.v4'
 PQ_MEMBER = 'signing_key_mldsa65.pub.pem'
+PQ87_MEMBER = 'signing_key_mldsa87.pub.pem'
+SLH_MEMBER = 'signing_key_slhdsa.pub.pem'
 CHECKPOINT_MEMBER = 'checkpoint'
 CHECKPOINT_KEY_MEMBER = 'checkpoint_key.pub.pem'
 MEMBERS = ('manifest.json', 'ledger.jsonl', 'anchors.jsonl', 'signing_key.pub.pem')
 MEMBERS_V2 = MEMBERS + (PQ_MEMBER,)
 MEMBERS_V3 = MEMBERS_V2 + (CHECKPOINT_MEMBER, CHECKPOINT_KEY_MEMBER)
+MEMBERS_V4 = MEMBERS + (PQ87_MEMBER, SLH_MEMBER)
+MEMBERS_V4_WITNESSED = MEMBERS_V4 + (CHECKPOINT_MEMBER, CHECKPOINT_KEY_MEMBER)
 DATA_MEMBERS = MEMBERS[1:]
 DATA_MEMBERS_V2 = MEMBERS_V2[1:]
 DATA_MEMBERS_V3 = MEMBERS_V3[1:]
-SCHEMA_MEMBERS = {BUNDLE_SCHEMA: DATA_MEMBERS, BUNDLE_SCHEMA_V2: DATA_MEMBERS_V2,
-                  BUNDLE_SCHEMA_V3: DATA_MEMBERS_V3}
+# Each bundle schema's possible member sets (besides manifest.json).
+SCHEMA_MEMBERS = {BUNDLE_SCHEMA: (DATA_MEMBERS,), BUNDLE_SCHEMA_V2: (DATA_MEMBERS_V2,),
+                  BUNDLE_SCHEMA_V3: (DATA_MEMBERS_V3,),
+                  BUNDLE_SCHEMA_V4: (MEMBERS_V4[1:], MEMBERS_V4_WITNESSED[1:])}
 MAX_CHECKPOINT_BYTES = 65536
 PQ_SIGNATURE_CONTEXT = b'rf.anchor.v3'
 PQ_KEY_PREFIX = 'mldsa65:'
@@ -99,38 +118,59 @@ ANCHOR_CORE_V4 = ANCHOR_CORE_V3 + ('merkle_root',)
 # v5 = v4 + a commitment to the NEXT key pair (pre-rotation). A key rotation is a v5
 # anchor whose core also holds a `rotation` object; see _rotation and _link_rotation.
 ANCHOR_CORE_V5 = ANCHOR_CORE_V4 + ('next_key_digest',)
+# v6 = v5 + an SLH-DSA key: signature suite v6, Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s.
+ANCHOR_CORE_V6 = ANCHOR_CORE_V5 + ('slh_key_id',)
 ANCHOR_SCHEMA_V2 = 'rf.anchor.v2'
 ANCHOR_SCHEMA_V3 = 'rf.anchor.v3'
 ANCHOR_SCHEMA_V4 = 'rf.anchor.v4'
 ANCHOR_SCHEMA_V5 = 'rf.anchor.v5'
-HYBRID_SCHEMAS = (ANCHOR_SCHEMA_V3, ANCHOR_SCHEMA_V4, ANCHOR_SCHEMA_V5)
-MERKLE_SCHEMAS = (ANCHOR_SCHEMA_V4, ANCHOR_SCHEMA_V5)
+ANCHOR_SCHEMA_V6 = 'rf.anchor.v6'
+HYBRID_SCHEMAS = (ANCHOR_SCHEMA_V3, ANCHOR_SCHEMA_V4, ANCHOR_SCHEMA_V5, ANCHOR_SCHEMA_V6)
+MERKLE_SCHEMAS = (ANCHOR_SCHEMA_V4, ANCHOR_SCHEMA_V5, ANCHOR_SCHEMA_V6)
+COMMITTING_SCHEMAS = (ANCHOR_SCHEMA_V5, ANCHOR_SCHEMA_V6)
 PQ_CONTEXTS = {ANCHOR_SCHEMA_V3: b'rf.anchor.v3', ANCHOR_SCHEMA_V4: b'rf.anchor.v4',
-               ANCHOR_SCHEMA_V5: b'rf.anchor.v5'}
-# Key rotation (rf.anchor.v5). The rotation object carries the previous and the new
-# public keys, so every rotation is verifiable on its own; a planned rotation is also
-# signed by the previous keys over the rotation anchor's hash.
+               ANCHOR_SCHEMA_V5: b'rf.anchor.v5', ANCHOR_SCHEMA_V6: b'rf.anchor.v6'}
+SLH_CONTEXT = b'rf.anchor.v6'
+# Key rotation (rf.anchor.v5 and v6). The rotation object carries the previous and the
+# new public keys, so every rotation is verifiable on its own; a planned rotation is
+# also signed by every previous key over the rotation anchor's hash.
 ROTATION_KEYS = frozenset({'mode', 'prev_key_id', 'prev_pq_key_id', 'prev_public_key',
                            'prev_pq_public_key', 'prev_next_key_digest', 'public_key',
                            'pq_public_key'})
+# v6: the SLH-DSA keys too; the previous ones are null when the previous keys were
+# Ed25519 + ML-DSA-65 keys (suite v5), which had none.
+ROTATION_KEYS_V6 = ROTATION_KEYS | {'prev_slh_key_id', 'prev_slh_public_key', 'slh_public_key'}
 ROTATION_MODES = ('planned', 'recovery')
 ROTATION_SIGNATURES = frozenset({'rotation_signature', 'rotation_pq_signature'})
+ROTATION_SLH_SIGNATURE = 'rotation_slh_signature'
 ROTATION_CONTEXT = b'rf.key-rotation.v1'
 ROTATION_ED25519_PREFIX = b'rf.key-rotation.v1:'
 ED25519_KEY_BYTES = 32
 MLDSA65_KEY_BYTES = 1952
+# key id prefix -> (name, cryptography class, raw public key bytes)
+MLDSA_LEVELS = {'mldsa65': ('ML-DSA-65', 'MLDSA65PublicKey', MLDSA65_KEY_BYTES),
+                'mldsa87': ('ML-DSA-87', 'MLDSA87PublicKey', 2592)}
+SLHDSA_KEY_BYTES = 64
+SLH_KEY_PREFIX = 'slhdsa-sha2-256s:'
 _KEY_ID = re.compile(r'^ed25519:[0-9a-f]{64}\Z')
 _PQ_KEY_ID = re.compile(r'^mldsa65:[0-9a-f]{64}\Z')
+_PQ87_KEY_ID = re.compile(r'^mldsa87:[0-9a-f]{64}\Z')
+_SLH_KEY_ID = re.compile(r'^slhdsa-sha2-256s:[0-9a-f]{64}\Z')
 RECEIPT_SCHEMA = 'rf.receipt.v1'
 RECEIPT_KEYS = frozenset({'schema', 'entry', 'leaf_index', 'tree_size', 'inclusion_path',
                           'anchor', 'signing_key_pem', 'pq_signing_key_pem'})
-MAX_RECEIPT_BYTES = 4 * 1024 * 1024
+# The SLH-DSA public key, present exactly when the anchor (a consistency proof: the
+# first anchor) is rf.anchor.v6.
+SLH_KEY_FIELD = 'slh_signing_key_pem'
+# A consistency proof can carry 2 + MAX_ROTATIONS anchors, and a node writes anchors of
+# up to 256 KiB (an rf.anchor.v6 rotation anchor is about 100 KiB).
+MAX_RECEIPT_BYTES = 32 * 1024 * 1024
 CONSISTENCY_SCHEMA = 'rf.consistency.v1'
 CONSISTENCY_KEYS = frozenset({'schema', 'first_anchor', 'second_anchor', 'consistency_path',
                               'signing_key_pem', 'pq_signing_key_pem'})
 # Present (non-empty) only when the keys changed between the two anchors: every key
 # rotation anchor after first_anchor and before second_anchor, in order.
-CONSISTENCY_OPTIONAL = frozenset({'rotations'})
+CONSISTENCY_OPTIONAL = frozenset({'rotations', SLH_KEY_FIELD})
 MAX_ROTATIONS = 64
 EMPTY_MERKLE_ROOT = hashlib.sha256(b'').hexdigest()
 MAX_PATH_LENGTH = 64
@@ -208,7 +248,8 @@ def _read_members(path: str) -> dict[str, bytes]:
             infos = archive.infolist()
             names = [info.filename for info in infos]
             if len(names) != len(set(names)) or sorted(names) not in (
-                    sorted(MEMBERS), sorted(MEMBERS_V2), sorted(MEMBERS_V3)):
+                    sorted(MEMBERS), sorted(MEMBERS_V2), sorted(MEMBERS_V3),
+                    sorted(MEMBERS_V4), sorted(MEMBERS_V4_WITNESSED)):
                 _fail(f'unexpected archive members: {names}')
             members: dict[str, bytes] = {}
             for info in infos:
@@ -264,20 +305,63 @@ def _load_public_key(pem: bytes) -> tuple[Ed25519PublicKey, str]:
     return key, 'ed25519:' + sha256_hex(raw)
 
 
-def _load_pq_public_key(pem: bytes) -> tuple[Any, str]:
+def _mldsa_class(level: str) -> Any:
+    """cryptography's public key class for an ML-DSA level ('mldsa65', 'mldsa87'). Fails
+    closed when this cryptography build lacks it (imported by name, so that a module
+    blocked in sys.modules counts as missing)."""
+    name, class_name, _ = MLDSA_LEVELS[level]
     try:
-        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+        module = importlib.import_module('cryptography.hazmat.primitives.asymmetric.mldsa')
     except ImportError:
-        _fail('bundle needs ML-DSA-65 verification but this cryptography build lacks it; '
+        module = None
+    cls = getattr(module, class_name, None)
+    if cls is None:
+        _fail(f'verifying {name} signatures needs ML-DSA, but this cryptography build lacks it; '
               'upgrade cryptography')
+    return cls
+
+
+def _load_pq_public_key(pem: bytes, level: str = 'mldsa65') -> tuple[Any, str]:
+    """An ML-DSA-65 (level 'mldsa65') or ML-DSA-87 ('mldsa87') public key and its key id."""
+    name = MLDSA_LEVELS[level][0]
+    cls = _mldsa_class(level)
     try:
         key = serialization.load_pem_public_key(pem)
     except Exception as exc:
         _fail(f'post-quantum public key unreadable: {type(exc).__name__}')
-    if not isinstance(key, MLDSA65PublicKey):
-        _fail('post-quantum public key is not ML-DSA-65')
+    if not isinstance(key, cls):
+        _fail(f'post-quantum public key is not {name}')
     raw = key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    return key, PQ_KEY_PREFIX + sha256_hex(raw)
+    return key, f'{level}:' + sha256_hex(raw)
+
+
+_SLH_MODULE: Any = None
+
+
+def _slh_module() -> Any:
+    """verifier/rf_slhdsa.py (FIPS 205), loaded from beside this file (never from sys.path)."""
+    global _SLH_MODULE
+    if _SLH_MODULE is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rf_slhdsa.py')
+        if not os.path.isfile(path):
+            _fail('verifying SLH-DSA signatures needs verifier/rf_slhdsa.py next to rf_verify.py')
+        spec = importlib.util.spec_from_file_location('rf_verify_slhdsa', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _SLH_MODULE = module
+    return _SLH_MODULE
+
+
+def _load_slh_public_key(pem: bytes) -> tuple[Any, str]:
+    """An SLH-DSA-SHA2-256s public key (RFC 9909 SubjectPublicKeyInfo) and its key id."""
+    module = _slh_module()
+    try:
+        key = module.load_pem_public_key(pem)
+    except ValueError as exc:
+        _fail(f'SLH-DSA public key unreadable: {exc}')
+    if key.params is not module.SLH_DSA_SHA2_256S:
+        _fail('SLH-DSA public key is not SLH-DSA-SHA2-256s')
+    return key, SLH_KEY_PREFIX + sha256_hex(key.public_bytes_raw())
 
 
 # --- RFC 9162 Merkle tree (independent implementation; leaves are raw entry hashes) ---
@@ -388,8 +472,9 @@ def _verify_manifest(members: dict[str, bytes]) -> dict[str, Any]:
     schema = manifest.get('schema')
     if not isinstance(schema, str) or schema not in SCHEMA_MEMBERS:
         _fail(f'unsupported bundle schema {schema!r}')
-    data_members = SCHEMA_MEMBERS[schema]
-    if set(members) != {'manifest.json', *data_members}:
+    data_members = next((names for names in SCHEMA_MEMBERS[schema]
+                         if set(members) == {'manifest.json', *names}), None)
+    if data_members is None:
         _fail(f'archive members do not match bundle schema {schema}')
     files = manifest.get('files')
     if not isinstance(files, dict) or set(files) != set(data_members):
@@ -462,9 +547,14 @@ def _verify_ledger(rows: list[dict[str, Any]]) -> list[str]:
     return heads
 
 
-def next_key_digest(key_id: str, pq_key_id: str) -> str:
-    """The commitment a v5 anchor makes to the key pair the next rotation must install."""
-    return sha256_hex(canonical_json({'key_id': key_id, 'pq_key_id': pq_key_id}).encode('utf-8'))
+def next_key_digest(key_id: str, pq_key_id: str, slh_key_id: str | None = None) -> str:
+    """The commitment to the keys the next rotation must install: SHA-256 of the canonical
+    JSON {"key_id", "pq_key_id"} (suite v5 keys) or {"key_id", "pq_key_id", "slh_key_id"}
+    (suite v6 keys)."""
+    ids = {'key_id': key_id, 'pq_key_id': pq_key_id}
+    if slh_key_id is not None:
+        ids['slh_key_id'] = slh_key_id
+    return sha256_hex(canonical_json(ids).encode('utf-8'))
 
 
 def _raw_key(text: Any, size: int, what: str, index: int) -> bytes:
@@ -478,30 +568,40 @@ def _raw_key(text: Any, size: int, what: str, index: int) -> bytes:
 
 
 def _rotation(anchor: dict[str, Any], index: int) -> dict[str, Any]:
-    """Parse a rotation anchor's `rotation` object: the previous and the new key pairs.
+    """Parse a rotation anchor's `rotation` object: the previous and the new keys.
 
     Every public key must hash to the key id it stands for, so the object cannot name
-    one key and carry another. Returns {'mode', 'declared', 'ed', 'pq', 'prev_ed',
-    'prev_pq'}: each key a (public key, key id) pair, and `declared` the next-key
-    commitment the rotation says was in force (None: there was none).
+    one key and carry another. Returns {'mode', 'declared', 'ed', 'pq', 'slh', 'prev_ed',
+    'prev_pq', 'prev_slh'}: each key a (public key, key id) pair, the SLH-DSA ones None
+    for suite v5 keys, and `declared` the next-key commitment the rotation says was in
+    force (None: there was none). A v5 rotation replaces Ed25519 + ML-DSA-65 keys with
+    the same; a v6 rotation installs Ed25519 + ML-DSA-87 + SLH-DSA keys, replacing keys
+    of either suite.
     """
     rotation = anchor.get('rotation')
-    if not isinstance(rotation, dict) or set(rotation) != ROTATION_KEYS:
+    v6 = anchor.get('schema') == ANCHOR_SCHEMA_V6
+    if not isinstance(rotation, dict) or set(rotation) != (ROTATION_KEYS_V6 if v6 else ROTATION_KEYS):
         _fail(f'anchor {index} has a malformed rotation')
     if rotation['mode'] not in ROTATION_MODES:
         _fail(f'anchor {index} has an unknown rotation mode')
+    prev_pq_id = rotation['prev_pq_key_id']
     if not isinstance(rotation['prev_key_id'], str) or not _KEY_ID.match(rotation['prev_key_id']) \
-            or not isinstance(rotation['prev_pq_key_id'], str) \
-            or not _PQ_KEY_ID.match(rotation['prev_pq_key_id']):
+            or not isinstance(prev_pq_id, str) \
+            or not (_PQ_KEY_ID.match(prev_pq_id) or (v6 and _PQ87_KEY_ID.match(prev_pq_id))):
         _fail(f'anchor {index} rotation has malformed previous key ids')
+    prev_v6 = prev_pq_id.startswith('mldsa87:')
+    if v6:
+        prev_slh_id, prev_slh_key = rotation['prev_slh_key_id'], rotation['prev_slh_public_key']
+        if prev_v6 and (not isinstance(prev_slh_id, str) or not _SLH_KEY_ID.match(prev_slh_id)
+                        or not isinstance(prev_slh_key, str)):
+            _fail(f'anchor {index} rotation has a malformed previous SLH-DSA key')
+        if not prev_v6 and (prev_slh_id is not None or prev_slh_key is not None):
+            _fail(f'anchor {index} rotation names a previous SLH-DSA key, but its previous keys '
+                  'are Ed25519 + ML-DSA-65 keys, which have none')
     declared = rotation['prev_next_key_digest']
     if declared is not None and (not isinstance(declared, str) or not _HEX64.match(declared)):
         _fail(f'anchor {index} rotation has a malformed prev_next_key_digest')
-    try:
-        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
-    except ImportError:
-        _fail('key rotation needs ML-DSA-65 verification but this cryptography build lacks it')
-    keys: dict[str, Any] = {'mode': rotation['mode'], 'declared': declared}
+    keys: dict[str, Any] = {'mode': rotation['mode'], 'declared': declared, 'slh': None, 'prev_slh': None}
     for name, field, claimed in (('ed', 'public_key', anchor.get('key_id')),
                                  ('prev_ed', 'prev_public_key', rotation['prev_key_id'])):
         raw = _raw_key(rotation[field], ED25519_KEY_BYTES, field, index)
@@ -509,52 +609,84 @@ def _rotation(anchor: dict[str, Any], index: int) -> dict[str, Any]:
         if key_id != claimed:
             _fail(f'anchor {index} rotation {field} does not match its key id')
         keys[name] = (Ed25519PublicKey.from_public_bytes(raw), key_id)
-    for name, field, claimed in (('pq', 'pq_public_key', anchor.get('pq_key_id')),
-                                 ('prev_pq', 'prev_pq_public_key', rotation['prev_pq_key_id'])):
-        raw = _raw_key(rotation[field], MLDSA65_KEY_BYTES, field, index)
-        key_id = PQ_KEY_PREFIX + sha256_hex(raw)
+    for name, field, claimed, level in (
+            ('pq', 'pq_public_key', anchor.get('pq_key_id'), 'mldsa87' if v6 else 'mldsa65'),
+            ('prev_pq', 'prev_pq_public_key', prev_pq_id, 'mldsa87' if prev_v6 else 'mldsa65')):
+        raw = _raw_key(rotation[field], MLDSA_LEVELS[level][2], field, index)
+        key_id = f'{level}:' + sha256_hex(raw)
         if key_id != claimed:
             _fail(f'anchor {index} rotation {field} does not match its key id')
-        keys[name] = (MLDSA65PublicKey.from_public_bytes(raw), key_id)
-    if keys['ed'][1] == keys['prev_ed'][1] or keys['pq'][1] == keys['prev_pq'][1]:
-        _fail(f'anchor {index} rotation does not replace both keys')
+        keys[name] = (_mldsa_class(level).from_public_bytes(raw), key_id)
+    slh_fields = ((('slh', 'slh_public_key', anchor.get('slh_key_id')),) if v6 else ()) + \
+        ((('prev_slh', 'prev_slh_public_key', rotation['prev_slh_key_id']),) if v6 and prev_v6 else ())
+    for name, field, claimed in slh_fields:
+        raw = _raw_key(rotation[field], SLHDSA_KEY_BYTES, field, index)
+        key_id = SLH_KEY_PREFIX + sha256_hex(raw)
+        if key_id != claimed:
+            _fail(f'anchor {index} rotation {field} does not match its key id')
+        keys[name] = (_slh_module().SLHDSAPublicKey.from_public_bytes(raw), key_id)
+    if keys['ed'][1] == keys['prev_ed'][1] or keys['pq'][1] == keys['prev_pq'][1] or \
+            (keys['prev_slh'] is not None and keys['slh'][1] == keys['prev_slh'][1]):
+        _fail(f'anchor {index} rotation does not replace every key')
     return keys
 
 
+def _label(key_id: str) -> str:
+    """The algorithm a key id names, for messages."""
+    for prefix, label in (('mldsa65:', 'ML-DSA-65'), ('mldsa87:', 'ML-DSA-87'),
+                          (SLH_KEY_PREFIX, 'SLH-DSA'), ('ed25519:', 'Ed25519')):
+        if key_id.startswith(prefix):
+            return label
+    return 'unknown'
+
+
 def _check_rotation_signatures(anchor: dict[str, Any], index: int, keys: dict[str, Any]) -> None:
-    """A planned rotation is signed by the previous keys too; a recovery rotation is not."""
+    """A planned rotation is signed by every previous key too; a recovery rotation by none."""
     digest = anchor['anchor_hash'].encode('ascii')
     if keys['mode'] == 'recovery':
         return
-    for field in ROTATION_SIGNATURES:
+    checks = [('rotation_signature', 'prev_ed', ROTATION_ED25519_PREFIX + digest),
+              ('rotation_pq_signature', 'prev_pq', digest)]
+    if keys['prev_slh'] is not None:
+        checks.append((ROTATION_SLH_SIGNATURE, 'prev_slh', digest))
+    for field, _, _ in checks:
         if not isinstance(anchor.get(field), str):
             _fail(f'anchor {index} has malformed {field}')
-    try:
-        ed_signature = _b64_canonical(anchor['rotation_signature'])
-        pq_signature = _b64_canonical(anchor['rotation_pq_signature'])
-    except ValueError:
-        _fail(f'anchor {index} rotation signature is not base64 in canonical form')
-    try:
-        keys['prev_ed'][0].verify(ed_signature, ROTATION_ED25519_PREFIX + digest)
-    except InvalidSignature:
-        _fail(f'rotation signature of the previous Ed25519 key invalid at anchor {index}')
-    try:
-        keys['prev_pq'][0].verify(pq_signature, digest, ROTATION_CONTEXT)
-    except InvalidSignature:
-        _fail(f'rotation signature of the previous ML-DSA-65 key invalid at anchor {index}')
+    for field, name, message in checks:
+        try:
+            signature = _b64_canonical(anchor[field])
+        except ValueError:
+            _fail(f'anchor {index} rotation signature is not base64 in canonical form')
+        key, key_id = keys[name]
+        try:
+            if name == 'prev_ed':
+                key.verify(signature, message)
+            else:
+                key.verify(signature, message, ROTATION_CONTEXT)
+        except InvalidSignature:
+            _fail(f'rotation signature of the previous {_label(key_id)} key invalid at anchor {index}')
+
+
+def _committed(anchor: Any) -> bool:
+    """True for an anchor that carries a next-key commitment (v5, or v6 with one)."""
+    return isinstance(anchor, dict) and anchor.get('schema') in COMMITTING_SCHEMAS \
+        and anchor.get('next_key_digest') is not None
 
 
 def _check_anchor(anchor: dict[str, Any], index: int, public_key: Ed25519PublicKey,
                   key_id: str, pq: tuple[Any, str] | None, where: str = 'bundle',
-                  chain: tuple[str, int, str] | None = None) -> tuple[bool, bool, bool]:
+                  chain: tuple[str, int, str] | None = None,
+                  slh: tuple[Any, str] | None = None) -> tuple[bool, bool, bool]:
     """Validate one anchor's fields, hash and signature(s). Returns (legacy, hybrid, merkle).
 
     With `chain` = (previous anchor hash, previous ledger_count, previous created_at) the
     anchor is also checked as the index-th link of a chain, before any hashing. A rotation
-    anchor (v5 with `rotation`) is signed by its NEW keys, which the caller passes; its
-    rotation object and, for a planned rotation, the previous keys' signatures are
+    anchor (v5 or v6 with `rotation`) is signed by its NEW keys, which the caller passes;
+    its rotation object and, for a planned rotation, the previous keys' signatures are
     verified here. Whether the rotation was authorised (its previous keys are the ones in
     force, its new keys were committed to) depends on the chain: see _link_rotation.
+    An rf.anchor.v6 anchor must carry valid Ed25519, ML-DSA-87 (`pq`) and SLH-DSA (`slh`)
+    signatures.
     """
     if not isinstance(anchor, dict):
         _fail(f'anchor {index} is not an object')
@@ -562,16 +694,21 @@ def _check_anchor(anchor: dict[str, Any], index: int, public_key: Ed25519PublicK
     schema = anchor.get('schema')
     hybrid = schema in HYBRID_SCHEMAS
     merkle = schema in MERKLE_SCHEMAS
-    committing = schema == ANCHOR_SCHEMA_V5
+    committing = schema in COMMITTING_SCHEMAS
+    v6 = schema == ANCHOR_SCHEMA_V6
     rotating = committing and 'rotation' in anchor
     if legacy and hybrid:
         _fail(f'anchor {index} claims {schema} without a key identity')
     core_keys = (ANCHOR_CORE_LEGACY if legacy else
-                 ANCHOR_CORE_V5 + (('rotation',) if rotating else ()) if committing else
+                 (ANCHOR_CORE_V6 if v6 else ANCHOR_CORE_V5) + (('rotation',) if rotating else ())
+                 if committing else
                  ANCHOR_CORE_V4 if merkle else ANCHOR_CORE_V3 if hybrid else ANCHOR_CORE_V2)
-    signatures = {'anchor_hash', 'signature', 'pq_signature'} if hybrid else {'anchor_hash', 'signature'}
+    signatures = {'anchor_hash', 'signature'} | ({'pq_signature'} if hybrid else set()) \
+        | ({'slh_signature'} if v6 else set())
     if rotating and isinstance(anchor['rotation'], dict) and anchor['rotation'].get('mode') == 'planned':
         signatures |= ROTATION_SIGNATURES
+        if v6 and anchor['rotation'].get('prev_slh_key_id') is not None:
+            signatures.add(ROTATION_SLH_SIGNATURE)
     if set(anchor) != set(core_keys) | signatures:
         _fail(f'anchor {index} has unexpected fields')
     if not _is_int(anchor['seq']) or anchor['seq'] < 1:
@@ -580,8 +717,9 @@ def _check_anchor(anchor: dict[str, Any], index: int, public_key: Ed25519PublicK
         _fail(f'anchor sequence mismatch at {index}')
     if not _is_int(anchor['ledger_count']) or anchor['ledger_count'] < 0:
         _fail(f'anchor {index} has invalid ledger_count')
+    # A v6 anchor carries next_key_digest null until its ledger first commits to next keys.
     hashes = ('ledger_head', 'prev_anchor_hash', 'anchor_hash') + (('merkle_root',) if merkle else ()) \
-        + (('next_key_digest',) if committing else ())
+        + (('next_key_digest',) if committing and not (v6 and anchor['next_key_digest'] is None) else ())
     for name in hashes:
         value = anchor[name]
         if not isinstance(value, str) or not _HEX64.match(value):
@@ -605,10 +743,18 @@ def _check_anchor(anchor: dict[str, Any], index: int, public_key: Ed25519PublicK
         if created < previous_ts:
             _fail(f'anchor time regressed at {index}')
     rotation = _rotation(anchor, index) if rotating else None
-    # Only well-formed key ids can be hashed; any other id fails the key check below.
+    if rotating and anchor['next_key_digest'] is None:
+        _fail(f'anchor {index} rotates keys without committing to the keys after them')
+    # Only well-formed key ids can be hashed; any other id fails the key checks below.
+    own = None
     if committing and isinstance(anchor.get('key_id'), str) and _KEY_ID.match(anchor['key_id']) \
-            and isinstance(anchor.get('pq_key_id'), str) and _PQ_KEY_ID.match(anchor['pq_key_id']) \
-            and anchor['next_key_digest'] == next_key_digest(anchor['key_id'], anchor['pq_key_id']):
+            and isinstance(anchor.get('pq_key_id'), str):
+        if not v6 and _PQ_KEY_ID.match(anchor['pq_key_id']):
+            own = next_key_digest(anchor['key_id'], anchor['pq_key_id'])
+        elif v6 and _PQ87_KEY_ID.match(anchor['pq_key_id']) and isinstance(anchor.get('slh_key_id'), str) \
+                and _SLH_KEY_ID.match(anchor['slh_key_id']):
+            own = next_key_digest(anchor['key_id'], anchor['pq_key_id'], anchor['slh_key_id'])
+    if own is not None and anchor['next_key_digest'] == own:
         _fail(f'anchor {index} commits to its own keys as the next keys')
     core = {name: anchor[name] for name in core_keys}
     try:
@@ -617,17 +763,19 @@ def _check_anchor(anchor: dict[str, Any], index: int, public_key: Ed25519PublicK
         _fail(f'anchor {index} has a field with no canonical encoding')
     if not hmac.compare_digest(sha256_hex(material), anchor['anchor_hash']):
         _fail(f'anchor hash mismatch at {index}')
+    message = anchor['anchor_hash'].encode('ascii')
     try:
         signature = _b64_canonical(anchor['signature'])
     except ValueError:
         _fail(f'anchor {index} signature is not base64 in canonical form')
     try:
-        public_key.verify(signature, anchor['anchor_hash'].encode('ascii'))
+        public_key.verify(signature, message)
     except InvalidSignature:
         _fail(f'anchor signature invalid at {index}')
     if hybrid:
-        if pq is None:
-            _fail(f'anchor {index} is post-quantum but the {where} has no ML-DSA-65 key')
+        level = 'mldsa87' if v6 else 'mldsa65'
+        if pq is None or not pq[1].startswith(f'{level}:'):
+            _fail(f'anchor {index} is post-quantum but the {where} has no {MLDSA_LEVELS[level][0]} key')
         if anchor['pq_key_id'] != pq[1]:
             _fail(f'post-quantum key identity mismatch at anchor {index}')
         if not isinstance(anchor['pq_signature'], str):
@@ -637,22 +785,43 @@ def _check_anchor(anchor: dict[str, Any], index: int, public_key: Ed25519PublicK
         except ValueError:
             _fail(f'anchor {index} pq_signature is not base64 in canonical form')
         try:
-            pq[0].verify(pq_signature, anchor['anchor_hash'].encode('ascii'), PQ_CONTEXTS[schema])
+            pq[0].verify(pq_signature, message, PQ_CONTEXTS[schema])
         except InvalidSignature:
             _fail(f'post-quantum signature invalid at anchor {index}')
+    if v6:
+        if slh is None:
+            _fail(f'anchor {index} is rf.anchor.v6 but the {where} has no SLH-DSA key')
+        if anchor['slh_key_id'] != slh[1]:
+            _fail(f'SLH-DSA key identity mismatch at anchor {index}')
+        if not isinstance(anchor['slh_signature'], str):
+            _fail(f'anchor {index} has malformed slh_signature')
+        try:
+            slh_signature = _b64_canonical(anchor['slh_signature'])
+        except ValueError:
+            _fail(f'anchor {index} slh_signature is not base64 in canonical form')
+        try:
+            slh[0].verify(slh_signature, message, SLH_CONTEXT)
+        except InvalidSignature:
+            _fail(f'SLH-DSA signature invalid at anchor {index}')
     if rotation is not None:
         _check_rotation_signatures(anchor, index, rotation)
     return legacy, hybrid, merkle
 
 
-def _epoch(ed: tuple[Any, str], pq: tuple[Any, str] | None, known: bool = True) -> dict[str, Any]:
-    """A key period: the keys in force, the next-key commitment (once a v5 anchor makes
-    it) and every key id used so far, which may never return. `known` is False while the
+def _epoch(ed: tuple[Any, str], pq: tuple[Any, str] | None, known: bool = True,
+           slh: tuple[Any, str] | None = None) -> dict[str, Any]:
+    """A key period: the keys in force, the next-key commitment (once an anchor makes it)
+    and every key id used so far, which may never return. `known` is False while the
     commitment in force cannot be seen (a proof that starts at a v4 anchor: a v5 anchor
     it does not include may have made one)."""
-    return {'ed': ed, 'pq': pq, 'commitment': None, 'known': known, 'hybrid': False,
-            'used': {ed[1]} | ({pq[1]} if pq else set()), 'key_ids': [ed[1]],
-            'pq_key_ids': [pq[1]] if pq else [], 'rotated_at': [], 'uncommitted': []}
+    return {'ed': ed, 'pq': pq, 'slh': slh, 'commitment': None, 'known': known, 'hybrid': False,
+            'used': {ed[1]} | {k[1] for k in (pq, slh) if k}, 'key_ids': [ed[1]],
+            'pq_key_ids': [pq[1]] if pq else [], 'slh_key_ids': [slh[1]] if slh else [],
+            'rotated_at': [], 'uncommitted': []}
+
+
+def _ids(epoch: dict[str, Any]) -> tuple[Any, Any, Any]:
+    return tuple(epoch[k][1] if epoch[k] else None for k in ('ed', 'pq', 'slh'))
 
 
 def _link_rotation(keys: dict[str, Any], index: int, epoch: dict[str, Any]) -> dict[str, Any]:
@@ -664,31 +833,33 @@ def _link_rotation(keys: dict[str, Any], index: int, epoch: dict[str, Any]) -> d
     seen. If there is a commitment, the new keys must be exactly the committed ones; a
     recovery rotation, not signed by the previous keys, is valid ONLY then.
     """
-    if (keys['prev_ed'][1], keys['prev_pq'][1]) != (epoch['ed'][1], epoch['pq'][1] if epoch['pq'] else None):
+    previous = tuple(keys[k][1] if keys[k] else None for k in ('prev_ed', 'prev_pq', 'prev_slh'))
+    if previous != _ids(epoch):
         _fail(f'anchor {index} rotates from keys that are not the keys in force')
     if not epoch['hybrid']:
         _fail(f'anchor {index} rotates keys after an anchor without a post-quantum signature')
-    if keys['ed'][1] in epoch['used'] or keys['pq'][1] in epoch['used']:
+    new_ids = [keys[k][1] for k in ('ed', 'pq', 'slh') if keys[k]]
+    if any(key_id in epoch['used'] for key_id in new_ids):
         _fail(f'anchor {index} rotates back to a key used before')
     commitment = keys['declared']
     if epoch['known'] and commitment != epoch['commitment']:
         _fail(f'anchor {index} misstates the next-key commitment that was in force')
     if commitment is not None:
-        if next_key_digest(keys['ed'][1], keys['pq'][1]) != commitment:
+        if next_key_digest(*new_ids) != commitment:
             _fail(f'anchor {index} rotates to keys the previous key period did not commit to')
     elif keys['mode'] == 'recovery':
         _fail(f'anchor {index} is a recovery rotation, but no next-key commitment was in force')
-    following = _epoch(keys['ed'], keys['pq'])
+    following = _epoch(keys['ed'], keys['pq'], slh=keys['slh'])
     following['used'] = epoch['used'] | following['used']
-    following['key_ids'] = epoch['key_ids'] + following['key_ids']
-    following['pq_key_ids'] = epoch['pq_key_ids'] + following['pq_key_ids']
+    for name in ('key_ids', 'pq_key_ids', 'slh_key_ids'):
+        following[name] = epoch[name] + following[name]
     following['rotated_at'] = epoch['rotated_at'] + [index]
     following['uncommitted'] = epoch['uncommitted'] + ([index] if commitment is None else [])
     return following
 
 
 def _rotation_warnings(epoch: dict[str, Any], pin_key_id: str | None,
-                       pin_pq_key_id: str | None) -> list[str]:
+                       pin_pq_key_id: str | None, pin_slh_key_id: str | None = None) -> list[str]:
     """Warnings about rotations: those made without a commitment, and pins of retired keys."""
     warnings = []
     if epoch['uncommitted']:
@@ -696,9 +867,12 @@ def _rotation_warnings(epoch: dict[str, Any], pin_key_id: str | None,
                         'advance: they are authorised only by the signatures of the keys they '
                         'replaced, so they cannot be told apart from a rotation by someone who had '
                         'stolen those keys.')
-    for pin, ids in ((pin_key_id, epoch['key_ids']), (pin_pq_key_id, epoch['pq_key_ids'])):
+    rotated = epoch['rotated_at']
+    for pin, ids in ((pin_key_id, epoch['key_ids']), (pin_pq_key_id, epoch['pq_key_ids']),
+                     (pin_slh_key_id, epoch['slh_key_ids'])):
         if pin is not None and pin in ids[:-1]:
-            retired = epoch['rotated_at'][ids.index(pin)]
+            # SLH-DSA keys start with the first v6 key period, so count back from the newest.
+            retired = rotated[len(rotated) - (len(ids) - 1) + ids.index(pin)]
             warnings.append(f'pinned key {pin} was retired by the key rotation at anchor {retired}. '
                             'Anyone who obtained it later could sign a fork from before that anchor: '
                             'pin the current key, or an anchor from after the rotation.')
@@ -706,33 +880,66 @@ def _rotation_warnings(epoch: dict[str, Any], pin_key_id: str | None,
 
 
 def _advance_epoch(anchor: dict[str, Any], index: int, epoch: dict[str, Any], hybrid: bool) -> None:
-    """After a verified anchor: the first v5 anchor of a key period fixes its next-key
-    commitment, and every later v5 anchor of the period must repeat it unchanged."""
-    if anchor.get('schema') == ANCHOR_SCHEMA_V5:
-        if epoch['commitment'] is None:
-            epoch['commitment'] = anchor['next_key_digest']
-        elif anchor['next_key_digest'] != epoch['commitment']:
-            _fail(f'next-key commitment changed within a key period at anchor {index}')
-        epoch['known'] = True
+    """After a verified anchor: the first committing anchor of a key period fixes its
+    next-key commitment, and every later anchor of the period must repeat it unchanged.
+    A v6 anchor without one shows only that its ledger had made no commitment YET: a
+    later anchor of the same key period may make one, so it leaves an unknown
+    commitment unknown."""
+    if anchor.get('schema') in COMMITTING_SCHEMAS:
+        digest = anchor['next_key_digest']
+        if digest is None:
+            if epoch['commitment'] is not None:
+                _fail(f'next-key commitment downgrade at anchor {index}')
+        else:
+            if epoch['commitment'] is None:
+                epoch['commitment'] = digest
+            elif digest != epoch['commitment']:
+                _fail(f'next-key commitment changed within a key period at anchor {index}')
+            epoch['known'] = True
     epoch['hybrid'] = hybrid
 
 
 def _is_rotation(anchor: Any) -> bool:
-    return isinstance(anchor, dict) and anchor.get('schema') == ANCHOR_SCHEMA_V5 and 'rotation' in anchor
+    return isinstance(anchor, dict) and anchor.get('schema') in COMMITTING_SCHEMAS and 'rotation' in anchor
+
+
+def _suite_label(anchor: dict[str, Any]) -> str:
+    schema = anchor.get('schema')
+    if schema == ANCHOR_SCHEMA_V6:
+        return 'Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s'
+    return 'Ed25519 + ML-DSA-65' if schema in HYBRID_SCHEMAS else 'Ed25519'
+
+
+def _check_transition(anchor: Any, index: int, previous: Any) -> None:
+    """The downgrade rules between consecutive anchors (`previous` None for the first one)."""
+    schema = anchor.get('schema') if isinstance(anchor, dict) else None
+    before = previous.get('schema') if isinstance(previous, dict) else None
+    if before in HYBRID_SCHEMAS and schema not in HYBRID_SCHEMAS:
+        _fail(f'post-quantum downgrade at anchor {index}')
+    if before in MERKLE_SCHEMAS and schema not in MERKLE_SCHEMAS:
+        _fail(f'merkle commitment downgrade at anchor {index}')
+    if _committed(previous) and not _committed(anchor):
+        _fail(f'next-key commitment downgrade at anchor {index}')
+    if before == ANCHOR_SCHEMA_V6 and schema != ANCHOR_SCHEMA_V6:
+        _fail(f'signature suite downgrade at anchor {index}')
+    if schema == ANCHOR_SCHEMA_V6 and before in HYBRID_SCHEMAS and before != ANCHOR_SCHEMA_V6 \
+            and not _is_rotation(anchor):
+        _fail(f'anchor {index} changes to rf.anchor.v6 without a key rotation')
 
 
 def _verify_anchors(rows: list[dict[str, Any]], heads: list[str], total: int,
                     public_key: Ed25519PublicKey, key_id: str,
-                    pq: tuple[Any, str] | None = None) -> dict[str, Any]:
+                    pq: tuple[Any, str] | None = None,
+                    slh: tuple[Any, str] | None = None) -> dict[str, Any]:
     """Verify the anchor chain. The bundle's keys are the CURRENT keys: with rotations, the
     first key period's keys come from the first rotation (which carries them) and every
     rotation must follow from the period before; the last period must be the bundle's."""
     first_rotation = next((i for i, a in enumerate(rows, 1) if _is_rotation(a)), None)
     if first_rotation is not None:
         start = _rotation(rows[first_rotation - 1], first_rotation)
-        epoch = _epoch(start['prev_ed'], start['prev_pq'])
+        epoch = _epoch(start['prev_ed'], start['prev_pq'], slh=start['prev_slh'])
     else:
-        epoch = _epoch((public_key, key_id), pq)
+        epoch = _epoch((public_key, key_id), pq, slh=slh)
     previous_hash = ZERO_HASH
     previous_count = 0
     previous_ts = ''
@@ -741,17 +948,14 @@ def _verify_anchors(rows: list[dict[str, Any]], heads: list[str], total: int,
     pq_through = 0
     merkle_count = 0
     merkle_through = 0
-    committing_count = 0
+    slh_count = 0
+    slh_through = 0
     rotations = 0
+    suites: list[dict[str, Any]] = []
     merkle_claims: list[tuple[int, int, str]] = []
+    previous: Any = None
     for index, anchor in enumerate(rows, 1):
-        schema = anchor.get('schema') if isinstance(anchor, dict) else None
-        if pq_count and schema not in HYBRID_SCHEMAS:
-            _fail(f'post-quantum downgrade at anchor {index}')
-        if merkle_count and schema not in MERKLE_SCHEMAS:
-            _fail(f'merkle commitment downgrade at anchor {index}')
-        if committing_count and schema != ANCHOR_SCHEMA_V5:
-            _fail(f'next-key commitment downgrade at anchor {index}')
+        _check_transition(anchor, index, previous)
         if _is_rotation(anchor):
             if index == 1:
                 _fail('anchor 1 cannot rotate keys: there are no previous keys')
@@ -759,7 +963,7 @@ def _verify_anchors(rows: list[dict[str, Any]], heads: list[str], total: int,
             rotations += 1
         legacy, hybrid, merkle = _check_anchor(
             anchor, index, epoch['ed'][0], epoch['ed'][1], epoch['pq'],
-            chain=(previous_hash, previous_count, previous_ts))
+            chain=(previous_hash, previous_count, previous_ts), slh=epoch['slh'])
         _advance_epoch(anchor, index, epoch, hybrid)
         count, created = anchor['ledger_count'], anchor['created_at']
         legacy_count += legacy
@@ -774,11 +978,20 @@ def _verify_anchors(rows: list[dict[str, Any]], heads: list[str], total: int,
             merkle_count += 1
             merkle_through = count
             merkle_claims.append((index, count, anchor['merkle_root']))
-        committing_count += schema == ANCHOR_SCHEMA_V5
+        if anchor['schema'] == ANCHOR_SCHEMA_V6:
+            slh_count += 1
+            slh_through = count
+        label = _suite_label(anchor)
+        if suites and suites[-1]['algorithms'] == label:
+            suites[-1]['to_anchor'] = index
+        else:
+            suites.append({'from_anchor': index, 'to_anchor': index, 'algorithms': label})
         previous_hash = anchor['anchor_hash']
         previous_count = count
         previous_ts = created
-    if rotations and (epoch['ed'][1] != key_id or pq is None or epoch['pq'][1] != pq[1]):
+        previous = anchor
+    bundle_ids = (key_id, pq[1] if pq else None, slh[1] if slh else None)
+    if rotations and _ids(epoch) != bundle_ids:
         _fail('the bundle keys are not the keys of the newest key period')
     roots = _merkle_roots(heads, {count for _, count, _ in merkle_claims})
     for index, count, claimed in merkle_claims:
@@ -786,7 +999,9 @@ def _verify_anchors(rows: list[dict[str, Any]], heads: list[str], total: int,
             _fail(f'merkle root mismatch at anchor {index}')
     return {'legacy': legacy_count, 'pq_anchors': pq_count, 'pq_through': pq_through,
             'merkle_anchors': merkle_count, 'merkle_through': merkle_through,
+            'slh_anchors': slh_count, 'slh_through': slh_through, 'suites': suites,
             'rotations': rotations, 'key_ids': epoch['key_ids'], 'pq_key_ids': epoch['pq_key_ids'],
+            'slh_key_ids': epoch['slh_key_ids'],
             'next_key_committed': epoch['commitment'] is not None, 'epoch': epoch}
 
 
@@ -851,16 +1066,20 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
                   checkpoint: bytes | None = None,
                   require_witnessed_head: bool = False,
                   witness_max_age_hours: float | None = None,
-                  now: int | None = None) -> dict[str, Any]:
+                  now: int | None = None,
+                  pin_slh_key_id: str | None = None,
+                  require_slh: bool = False) -> dict[str, Any]:
     members = _read_members(path)
     manifest = _verify_manifest(members)
     public_key, key_id = _load_public_key(members['signing_key.pub.pem'])
-    pq = _load_pq_public_key(members[PQ_MEMBER]) if PQ_MEMBER in members else None
+    pq = _load_pq_public_key(members[PQ_MEMBER]) if PQ_MEMBER in members else \
+        _load_pq_public_key(members[PQ87_MEMBER], 'mldsa87') if PQ87_MEMBER in members else None
+    slh = _load_slh_public_key(members[SLH_MEMBER]) if SLH_MEMBER in members else None
     entries = _parse_lines(members['ledger.jsonl'], 'ledger')
     anchors = _parse_lines(members['anchors.jsonl'], 'anchors')
     heads = _verify_ledger(entries)
     total = len(entries)
-    stats = _verify_anchors(anchors, heads, total, public_key, key_id, pq)
+    stats = _verify_anchors(anchors, heads, total, public_key, key_id, pq, slh)
     head = heads[total]
 
     if manifest.get('ledger_count') != total or manifest.get('ledger_head') != head:
@@ -869,6 +1088,8 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
         _fail('manifest anchor/key summary does not match bundle')
     if manifest.get('pq_key_id') != (pq[1] if pq else None):
         _fail('manifest post-quantum key summary does not match bundle')
+    if manifest.get('slh_key_id') != (slh[1] if slh else None):
+        _fail('manifest SLH-DSA key summary does not match bundle')
 
     # Witnessed checkpoint (rf.evidence.v3, or --checkpoint): checked against the anchors.
     current = int(time.time()) if now is None else now
@@ -921,12 +1142,20 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
         trust = 'key_pinned'
     if pin_pq_key_id is not None:
         if pq is None:
-            _fail('post-quantum key pin supplied but the bundle has no ML-DSA-65 key')
+            _fail('post-quantum key pin supplied but the bundle has no ML-DSA key')
         if pin_pq_key_id not in stats['pq_key_ids']:
             _fail(f'bundle post-quantum key {pq[1]} does not match pinned key {pin_pq_key_id}'
                   + (' (nor does any earlier key of this ledger)' if stats['rotations'] else ''))
+    if pin_slh_key_id is not None:
+        if slh is None:
+            _fail('SLH-DSA key pin supplied but the bundle has no SLH-DSA key')
+        if pin_slh_key_id not in stats['slh_key_ids']:
+            _fail(f'bundle SLH-DSA key {slh[1]} does not match pinned key {pin_slh_key_id}'
+                  + (' (nor does any earlier key of this ledger)' if stats['rotations'] else ''))
     if require_pq and (not anchors or anchors[-1]['schema'] not in HYBRID_SCHEMAS):
         _fail('newest anchor carries no post-quantum signature (--require-pq)')
+    if require_slh and (not anchors or anchors[-1]['schema'] != ANCHOR_SCHEMA_V6):
+        _fail('newest anchor carries no SLH-DSA signature (--require-slh-dsa)')
     if len(anchors) < min_anchors:
         _fail(f'bundle has {len(anchors)} anchors, fewer than required {min_anchors}')
     for seq, expected in pin_anchors:
@@ -965,7 +1194,7 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
         warnings.append(f'{unanchored} trailing entries are not covered by any anchor.')
     if stats['legacy']:
         warnings.append(f'{stats["legacy"]} legacy anchors use the pre-v2 hash encoding.')
-    warnings.extend(_rotation_warnings(stats['epoch'], pin_key_id, pin_pq_key_id))
+    warnings.extend(_rotation_warnings(stats['epoch'], pin_key_id, pin_pq_key_id, pin_slh_key_id))
     if checked and not keys:
         warnings.append('The bundle carries a witnessed checkpoint, but no --witness key was given, so '
                         'its cosignatures were not checked. Name the witnesses you trust with '
@@ -975,19 +1204,29 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
     elif stats['pq_anchors'] and stats['pq_through'] < total:
         warnings.append(f'{total - stats["pq_through"]} entries are not yet covered by a '
                         'post-quantum anchor signature.')
+    if stats['slh_anchors'] and stats['slh_through'] < total:
+        warnings.append(f'{total - stats["slh_through"]} entries are not yet covered by an '
+                        'SLH-DSA anchor signature.')
     report = {'status': 'VERIFIED', 'trust_level': trust, 'ledger_entries': total,
               'ledger_head': head, 'anchors': len(anchors), 'unanchored_entries': unanchored,
               'key_id': key_id, 'post_quantum': 'hybrid' if stats['pq_anchors'] else 'none',
               'pq_anchors': stats['pq_anchors'], 'pq_protected_through_entry': stats['pq_through'],
+              'slh_anchors': stats['slh_anchors'],
+              'slh_protected_through_entry': stats['slh_through'],
+              'signature_suites': stats['suites'],
               'merkle_anchors': stats['merkle_anchors'],
               'merkle_committed_through_entry': stats['merkle_through'],
               'key_rotations': stats['rotations'], 'next_key_committed': stats['next_key_committed'],
               'warnings': warnings}
     if pq is not None:
         report['pq_key_id'] = pq[1]
+    if slh is not None:
+        report['slh_key_id'] = slh[1]
     if stats['rotations']:
         report['key_ids'] = stats['key_ids']
         report['pq_key_ids'] = stats['pq_key_ids']
+        if stats['slh_key_ids']:
+            report['slh_key_ids'] = stats['slh_key_ids']
         report['key_rotation_anchors'] = stats['epoch']['rotated_at']
     if pin_anchors:
         report['pinned_through_entry'] = pinned_through
@@ -1018,6 +1257,22 @@ def _receipt_key(pem: Any, loader: Any, what: str) -> tuple[Any, str]:
     return loader(data)
 
 
+def _document_keys(document: dict[str, Any], anchor: dict[str, Any],
+                   what: str) -> tuple[tuple[Any, str], tuple[Any, str], tuple[Any, str] | None]:
+    """The Ed25519, ML-DSA and SLH-DSA (rf.anchor.v6 only) keys a receipt or consistency
+    proof carries for `anchor`: ML-DSA-87 + SLH-DSA for a v6 anchor, ML-DSA-65 before."""
+    v6 = anchor.get('schema') == ANCHOR_SCHEMA_V6
+    level = 'mldsa87' if v6 else 'mldsa65'
+    ed = _receipt_key(document['signing_key_pem'], _load_public_key, 'Ed25519 key')
+    pq = _receipt_key(document['pq_signing_key_pem'], lambda pem: _load_pq_public_key(pem, level),
+                      f'{MLDSA_LEVELS[level][0]} key')
+    if v6 != (SLH_KEY_FIELD in document):
+        _fail(f'{what} anchor is rf.anchor.v6 but the {what} has no SLH-DSA key' if v6 else
+              f'{what} carries an SLH-DSA key but its anchor is not rf.anchor.v6')
+    slh = _receipt_key(document[SLH_KEY_FIELD], _load_slh_public_key, 'SLH-DSA key') if v6 else None
+    return ed, pq, slh
+
+
 def _read_document(path: str, what: str) -> Any:
     """Read one size-limited, strictly parsed JSON document (a receipt or a consistency proof)."""
     try:
@@ -1036,24 +1291,30 @@ def _read_document(path: str, what: str) -> Any:
 
 def verify_receipt(path: str, pin_key_id: str | None = None,
                    pin_anchors: Sequence[tuple[int, str]] = (),
-                   pin_pq_key_id: str | None = None) -> dict[str, Any]:
+                   pin_pq_key_id: str | None = None,
+                   pin_slh_key_id: str | None = None,
+                   require_slh: bool = False) -> dict[str, Any]:
     """Verify an rf.receipt.v1 single-entry inclusion receipt offline.
 
     Proves that one entry, exactly as shown, is entry `id` of the ledger whose first
-    `tree_size` entries are committed to by a hybrid-signed rf.anchor.v4 or v5 Merkle
+    `tree_size` entries are committed to by a hybrid-signed rf.anchor.v4, v5 or v6 Merkle
     root, without disclosing any other entry. Trust levels match bundle verification; the
     receipt is anchor_pinned only when a --pin-anchor names its anchor's seq and hash. A
-    receipt carries the keys that signed its anchor; to connect them to a pin of an
-    earlier key period, verify the bundle or a consistency proof across the rotation.
+    receipt carries the keys that signed its anchor (for a v6 anchor, its SLH-DSA key in
+    slh_signing_key_pem too); to connect them to a pin of an earlier key period, verify
+    the bundle or a consistency proof across the rotation.
     """
     receipt = _read_document(path, 'receipt')
-    if not isinstance(receipt, dict) or set(receipt) != RECEIPT_KEYS:
+    if not isinstance(receipt, dict) or not RECEIPT_KEYS <= set(receipt) <= RECEIPT_KEYS | {SLH_KEY_FIELD}:
         _fail('receipt has unexpected fields')
     if receipt['schema'] != RECEIPT_SCHEMA:
         _fail(f'unsupported receipt schema {receipt["schema"]!r}')
-
-    public_key, key_id = _receipt_key(receipt['signing_key_pem'], _load_public_key, 'Ed25519 key')
-    pq = _receipt_key(receipt['pq_signing_key_pem'], _load_pq_public_key, 'ML-DSA-65 key')
+    anchor = receipt['anchor']
+    if not isinstance(anchor, dict):
+        _fail('receipt anchor is not an object')
+    if anchor.get('schema') not in MERKLE_SCHEMAS:
+        _fail('receipt anchor is not a hybrid Merkle anchor (rf.anchor.v4, v5 or v6)')
+    (public_key, key_id), pq, slh = _document_keys(receipt, anchor, 'receipt')
 
     entry = receipt['entry']
     if not isinstance(entry, dict):
@@ -1065,13 +1326,8 @@ def verify_receipt(path: str, pin_key_id: str | None = None,
         _fail('receipt entry has unexpected fields')
     _check_entry(entry, entry_id)
 
-    anchor = receipt['anchor']
-    if not isinstance(anchor, dict):
-        _fail('receipt anchor is not an object')
-    if anchor.get('schema') not in MERKLE_SCHEMAS:
-        _fail('receipt anchor is not a hybrid Merkle anchor (rf.anchor.v4 or v5)')
     seq = anchor.get('seq')
-    _check_anchor(anchor, seq if _is_int(seq) else 0, public_key, key_id, pq, where='receipt')
+    _check_anchor(anchor, seq if _is_int(seq) else 0, public_key, key_id, pq, where='receipt', slh=slh)
 
     size, leaf_index, path_items = receipt['tree_size'], receipt['leaf_index'], receipt['inclusion_path']
     if not _is_int(size) or size != anchor['ledger_count']:
@@ -1095,6 +1351,10 @@ def verify_receipt(path: str, pin_key_id: str | None = None,
         trust = 'key_pinned'
     if pin_pq_key_id is not None and pin_pq_key_id != pq[1]:
         _fail(f'receipt post-quantum key {pq[1]} does not match pinned key {pin_pq_key_id}')
+    if pin_slh_key_id is not None and (slh is None or pin_slh_key_id != slh[1]):
+        _fail(f'receipt SLH-DSA key {slh[1] if slh else None} does not match pinned key {pin_slh_key_id}')
+    if require_slh and slh is None:
+        _fail('receipt anchor carries no SLH-DSA signature (--require-slh-dsa)')
     warnings: list[str] = []
     if pin_anchors:
         matching = [digest for pin_seq, digest in pin_anchors if pin_seq == anchor['seq']]
@@ -1110,23 +1370,28 @@ def verify_receipt(path: str, pin_key_id: str | None = None,
     else:
         warnings.append('No externally held anchor pin supplied: anyone holding the operator keys '
                         'can produce a consistent receipt. Pin the anchor hash.')
-    return {'status': 'VERIFIED', 'type': RECEIPT_SCHEMA, 'trust_level': trust,
-            'entry_id': entry_id, 'entry_hash': entry['entry_hash'], 'entry_type': entry['entry_type'],
-            'anchor_seq': anchor['seq'], 'anchor_hash': anchor['anchor_hash'], 'tree_size': size,
-            'merkle_root': anchor['merkle_root'], 'key_id': key_id, 'pq_key_id': pq[1],
-            'post_quantum': 'hybrid', 'warnings': warnings}
+    report = {'status': 'VERIFIED', 'type': RECEIPT_SCHEMA, 'trust_level': trust,
+              'entry_id': entry_id, 'entry_hash': entry['entry_hash'], 'entry_type': entry['entry_type'],
+              'anchor_seq': anchor['seq'], 'anchor_hash': anchor['anchor_hash'], 'tree_size': size,
+              'merkle_root': anchor['merkle_root'], 'key_id': key_id, 'pq_key_id': pq[1],
+              'post_quantum': 'hybrid', 'signature_suite': _suite_label(anchor), 'warnings': warnings}
+    if slh is not None:
+        report['slh_key_id'] = slh[1]
+    return report
 
 
 def verify_consistency(path: str, pin_key_id: str | None = None,
                        pin_anchors: Sequence[tuple[int, str]] = (),
-                       pin_pq_key_id: str | None = None) -> dict[str, Any]:
+                       pin_pq_key_id: str | None = None,
+                       pin_slh_key_id: str | None = None,
+                       require_slh: bool = False) -> dict[str, Any]:
     """Verify an rf.consistency.v1 append-only proof between two anchors offline.
 
     Proves that the ledger of `second_anchor` is the ledger of `first_anchor` with
     entries appended: every entry the first anchor covered is still there, unchanged
     and in the same position. Both anchors must be hybrid-signed Merkle anchors
-    (rf.anchor.v4 or v5), and the RFC 9162 consistency path must reproduce BOTH signed
-    Merkle roots. No ledger entry is needed or disclosed. The proof's keys signed the
+    (rf.anchor.v4, v5 or v6), and the RFC 9162 consistency path must reproduce BOTH
+    signed Merkle roots. No ledger entry is needed or disclosed. The proof's keys signed the
     first anchor; if the keys were rotated in between, `rotations` holds every rotation
     anchor after the first anchor and before the second, and each must follow from the
     key period before it (as in a bundle), ending in the keys that signed the second.
@@ -1146,25 +1411,26 @@ def verify_consistency(path: str, pin_key_id: str | None = None,
                                  or len(rotations) > MAX_ROTATIONS):
         _fail('consistency proof rotations must be a non-empty list of rotation anchors')
 
-    public_key, key_id = _receipt_key(proof['signing_key_pem'], _load_public_key, 'Ed25519 key')
-    pq = _receipt_key(proof['pq_signing_key_pem'], _load_pq_public_key, 'ML-DSA-65 key')
-
     first, second = proof['first_anchor'], proof['second_anchor']
     for name, anchor in (('first', first), ('second', second)):
         if not isinstance(anchor, dict):
             _fail(f'consistency proof {name}_anchor is not an object')
         if anchor.get('schema') not in MERKLE_SCHEMAS:
             _fail(f'consistency proof {name}_anchor is not a hybrid Merkle anchor '
-                  '(rf.anchor.v4 or v5)')
+                  '(rf.anchor.v4, v5 or v6)')
+    (public_key, key_id), pq, slh = _document_keys(proof, first, 'consistency proof')
     seq = first.get('seq')
     _check_anchor(first, seq if _is_int(seq) else 0, public_key, key_id, pq,
-                  where='consistency proof')
+                  where='consistency proof', slh=slh)
 
     # Walk the key periods from the first anchor's keys to the second anchor's. A v4
     # first anchor leaves the commitment in force unknown until a v5 anchor shows it.
-    epoch = _epoch((public_key, key_id), pq, known=False)
+    # The anchors are not consecutive, but every downgrade rule is transitive, and
+    # the keys (and so the suite) change only at the rotations listed in between.
+    epoch = _epoch((public_key, key_id), pq, known=False, slh=slh)
     if _is_rotation(first):
-        epoch['used'].update(_rotation(first, first['seq']).get(k)[1] for k in ('prev_ed', 'prev_pq'))
+        start = _rotation(first, first['seq'])
+        epoch['used'].update(start[k][1] for k in ('prev_ed', 'prev_pq', 'prev_slh') if start[k])
     _advance_epoch(first, first['seq'], epoch, True)
     after = first
     for item in rotations or []:
@@ -1173,10 +1439,10 @@ def verify_consistency(path: str, pin_key_id: str | None = None,
         seq = item.get('seq')
         if not _is_int(seq) or not after['seq'] < seq < (second.get('seq') if _is_int(second.get('seq')) else 0):
             _fail('consistency proof rotations are not in order between the two anchors')
-        if after['schema'] == ANCHOR_SCHEMA_V5 and item.get('schema') != ANCHOR_SCHEMA_V5:
-            _fail(f'next-key commitment downgrade at anchor {seq}')
+        _check_transition(item, seq, after)
         epoch = _link_rotation(_rotation(item, seq), seq, epoch)
-        _check_anchor(item, seq, epoch['ed'][0], epoch['ed'][1], epoch['pq'], where='consistency proof')
+        _check_anchor(item, seq, epoch['ed'][0], epoch['ed'][1], epoch['pq'], where='consistency proof',
+                      slh=epoch['slh'])
         if item['ledger_count'] < after['ledger_count'] or item['created_at'] < after['created_at']:
             _fail(f'rotation anchor {seq} goes back in ledger size or time')
         if seq == after['seq'] + 1 and not hmac.compare_digest(item['prev_anchor_hash'], after['anchor_hash']):
@@ -1184,12 +1450,11 @@ def verify_consistency(path: str, pin_key_id: str | None = None,
         _advance_epoch(item, seq, epoch, True)
         after = item
     seq = second.get('seq')
-    if after['schema'] == ANCHOR_SCHEMA_V5 and second.get('schema') != ANCHOR_SCHEMA_V5:
-        _fail(f'next-key commitment downgrade at anchor {seq}')
+    _check_transition(second, seq, after)
     if _is_rotation(second):
         epoch = _link_rotation(_rotation(second, seq if _is_int(seq) else 0), seq, epoch)
     _check_anchor(second, seq if _is_int(seq) else 0, epoch['ed'][0], epoch['ed'][1], epoch['pq'],
-                  where='consistency proof')
+                  where='consistency proof', slh=epoch['slh'])
     _advance_epoch(second, second['seq'], epoch, True)
     if after is not first and (second['ledger_count'] < after['ledger_count']
                                or second['created_at'] < after['created_at']):
@@ -1241,6 +1506,11 @@ def verify_consistency(path: str, pin_key_id: str | None = None,
     if pin_pq_key_id is not None and pin_pq_key_id not in epoch['pq_key_ids']:
         _fail(f'consistency proof post-quantum key {pq[1]} does not match pinned key '
               f'{pin_pq_key_id}')
+    if pin_slh_key_id is not None and pin_slh_key_id not in epoch['slh_key_ids']:
+        _fail(f'consistency proof SLH-DSA key {epoch["slh"][1] if epoch["slh"] else None} does not '
+              f'match pinned key {pin_slh_key_id}')
+    if require_slh and second['schema'] != ANCHOR_SCHEMA_V6:
+        _fail('second_anchor carries no SLH-DSA signature (--require-slh-dsa)')
     warnings: list[str] = []
     pinned: list[int] = []
     if pin_anchors:
@@ -1261,11 +1531,12 @@ def verify_consistency(path: str, pin_key_id: str | None = None,
     else:
         warnings.append('No externally held anchor pin supplied: anyone holding the operator keys '
                         'can produce two consistent anchors. Pin the first anchor hash.')
-    warnings.extend(_rotation_warnings(epoch, pin_key_id, pin_pq_key_id))
-    if epoch['rotated_at'] and first['schema'] != ANCHOR_SCHEMA_V5:
-        warnings.append('the first anchor predates next-key commitments, so this proof cannot show '
-                        'which keys the first key period committed to; verify the bundle to check '
-                        'every rotation against its commitment.')
+    warnings.extend(_rotation_warnings(epoch, pin_key_id, pin_pq_key_id, pin_slh_key_id))
+    if epoch['rotated_at'] and not _committed(first):
+        why = ('the first anchor predates next-key commitments' if first['schema'] not in COMMITTING_SCHEMAS
+               else 'the first anchor was made before its ledger committed to next keys')
+        warnings.append(f'{why}, so this proof cannot show which keys the first key period committed '
+                        'to; verify the bundle to check every rotation against its commitment.')
     report = {'status': 'VERIFIED', 'type': CONSISTENCY_SCHEMA, 'trust_level': trust,
             'first_anchor_seq': first['seq'], 'first_anchor_hash': first['anchor_hash'],
             'first_tree_size': first_size, 'first_merkle_root': first_root,
@@ -1275,7 +1546,12 @@ def verify_consistency(path: str, pin_key_id: str | None = None,
             'next_pin': f'{second["seq"]}:{second["anchor_hash"]}',
             'key_id': key_id, 'pq_key_id': pq[1], 'post_quantum': 'hybrid', 'warnings': warnings,
             'key_rotations': len(epoch['rotated_at']),
-            'second_key_id': epoch['ed'][1], 'second_pq_key_id': epoch['pq'][1]}
+            'second_key_id': epoch['ed'][1], 'second_pq_key_id': epoch['pq'][1],
+            'first_signature_suite': _suite_label(first), 'second_signature_suite': _suite_label(second)}
+    if slh is not None:
+        report['slh_key_id'] = slh[1]
+    if epoch['slh'] is not None:
+        report['second_slh_key_id'] = epoch['slh'][1]
     if epoch['rotated_at']:
         report['key_rotation_anchors'] = epoch['rotated_at']
     return report
@@ -1304,9 +1580,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                         metavar='SEQ:HASH')
     parser.add_argument('--min-anchors', type=int, default=0)
     parser.add_argument('--pin-pq-key-id', metavar='mldsa65:HEX',
-                        help='expected ML-DSA-65 key id (post-quantum key pin)')
+                        help='expected ML-DSA key id, mldsa65:HEX or mldsa87:HEX (post-quantum key pin)')
+    parser.add_argument('--pin-slh-key-id', metavar='slhdsa-sha2-256s:HEX',
+                        help='expected SLH-DSA key id (hash-based key pin, rf.anchor.v6)')
     parser.add_argument('--require-pq', action='store_true',
                         help='fail unless the newest anchor carries a post-quantum signature')
+    parser.add_argument('--require-slh-dsa', action='store_true',
+                        help='fail unless the newest anchor (a receipt: its anchor; a consistency '
+                             'proof: the second anchor) carries an SLH-DSA signature')
     parser.add_argument('--require-full-pin', action='store_true',
                         help='fail if any entry lies beyond the newest pinned anchor')
     parser.add_argument('--witness', action='append', default=[], metavar='VKEY',
@@ -1339,18 +1620,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.consistency:
             # Both anchors are always hybrid, so --require-pq holds by construction.
             report = verify_consistency(args.bundle, args.pin_key_id, args.pin_anchor,
-                                        pin_pq_key_id=args.pin_pq_key_id)
+                                        pin_pq_key_id=args.pin_pq_key_id,
+                                        pin_slh_key_id=args.pin_slh_key_id,
+                                        require_slh=args.require_slh_dsa)
         elif args.receipt:
             # A receipt is always hybrid, so --require-pq holds by construction.
             report = verify_receipt(args.bundle, args.pin_key_id, args.pin_anchor,
-                                    pin_pq_key_id=args.pin_pq_key_id)
+                                    pin_pq_key_id=args.pin_pq_key_id,
+                                    pin_slh_key_id=args.pin_slh_key_id,
+                                    require_slh=args.require_slh_dsa)
         else:
             report = verify_bundle(args.bundle, args.pin_key_id, args.pin_anchor, args.min_anchors,
                                    pin_pq_key_id=args.pin_pq_key_id, require_pq=args.require_pq,
                                    require_full_pin=args.require_full_pin, witnesses=args.witness,
                                    witness_quorum=args.witness_quorum, checkpoint=checkpoint,
                                    require_witnessed_head=args.require_witnessed_head,
-                                   witness_max_age_hours=args.witness_max_age)
+                                   witness_max_age_hours=args.witness_max_age,
+                                   pin_slh_key_id=args.pin_slh_key_id,
+                                   require_slh=args.require_slh_dsa)
         code = 0 if report['trust_level'] in ('anchor_pinned', 'witnessed') else 10
     except VerificationError as exc:
         report, code = {'status': 'FAILED', 'error': str(exc)}, 1

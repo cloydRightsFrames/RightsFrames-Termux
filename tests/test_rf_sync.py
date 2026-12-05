@@ -27,7 +27,8 @@ pytestmark = pytest.mark.skipif(
 
 
 def _git_env(home: Path) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('GIT_', 'RF_'))}
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(('GIT_', 'RF_')) or k == 'RF_SIGNATURE_SUITE'}
     env.update(HOME=str(home), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
                GIT_AUTHOR_NAME='node', GIT_AUTHOR_EMAIL='node@example.invalid',
                GIT_COMMITTER_NAME='node', GIT_COMMITTER_EMAIL='node@example.invalid',

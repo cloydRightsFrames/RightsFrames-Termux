@@ -12,8 +12,9 @@
     RF_KEY_PASSPHRASE_FILE=/run/secrets/new python tools/rf_seal_keys.py --data-dir /data \
         --old-passphrase-file /run/secrets/old
 
-Every key present (Ed25519 signing_key.pem, ML-DSA-65 signing_key_mldsa65.pem and the
-witness checkpoint key checkpoint_key.pem) is processed as one unit: every key is
+Every key present (Ed25519 signing_key.pem, ML-DSA-65 signing_key_mldsa65.pem, ML-DSA-87
+signing_key_mldsa87.pem, SLH-DSA signing_key_slhdsa.pem and the witness checkpoint key
+checkpoint_key.pem) is processed as one unit: every key is
 opened, re-sealed and round-trip checked in memory, and its public key compared with
 the stored public key file, BEFORE anything is written. Each file is then replaced
 atomically (temp file, fsync, rename, directory fsync) with mode 0600 while holding the
@@ -40,11 +41,12 @@ sys.path.insert(0, str(ROOT))
 
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 
-from core import rf_keyseal  # noqa: E402
+from core import rf_keys, rf_keyseal  # noqa: E402
 
-KEYS = (('ed25519', 'signing_key.pem', 'signing_key.pub.pem'),
-        ('mldsa65', 'signing_key_mldsa65.pem', 'signing_key_mldsa65.pub.pem'),
-        ('checkpoint', 'checkpoint_key.pem', 'checkpoint_key.pub.pem'))
+KEYS = tuple((role, *rf_keys.KEY_FILES[role]) for role in ('ed25519', 'mldsa65', 'mldsa87', 'slhdsa')) \
+    + (('checkpoint', 'checkpoint_key.pem', 'checkpoint_key.pub.pem'),)
+# The checkpoint key is an Ed25519 key.
+ALGORITHMS = {**rf_keys.ALGORITHMS, 'checkpoint': rf_keys.ED25519}
 
 
 class SealError(Exception):
@@ -132,20 +134,25 @@ def seal_keys(data_dir: Path, new_passphrase: bytes, old_passphrase: bytes | Non
                     raise SealError(f'{private_name} is already sealed; pass --old-passphrase-file '
                                     'to change its passphrase')
                 der = rf_keyseal.unseal_der(current, old_passphrase, role)
-                private = serialization.load_der_private_key(der, password=None)
+                private = rf_keys.load_private_der(der)
             else:
-                private = serialization.load_pem_private_key(current, password=None)
+                private = rf_keys.load_private_pem(current)
                 der = private.private_bytes(serialization.Encoding.DER,
                                             serialization.PrivateFormat.PKCS8,
                                             serialization.NoEncryption())
         except rf_keyseal.SealedKeyError as exc:
             raise SealError(f'{private_name}: {exc}') from None
-        stored_public = serialization.load_pem_public_key(public_path.read_bytes())
+        alg = ALGORITHMS[role]
+        if not rf_keys.is_private_of(alg, private):
+            raise SealError(f'{private_name} does not hold an {alg.name} private key; refusing to seal')
+        try:
+            stored_public = rf_keys.load_public_pem(alg, public_path.read_bytes())
+        except ValueError:
+            raise SealError(f'{public_name} does not hold an {alg.name} public key') from None
         if _public_raw(stored_public) != _public_raw(private.public_key()):
             raise SealError(f'{private_name} does not match {public_name}; refusing to seal')
         sealed = rf_keyseal.seal_der(der, new_passphrase, role, kdf)
-        reopened = serialization.load_der_private_key(
-            rf_keyseal.unseal_der(sealed, new_passphrase, role), password=None)
+        reopened = rf_keys.load_private_der(rf_keyseal.unseal_der(sealed, new_passphrase, role))
         if _public_raw(reopened.public_key()) != _public_raw(private.public_key()):
             raise SealError(f'{private_name}: sealed copy failed its round-trip check')
         plan.append((private_path, sealed))

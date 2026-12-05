@@ -6,7 +6,52 @@ every release is an annotated tag built, reproduced and attested by
 
 ## Unreleased
 
+### Added
+- **Signature suite v6: Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s** (`rf.anchor.v6`,
+  `rf.evidence.v4`; docs/EVIDENCE-BUNDLE-SPEC.md). Every anchor carries three signatures
+  over its hash, and all three must verify: ML-DSA-87 is FIPS 204 at the level CNSA 2.0
+  names for national security systems, and SLH-DSA-SHA2-256s (FIPS 205) rests on SHA-256
+  alone. Against a quantum computer, which can forge Ed25519, a forger must break both a
+  lattice-based and a hash-based scheme.
+  - A new node creates suite v6 keys (`RF_SIGNATURE_SUITE=v5` keeps Ed25519 + ML-DSA-65).
+    An existing node moves over with `tools/rf_rotate_keys.py upgrade --kit KIT --new-kit
+    NEW`: one signed rotation when the commitment in force names suite v6 keys (`prepare
+    --suite v6`), two when it names suite v5 keys. Every pin, receipt and proof made
+    before stays valid. If interrupted, run the same command again. A cryptography build
+    without ML-DSA-87 is refused before anything is written.
+  - `verifier/rf_verify.py`: SLH-DSA signatures, `--pin-slh-key-id`, `--require-slh-dsa`,
+    and the report's `signature_suites` (which anchors rely on which algorithms). After a
+    v6 anchor every anchor must be v6, and a ledger with ML-DSA-65 anchors enters v6 only
+    through a rotation signed by its keys in force. Receipts and consistency proofs of v6
+    anchors carry `slh_signing_key_pem`.
+  - `verifier/rf_slhdsa.py` (MIT): SLH-DSA in pure Python, checked against NIST's ACVP test
+    vectors (all of them with `RF_ACVP_DIR`). Signing takes about a second; verifying,
+    milliseconds. A v6 anchor is about 46 KiB.
+  - `core/rf_keys.py`: one table of the key roles, files, ids and suites, used by signing,
+    sealing (`tools/rf_seal_keys.py` seals all three keys), external signers
+    (`RF_MLDSA87_SIGNER_COMMAND`, `RF_SLHDSA_SIGNER_COMMAND`), rotation and export.
+  - The tamper demo runs 20 checks on a suite v6 ledger, among them a forger holding both
+    the Ed25519 and the ML-DSA-87 keys, whom the SLH-DSA signatures alone stop.
+- **Buyer check 1.4.0** (`tools/rf_buyer_check.py`, `tools/rf-buyer-check.ps1`):
+  - `posture` check: which evidence rests on which algorithms. The anchor signatures by
+    range of anchors, the SHA-256 hashing every proof rests on, the time-stamping
+    authorities' RSA or ECDSA keys and the witnesses' Ed25519 keys, each marked
+    post-quantum or classical, in the console, the JSON and a table in the HTML report.
+  - `--pq-only` (PowerShell `-PqOnly`): only post-quantum evidence counts. The
+    time-stamp and witness checks still run and can still fail the check, but never
+    count as a pass, and the verdict leaves them out.
+  - The proofs summary and the verdict name the signature suites, with the anchor where
+    suite v6 begins; the report shows the SLH-DSA key.
+- **The time-stamp verifier reports each authority's key algorithm** (`tsa_key_algorithm`:
+  RSA-4096, ECDSA P-384, ...).
+
+### Changed
+- `termux/rf-daily.sh` 1.3.3: the `rf-node-pins` README names both signature suites.
+- `termux/rf-attest.sh` 1.2.4: checks the sealing and permissions of suite v6 keys too.
+- The API container image includes `verifier/rf_slhdsa.py` and `verifier/rf_witness.py`.
+
 ### Fixed
+- **The buyer report's check names no longer wrap one letter per line on a phone.**
 - **Bash scripts started with `sh` run with bash.** On Termux, `sh` is dash. A script
   started with it stopped at its first bash construct with a cryptic error (`Bad
   substitution`, `Illegal option -o pipefail`, `redirection unexpected`), and

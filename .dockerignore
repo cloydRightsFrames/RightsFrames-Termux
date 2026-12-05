@@ -1,7 +1,10 @@
-# Allowlist: the image needs only the API package and the evidence exporter.
+# Allowlist: the image needs only the API package, the evidence exporter, SLH-DSA
+# and the witnessed-checkpoint checks.
 *
 !core/
 !tools/rf_export_evidence.py
+!verifier/rf_slhdsa.py
+!verifier/rf_witness.py
 core/**/__pycache__
 core/**/*.py[cod]
 core/requirements-test.*

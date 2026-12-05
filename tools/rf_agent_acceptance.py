@@ -210,9 +210,9 @@ print(json.dumps({"writer":rf_auth.create_principal("pilot-writer", ["entries:wr
                                         cwd=ROOT,env=env,capture_output=True,text=True,timeout=180)
                 expect(forged.returncode != 0, "independent verifier accepted forged receipt")
                 results["tampered_receipt"]="DENIED"
-            elif status == 409 and anchor.get("schema") not in ("rf.anchor.v4", "rf.anchor.v5"):
+            elif status == 409 and anchor.get("schema") not in ("rf.anchor.v4", "rf.anchor.v5", "rf.anchor.v6"):
                 results["independent_receipt_verification"] = "UNAVAILABLE_MLDSA_RUNTIME"
-                report["limitations"].append("Current phone cryptography runtime lacks ML-DSA-65; no v4 receipts")
+                report["limitations"].append("Current phone cryptography runtime lacks ML-DSA; no Merkle receipts")
             else:
                 raise AssertionError(f"receipt failed unexpectedly: HTTP {status}: {str(proof)[:250]}")
             report["status"] = "FULL_HTTP_PASS" if status == 200 else "PARTIAL_NO_PQ_RECEIPT"

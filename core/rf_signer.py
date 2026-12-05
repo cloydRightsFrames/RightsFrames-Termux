@@ -6,16 +6,20 @@ the node. The node keeps only the PUBLIC key file, exported from the device, and
 signer command for each signature:
 
     RF_ED25519_SIGNER_COMMAND     e.g. "/opt/rf/hsm-sign --key rf-ed25519"
-    RF_MLDSA65_SIGNER_COMMAND     e.g. "/opt/rf/kms-sign --key rf-mldsa65"
+    RF_MLDSA65_SIGNER_COMMAND     e.g. "/opt/rf/kms-sign --key rf-mldsa65"   (suite v5)
+    RF_MLDSA87_SIGNER_COMMAND     the ML-DSA-87 key of suite v6 (rf.anchor.v6)
+    RF_SLHDSA_SIGNER_COMMAND      the SLH-DSA-SHA2-256s key of suite v6
     RF_CHECKPOINT_SIGNER_COMMAND  the Ed25519 key that signs witness checkpoints
                                   (core/rf_checkpoint.py); the same protocol
 
 The command is split like a shell would split it, but run WITHOUT a shell. It receives
 one JSON request on stdin and must print one JSON response on stdout:
 
-    request  {"schema": "rf.sign-request.v1", "algorithm": "ed25519" | "ml-dsa-65",
-              "key_id": ..., "message_b64": ..., "context_b64": ...,     (ML-DSA only)
-              "external_mu_b64": ...}                                     (ML-DSA only)
+    request  {"schema": "rf.sign-request.v1",
+              "algorithm": "ed25519" | "ml-dsa-65" | "ml-dsa-87" | "slh-dsa-sha2-256s",
+              "key_id": ..., "message_b64": ...,
+              "context_b64": ...,                            (ML-DSA and SLH-DSA)
+              "external_mu_b64": ...}                        (ML-DSA only)
     response {"signature_b64": ...}
 
 `external_mu_b64` is the FIPS 204 message representative mu for this public key,
@@ -25,7 +29,9 @@ message and context:
 
 A device that signs a precomputed mu (such as a KMS "external mu" mode) signs it
 directly. A device that takes the message and a context signs those instead. Either
-way the signature is the same standard ML-DSA-65 signature.
+way the signature is the same standard ML-DSA signature. SLH-DSA has no external mu:
+the device signs the message with the context (FIPS 205 pure SLH-DSA, Algorithm 22),
+hedged or deterministic; both verify.
 
 `key_id` names the key to sign with. A key rotation asks the same command for
 signatures by two keys of a role, the current one and the next one, so a command that
@@ -52,10 +58,20 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+try:  # imported as core.rf_signer (package) or as rf_signer (core/ on sys.path)
+    from . import rf_keys as _keys
+except ImportError:
+    import rf_keys as _keys  # type: ignore[no-redef]
+
 SIGN_REQUEST_SCHEMA = 'rf.sign-request.v1'
 COMMAND_VARIABLES = {'ed25519': 'RF_ED25519_SIGNER_COMMAND', 'mldsa65': 'RF_MLDSA65_SIGNER_COMMAND',
+                     'mldsa87': 'RF_MLDSA87_SIGNER_COMMAND', 'slhdsa': 'RF_SLHDSA_SIGNER_COMMAND',
                      'checkpoint': 'RF_CHECKPOINT_SIGNER_COMMAND'}
-ALGORITHMS = {'ed25519': 'ed25519', 'mldsa65': 'ml-dsa-65', 'checkpoint': 'ed25519'}
+ALGORITHMS = {'ed25519': 'ed25519', 'mldsa65': 'ml-dsa-65', 'mldsa87': 'ml-dsa-87',
+              'slhdsa': 'slh-dsa-sha2-256s', 'checkpoint': 'ed25519'}
+# The key id prefix of each role's keys (the checkpoint key is an Ed25519 key).
+KEY_ID_PREFIXES = {'ed25519': 'ed25519:', 'mldsa65': 'mldsa65:', 'mldsa87': 'mldsa87:',
+                   'slhdsa': 'slhdsa-sha2-256s:', 'checkpoint': 'ed25519:'}
 SIGNER_TIMEOUT_SECONDS = 60
 MAX_RESPONSE_BYTES = 65536
 # Proof of possession: a random challenge, domain-separated from every message RightsFrames
@@ -105,8 +121,7 @@ class ExternalSigner:
         self._public = public_key
         self.public_raw = public_key.public_bytes(serialization.Encoding.Raw,
                                                   serialization.PublicFormat.Raw)
-        prefix = 'ed25519:' if self.algorithm == 'ed25519' else 'mldsa65:'
-        self.key_id = prefix + hashlib.sha256(self.public_raw).hexdigest()
+        self.key_id = KEY_ID_PREFIXES[role] + hashlib.sha256(self.public_raw).hexdigest()
 
     def public_key(self) -> Any:
         return self._public
@@ -115,11 +130,14 @@ class ExternalSigner:
         request: dict[str, Any] = {'schema': SIGN_REQUEST_SCHEMA, 'algorithm': self.algorithm,
                                    'key_id': self.key_id,
                                    'message_b64': base64.b64encode(message).decode('ascii')}
-        if self.algorithm == 'ml-dsa-65':
+        if self.algorithm != 'ed25519':
             ctx = context or b''
+            if len(ctx) > 255:
+                raise ValueError('context strings are at most 255 bytes')
             request['context_b64'] = base64.b64encode(ctx).decode('ascii')
-            request['external_mu_b64'] = base64.b64encode(
-                external_mu(self.public_raw, message, ctx)).decode('ascii')
+            if self.algorithm.startswith('ml-dsa-'):
+                request['external_mu_b64'] = base64.b64encode(
+                    external_mu(self.public_raw, message, ctx)).decode('ascii')
         elif context is not None:
             raise ValueError('Ed25519 takes no context string')
         try:
@@ -174,9 +192,17 @@ def ed25519_signer(public_pem: bytes, role: str = 'ed25519') -> ExternalSigner:
     return ExternalSigner(role, public)
 
 
+def pq_signer(role: str, public_pem: bytes) -> ExternalSigner:
+    """An external signer for a post-quantum role: mldsa65, mldsa87 or slhdsa."""
+    alg = _keys.ALGORITHMS.get(role)
+    if alg is None or alg is _keys.ED25519:
+        raise ValueError(f'{role!r} is not a post-quantum signer role')
+    try:
+        public = _keys.load_public_pem(alg, public_pem)
+    except ValueError:
+        raise TypeError(f'the {alg.name} public key file does not hold an {alg.name} key') from None
+    return ExternalSigner(role, public)
+
+
 def mldsa65_signer(public_pem: bytes) -> ExternalSigner:
-    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
-    public = serialization.load_pem_public_key(public_pem)
-    if not isinstance(public, MLDSA65PublicKey):
-        raise TypeError('the ML-DSA-65 public key file does not hold an ML-DSA-65 key')
-    return ExternalSigner('mldsa65', public)
+    return pq_signer('mldsa65', public_pem)

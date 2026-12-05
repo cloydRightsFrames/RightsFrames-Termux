@@ -7,9 +7,9 @@ This signer speaks the node's rf.sign-request.v1 protocol and signs with the tok
 whose public key hashes to the requested key id, so one command serves every key of a
 role: the current key and, during a key rotation, the next one.
 
-Supported now: Ed25519 (CKM_EDDSA). ML-DSA-65 needs a PKCS#11 3.2 module with ML-DSA,
-which this signer does not drive yet; keep the ML-DSA-65 key in a sealed file or in
-another signer meanwhile (a kit can hold each key differently).
+Supported now: Ed25519 (CKM_EDDSA). ML-DSA-65, ML-DSA-87 and SLH-DSA need a PKCS#11 3.2
+module with those mechanisms, which this signer does not drive yet; keep those keys in
+sealed files or in another signer meanwhile (a kit can hold each key differently).
 
 Configuration (environment; the PIN is read from a file, never from the command line):
     RF_PKCS11_MODULE     path of the PKCS#11 module, e.g. /usr/lib/softhsm/libsofthsm2.so
@@ -48,7 +48,8 @@ from typing import Any
 SIGN_REQUEST_SCHEMA = 'rf.sign-request.v1'
 MAX_REQUEST_BYTES = 1 << 20
 ED25519_OID_DER = bytes.fromhex('06032b6570')  # 1.3.101.112
-KEY_ID_RE = re.compile(r'(ed25519|mldsa65):[0-9a-f]{64}')
+KEY_ID_RE = re.compile(r'(ed25519|mldsa65|mldsa87|slhdsa-sha2-256s):[0-9a-f]{64}')
+POST_QUANTUM = {'ml-dsa-65': 'ML-DSA-65', 'ml-dsa-87': 'ML-DSA-87', 'slh-dsa-sha2-256s': 'SLH-DSA'}
 
 
 class SignerError(Exception):
@@ -213,9 +214,10 @@ def handle_request(raw_request: bytes) -> dict[str, str]:
     if not isinstance(key_id, str) or not KEY_ID_RE.fullmatch(key_id):
         raise SignerError('the request has no valid key_id')
     message = _decode_b64(request.get('message_b64'), 'message_b64')
-    if algorithm == 'ml-dsa-65':
-        raise SignerError('ML-DSA-65 over PKCS#11 is not supported by this signer yet; keep the '
-                          'ML-DSA-65 key in a sealed file or another signer')
+    if algorithm in POST_QUANTUM:
+        name = POST_QUANTUM[algorithm]
+        raise SignerError(f'{name} over PKCS#11 is not supported by this signer yet; keep the '
+                          f'{name} key in a sealed file or another signer')
     if algorithm != 'ed25519' or not key_id.startswith('ed25519:'):
         raise SignerError('the request names an unknown algorithm or a key of another algorithm')
     with Token() as token:

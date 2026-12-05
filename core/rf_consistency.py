@@ -1,8 +1,7 @@
 """Build rf.consistency.v1 append-only proofs between two anchors of a RightsFrames ledger.
 
-A consistency proof shows that the ledger signed by a later Merkle anchor (rf.anchor.v4
-or v5) is the
-ledger signed by an earlier one with entries appended: no entry the earlier anchor
+A consistency proof shows that the ledger signed by a later Merkle anchor (rf.anchor.v4,
+v5 or v6) is the ledger signed by an earlier one with entries appended: no entry the earlier anchor
 covered was edited, removed or reordered. It is an RFC 9162 Merkle consistency path of
 at most about 2*log2(N) hashes between the two signed Merkle roots and discloses no
 entry at all, so an auditor, customer or regulator who pinned an anchor at the last
@@ -16,32 +15,34 @@ roots, the path and the key identities against the two anchors).
 
 If the keys were rotated between the two anchors, the proof carries the first anchor's
 keys and `rotations`: every rotation anchor in between, through which the verifier
-follows the keys to those that signed the second anchor.
+follows the keys to those that signed the second anchor. When the first anchor is
+rf.anchor.v6, the proof also carries its SLH-DSA key (slh_signing_key_pem).
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
 from pathlib import Path
 from typing import Any
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-
 try:  # imported as core.rf_consistency (package) or as rf_consistency (core/ on sys.path)
+    from . import rf_keys as _keys
     from . import rf_merkle as _merkle
+    from . import rf_receipt as _receipt
     from . import rf_rotation as _rotation
 except ImportError:
+    import rf_keys as _keys  # type: ignore[no-redef]
     import rf_merkle as _merkle  # type: ignore[no-redef]
+    import rf_receipt as _receipt  # type: ignore[no-redef]
     import rf_rotation as _rotation  # type: ignore[no-redef]
 
 CONSISTENCY_SCHEMA = 'rf.consistency.v1'
 ANCHOR_SCHEMA_V4 = 'rf.anchor.v4'
-MERKLE_SCHEMAS = (ANCHOR_SCHEMA_V4, _rotation.ANCHOR_SCHEMA_V5)
+MERKLE_SCHEMAS = (ANCHOR_SCHEMA_V4,) + _rotation.ROTATION_SCHEMAS
 PUBLIC_KEY_NAME = 'signing_key.pub.pem'
 PQ_PUBLIC_KEY_NAME = 'signing_key_mldsa65.pub.pem'
-MAX_ANCHOR_LINE_BYTES = 65536
+SLH_KEY_FIELD = _receipt.SLH_KEY_FIELD
+MAX_ANCHOR_LINE_BYTES = _receipt.MAX_ANCHOR_LINE_BYTES
 
 
 class ConsistencyUnavailable(ValueError):
@@ -64,11 +65,6 @@ def _read_anchors(path: Path) -> list[dict[str, Any]]:
             raise ValueError(f'anchor line {number} is not an object')
         anchors.append(item)
     return anchors
-
-
-def _key_id(prefix: str, key: Any) -> str:
-    raw = key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    return prefix + hashlib.sha256(raw).hexdigest()
 
 
 def _seq(value: Any, what: str) -> int:
@@ -97,7 +93,6 @@ def build_consistency_proof(data_dir: str | Path, first_seq: int,
     first_seq = _seq(first_seq, 'first')
     data = Path(data_dir).resolve()
     db_path = data / 'ledger.db'
-    pub_path, pq_path = data / PUBLIC_KEY_NAME, data / PQ_PUBLIC_KEY_NAME
     if not db_path.is_file():
         raise FileNotFoundError(f'ledger database not found: {db_path}')
 
@@ -115,9 +110,7 @@ def build_consistency_proof(data_dir: str | Path, first_seq: int,
     if first_size > second_size:
         raise ValueError(f'anchor {second_seq} covers fewer entries than anchor {first_seq}; '
                          'run integrity verification')
-    if not pub_path.is_file() or not pq_path.is_file():
-        raise ConsistencyUnavailable(
-            'consistency proofs need both the Ed25519 and the ML-DSA-65 public keys')
+    node = _receipt.node_keys(data, 'consistency proofs', ConsistencyUnavailable)
 
     conn = sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True, timeout=5)
     try:
@@ -136,28 +129,18 @@ def build_consistency_proof(data_dir: str | Path, first_seq: int,
             raise ValueError(f'ledger does not match the Merkle root of anchor {anchor["seq"]}; '
                              'run integrity verification before issuing consistency proofs')
 
-    node_pub, node_pq = pub_path.read_bytes(), pq_path.read_bytes()
-    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
-    node_ed_key = serialization.load_pem_public_key(node_pub)
-    node_pq_key = serialization.load_pem_public_key(node_pq)
-    if not isinstance(node_ed_key, Ed25519PublicKey):
-        raise TypeError('public key is not Ed25519')
-    if not isinstance(node_pq_key, MLDSA65PublicKey):
-        raise TypeError('post-quantum public key is not ML-DSA-65')
-    node_ids = (_key_id('ed25519:', node_ed_key), _key_id('mldsa65:', node_pq_key))
     # The proof carries the first anchor's keys; the rotations in between lead the
     # verifier from them to the keys of the second anchor.
-    pub_pem, pq_pem = _rotation.keys_for(anchors, str(first.get('key_id')), str(first.get('pq_key_id')),
-                                         (node_pub, node_pq), node_ids, first_seq)
+    pub_pem, pq_pem, slh_pem = _receipt.period_pems(anchors, first, node)
     rotations = [a for a in anchors[first_seq:second_seq - 1] if _rotation.is_rotation(a)]
-    expected = (first.get('key_id'), first.get('pq_key_id'))
+    expected = _keys.anchor_key_ids(first)
     for anchor in rotations + ([second] if _rotation.is_rotation(second) else []):
         parsed = _rotation.parse_rotation(anchor)
-        if (parsed['prev_key_id'], parsed['prev_pq_key_id']) != expected:
+        if _rotation.period_ids(parsed, previous=True) != expected:
             raise ValueError(f'rotation anchor {anchor["seq"]} does not follow from the keys before it; '
                              'run integrity verification')
-        expected = (parsed['key_id'], parsed['pq_key_id'])
-    if expected != (second.get('key_id'), second.get('pq_key_id')):
+        expected = _rotation.period_ids(parsed)
+    if expected != _keys.anchor_key_ids(second):
         raise ValueError(f'the keys of anchor {second_seq} do not follow from anchor {first_seq}; '
                          'run integrity verification')
 
@@ -173,6 +156,8 @@ def build_consistency_proof(data_dir: str | Path, first_seq: int,
         'signing_key_pem': pub_pem.decode('ascii'),
         'pq_signing_key_pem': pq_pem.decode('ascii'),
     }
+    if slh_pem is not None:
+        proof[SLH_KEY_FIELD] = slh_pem.decode('ascii')
     if rotations:
         proof['rotations'] = rotations
     return proof

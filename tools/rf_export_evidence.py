@@ -9,7 +9,14 @@ newest witnessed checkpoint and the checkpoint public key, checked first against
 exported anchors with the independent verifier's code (verifier/rf_witness.py);
 --no-checkpoint writes v2 instead. A node without an ML-DSA-65 key cannot write v3: its
 bundle leaves the checkpoint out (with a note), and a verifier checks a checkpoint from
-rf-node-pins or a witness with --checkpoint FILE. Never reads a private key. Refuses to overwrite an
+rf-node-pins or a witness with --checkpoint FILE.
+
+A node with signature suite v6 keys (signing_key_mldsa87.pub.pem and
+signing_key_slhdsa.pub.pem: Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s, rf.anchor.v6)
+writes rf.evidence.v4: both of those public keys instead of the ML-DSA-65 one, their
+key ids in the manifest (pq_key_id, slh_key_id), and the witnessed checkpoint when
+there is one. Anchors signed before a rotation into suite v6 carry their keys in the
+rotation anchors, so the bundle needs only the current keys. Never reads a private key. Refuses to overwrite an
 existing output file. Entries are exported exactly as stored (forensic export); judging
 them is the verifier's job. The checkpoint is read BEFORE the anchors and the anchors
 BEFORE the ledger snapshot, so every exported anchor refers to a ledger prefix present
@@ -35,32 +42,55 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 BUNDLE_SCHEMA = 'rf.evidence.v1'
 BUNDLE_SCHEMA_V2 = 'rf.evidence.v2'
 BUNDLE_SCHEMA_V3 = 'rf.evidence.v3'
+BUNDLE_SCHEMA_V4 = 'rf.evidence.v4'
 PQ_PUBLIC_KEY_NAME = 'signing_key_mldsa65.pub.pem'
+PQ87_PUBLIC_KEY_NAME = 'signing_key_mldsa87.pub.pem'
+SLH_PUBLIC_KEY_NAME = 'signing_key_slhdsa.pub.pem'
 WITNESSED_NAME = 'witnessed_checkpoint.txt'
 CHECKPOINT_PUBLIC_NAME = 'checkpoint_key.pub.pem'
 ZERO_HASH = '0' * 64
 
 
-def _witness_module():
-    """The independent verifier's checkpoint checks (verifier/rf_witness.py)."""
-    path = Path(__file__).resolve().parents[1] / 'verifier' / 'rf_witness.py'
-    spec = importlib.util.spec_from_file_location('rf_export_witness', path)
+def _verifier_module(name: str):
+    """A module of the independent verifier, loaded from its file: rf_witness (checkpoint
+    checks) or rf_slhdsa (SLH-DSA keys)."""
+    path = Path(__file__).resolve().parents[1] / 'verifier' / f'{name}.py'
+    spec = importlib.util.spec_from_file_location(f'rf_export_{name}', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def _pq_key_id(pem: bytes) -> str:
-    try:
-        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
-    except ImportError as exc:
-        raise RuntimeError('post-quantum key present but this cryptography build '
-                           'lacks ML-DSA; upgrade cryptography to export it') from exc
+def _witness_module():
+    return _verifier_module('rf_witness')
+
+
+def _pq_key_id(pem: bytes, level: str = 'mldsa65') -> str:
+    """The key id of an ML-DSA-65 (level 'mldsa65') or ML-DSA-87 ('mldsa87') public key."""
+    name, class_name = {'mldsa65': ('ML-DSA-65', 'MLDSA65PublicKey'),
+                        'mldsa87': ('ML-DSA-87', 'MLDSA87PublicKey')}[level]
+    try:  # by name, so that a module blocked in sys.modules counts as missing
+        cls = getattr(importlib.import_module('cryptography.hazmat.primitives.asymmetric.mldsa'), class_name)
+    except (ImportError, AttributeError) as exc:
+        raise RuntimeError(f'post-quantum key present but this cryptography build '
+                           f'lacks {name}; upgrade cryptography to export it') from exc
     key = serialization.load_pem_public_key(pem)
-    if not isinstance(key, MLDSA65PublicKey):
-        raise TypeError('post-quantum public key is not ML-DSA-65')
+    if not isinstance(key, cls):
+        raise TypeError(f'post-quantum public key is not {name}')
     raw = key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    return 'mldsa65:' + _sha(raw)
+    return f'{level}:' + _sha(raw)
+
+
+def _slh_key_id(pem: bytes) -> str:
+    """The key id of an SLH-DSA-SHA2-256s public key."""
+    module = _verifier_module('rf_slhdsa')
+    try:
+        key = module.load_pem_public_key(pem)
+    except ValueError as exc:
+        raise TypeError(f'{SLH_PUBLIC_KEY_NAME} does not hold an SLH-DSA public key') from exc
+    if key.params is not module.SLH_DSA_SHA2_256S:
+        raise TypeError('SLH-DSA public key is not SLH-DSA-SHA2-256s')
+    return 'slhdsa-sha2-256s:' + _sha(key.public_bytes_raw())
 
 
 def _canonical(value: Any) -> str:
@@ -77,8 +107,8 @@ def export_bundle(data_dir: str | os.PathLike, out_path: str | os.PathLike,
     """Write the bundle and return its manifest.
 
     include_checkpoint: None (the default) includes the node's witnessed checkpoint when
-    the bundle can carry it (rf.evidence.v3 needs the ML-DSA-65 key); True requires it;
-    False leaves it out.
+    the bundle can carry it (rf.evidence.v3 needs the ML-DSA-65 key, v4 the suite v6
+    keys); True requires it; False leaves it out.
     """
     data = Path(data_dir).resolve()
     out = Path(out_path)
@@ -94,9 +124,21 @@ def export_bundle(data_dir: str | os.PathLike, out_path: str | os.PathLike,
         raise TypeError('public key is not Ed25519')
     key_id = 'ed25519:' + _sha(public_key.public_bytes(serialization.Encoding.Raw,
                                                         serialization.PublicFormat.Raw))
-    pq_path = data / PQ_PUBLIC_KEY_NAME
+    # Suite v6 keys (ML-DSA-87 + SLH-DSA) when the node has them; any ML-DSA-65 key left
+    # from before a rotation into suite v6 is not the node's key any more.
+    v6 = (data / PQ87_PUBLIC_KEY_NAME).is_file()
+    pq_name = PQ87_PUBLIC_KEY_NAME if v6 else PQ_PUBLIC_KEY_NAME
+    pq_path = data / pq_name
     pq_pem = pq_path.read_bytes() if pq_path.is_file() else None
-    pq_key_id = _pq_key_id(pq_pem) if pq_pem is not None else None
+    pq_key_id = _pq_key_id(pq_pem, 'mldsa87' if v6 else 'mldsa65') if pq_pem is not None else None
+    slh_pem = slh_key_id = None
+    if v6:
+        slh_path = data / SLH_PUBLIC_KEY_NAME
+        if not slh_path.is_file():
+            raise FileNotFoundError(f'{PQ87_PUBLIC_KEY_NAME} exists but {SLH_PUBLIC_KEY_NAME} does not: '
+                                    'a suite v6 node has both')
+        slh_pem = slh_path.read_bytes()
+        slh_key_id = _slh_key_id(slh_pem)
 
     checkpoint_note = checkpoint_pem = None
     witnessed = (data / WITNESSED_NAME).is_file()
@@ -108,7 +150,8 @@ def export_bundle(data_dir: str | os.PathLike, out_path: str | os.PathLike,
                   'witnessed checkpoint with rf_verify.py --checkpoint FILE instead', file=sys.stderr)
         elif pq_pem is None:
             raise ValueError('a witnessed checkpoint goes in rf.evidence.v3, which needs the '
-                             'ML-DSA-65 key; export with --no-checkpoint')
+                             'ML-DSA-65 key (or v4, which needs the suite v6 keys); export with '
+                             '--no-checkpoint')
         else:
             checkpoint_note = (data / WITNESSED_NAME).read_bytes()
             if not (data / CHECKPOINT_PUBLIC_NAME).is_file():
@@ -157,13 +200,20 @@ def export_bundle(data_dir: str | os.PathLike, out_path: str | os.PathLike,
     members = {'ledger.jsonl': ledger_bytes, 'anchors.jsonl': anchor_bytes,
                'signing_key.pub.pem': pub_pem}
     if pq_pem is not None:
-        members[PQ_PUBLIC_KEY_NAME] = pq_pem
+        members[pq_name] = pq_pem
+    if slh_pem is not None:
+        members[SLH_PUBLIC_KEY_NAME] = slh_pem
     if checkpoint_note is not None:
         members['checkpoint'] = checkpoint_note
         members[CHECKPOINT_PUBLIC_NAME] = checkpoint_pem
-    schema = BUNDLE_SCHEMA_V2 if pq_pem is not None else BUNDLE_SCHEMA
+    if v6:
+        schema = BUNDLE_SCHEMA_V4
+    elif pq_pem is not None:
+        schema = BUNDLE_SCHEMA_V3 if checkpoint_note is not None else BUNDLE_SCHEMA_V2
+    else:
+        schema = BUNDLE_SCHEMA
     manifest = {
-        'schema': BUNDLE_SCHEMA_V3 if checkpoint_note is not None else schema,
+        'schema': schema,
         'created_at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z'),
         'files': {name: {'sha256': _sha(blob), 'bytes': len(blob)} for name, blob in members.items()},
         'ledger_count': len(rows),
@@ -173,6 +223,8 @@ def export_bundle(data_dir: str | os.PathLike, out_path: str | os.PathLike,
     }
     if pq_key_id is not None:
         manifest['pq_key_id'] = pq_key_id
+    if slh_key_id is not None:
+        manifest['slh_key_id'] = slh_key_id
     manifest.update(checkpoint_summary)
     members = {'manifest.json': _canonical(manifest).encode('utf-8'), **members}
 
@@ -208,6 +260,8 @@ def main() -> int:
           f"key {manifest['key_id']}")
     if 'pq_key_id' in manifest:
         print(f"post-quantum key: {manifest['pq_key_id']} ({manifest['schema']})")
+    if 'slh_key_id' in manifest:
+        print(f"SLH-DSA key: {manifest['slh_key_id']}")
     if 'checkpoint_size' in manifest:
         print(f"witnessed checkpoint: anchors 1..{manifest['checkpoint_size']}")
     print(f"ledger_head: {manifest['ledger_head']}")

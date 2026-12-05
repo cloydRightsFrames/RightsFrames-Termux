@@ -1,20 +1,31 @@
 #!/usr/bin/env python3
-"""Rotate a RightsFrames node's signing keys with pre-committed next keys (rf.anchor.v5).
+"""Rotate a RightsFrames node's signing keys with pre-committed next keys (rf.anchor.v5, v6).
 
   status   keys in force, the next-key commitment, rotations so far.
-  prepare  generate the NEXT key pair into a kit directory. From the next anchor on,
-           every anchor commits to it. Move the kit OFF the node (offline media, a
-           safe, a second site): whoever steals the node's keys then still cannot
-           rotate the ledger, and the owner can.
+  prepare  generate the NEXT keys into a kit directory. From the next anchor on, every
+           anchor commits to them. Move the kit OFF the node (offline media, a safe, a
+           second site): whoever steals the node's keys then still cannot rotate the
+           ledger, and the owner can.
   rotate   install the committed kit's keys with a signed rotation anchor. It also
            commits to the keys after it (a new kit in --new-kit). Planned by default:
            the current keys co-sign. --recovery when the current keys are lost or
            stolen: only the committed kit can then rotate.
+  upgrade  move a suite v5 node (Ed25519 + ML-DSA-65) to suite v6 keys (Ed25519 +
+           ML-DSA-87 + SLH-DSA-SHA2-256s, rf.anchor.v6) with signed rotations: one
+           when the commitment in force names suite v6 keys, two when it names suite v5
+           keys (--kit, the committed kit, first; then keys made on the node). It ends
+           committed to a new suite v6 kit in --new-kit. If interrupted, run it again.
 
     python tools/rf_rotate_keys.py --data-dir /data status
     python tools/rf_rotate_keys.py --data-dir /data prepare --kit /media/usb/rf-kit-1
     python tools/rf_rotate_keys.py --data-dir /data rotate --kit /media/usb/rf-kit-1 \
         --new-kit /media/usb/rf-kit-2 [--recovery]
+    python tools/rf_rotate_keys.py --data-dir /data upgrade --kit /media/usb/rf-kit-1 \
+        --new-kit /media/usb/rf-kit-2
+
+Suites: a new node makes suite v6 keys (RF_SIGNATURE_SUITE=v5 for suite v5); prepare
+--suite and rotate --new-suite choose the suite of the keys a kit holds. Suite v5 keys
+may commit to suite v6 keys, never the other way round.
 
 Kits hold private keys. They are sealed under RF_KEY_PASSPHRASE when it is set, as the
 node's keys are. If a rotation is interrupted after its anchor was written, run the
@@ -23,8 +34,9 @@ ledger before and after, and exits non-zero unless both pass.
 
 Keys held in an HSM, KMS or other device (docs/EXTERNAL-SIGNERS.md): put the public key
 exported from the device in the kit directory first (signing_key.pub.pem for Ed25519,
-signing_key_mldsa65.pub.pem for ML-DSA-65) and name its role with --device (prepare) or
---new-device (rotate). The device must prove it holds the key before the node commits
+signing_key_mldsa65.pub.pem for ML-DSA-65, signing_key_mldsa87.pub.pem for ML-DSA-87,
+signing_key_slhdsa.pub.pem for SLH-DSA) and name its role with --device (prepare) or
+--new-device (rotate, upgrade). The device must prove it holds the key before the node commits
 to it. Every signature by a device key goes through the role's signer command, which is
 told the key id, so one command serves the current and the next key:
 
@@ -40,6 +52,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+DEVICE_ROLES = ('ed25519', 'mldsa65', 'mldsa87', 'slhdsa')
+SUITES = ('v5', 'v6')
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -51,15 +65,26 @@ def main(argv: list[str] | None = None) -> int:
     prepare.add_argument('--kit', required=True, help='new, empty directory for the next key pair')
     prepare.add_argument('--replace', action='store_true',
                          help='replace prepared next keys that no anchor has committed to yet')
-    prepare.add_argument('--device', action='append', default=[], choices=('ed25519', 'mldsa65'),
+    prepare.add_argument('--device', action='append', default=[], choices=DEVICE_ROLES,
                          help='this key is held in a device; its exported public key is in the kit')
-    rotate = sub.add_parser('rotate', help='rotate to the committed key pair')
+    prepare.add_argument('--suite', choices=SUITES,
+                         help="the next keys' suite (default: the node's own); a suite v5 node may "
+                              'prepare suite v6 keys')
+    rotate = sub.add_parser('rotate', help='rotate to the committed keys')
     rotate.add_argument('--kit', required=True, help='the kit committed to (from prepare or the last rotation)')
-    rotate.add_argument('--new-kit', help='new, empty directory for the key pair after this one')
+    rotate.add_argument('--new-kit', help='new, empty directory for the keys after these')
     rotate.add_argument('--recovery', action='store_true',
                         help='the current keys are lost or stolen: rotate without them')
-    rotate.add_argument('--new-device', action='append', default=[], choices=('ed25519', 'mldsa65'),
+    rotate.add_argument('--new-device', action='append', default=[], choices=DEVICE_ROLES,
                         help='this key of the new kit is held in a device; its public key is in --new-kit')
+    rotate.add_argument('--new-suite', choices=SUITES,
+                        help="the new kit's suite (default: the suite of --kit)")
+    upgrade = sub.add_parser('upgrade', help='move a suite v5 node to suite v6 keys (rf.anchor.v6)')
+    upgrade.add_argument('--kit', help='the kit committed to, if any (from prepare or the last rotation)')
+    upgrade.add_argument('--new-kit', required=True,
+                         help='new, empty directory for the suite v6 keys committed to at the end')
+    upgrade.add_argument('--new-device', action='append', default=[], choices=DEVICE_ROLES,
+                         help='this key of the new kit is held in a device; its public key is in --new-kit')
     args = parser.parse_args(argv)
     if not args.data_dir:
         parser.error('--data-dir or RF_DATA_DIR is required')
@@ -77,10 +102,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'status':
             result = rf_core.key_status()
         elif args.command == 'prepare':
-            result = rf_core.prepare_next_keys(args.kit, replace=args.replace, device_roles=args.device)
-        else:
+            result = rf_core.prepare_next_keys(args.kit, replace=args.replace, device_roles=args.device,
+                                               suite=args.suite)
+        elif args.command == 'rotate':
             result = rf_core.rotate_keys(args.kit, args.new_kit, recovery=args.recovery,
-                                         new_device_roles=args.new_device)
+                                         new_device_roles=args.new_device, new_suite=args.new_suite)
+        else:
+            result = rf_core.upgrade_keys(args.kit, args.new_kit, new_device_roles=args.new_device)
     except (OSError, ValueError, TypeError, RuntimeError) as exc:  # RuntimeError: a signer failed
         print(f'rf-rotate-keys: {exc}', file=sys.stderr)
         return 1
@@ -92,6 +120,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f'rf-rotate-keys: the node now signs with {result["key_id"]}. Move the new kit off '
               'the node, update key pins to the new key ids, and delete the used kit once '
               'this node has a verified backup.', file=sys.stderr)
+    elif args.command == 'upgrade' and result.get('status') == 'upgraded':
+        print(f'rf-rotate-keys: the node now signs rf.anchor.v6 with {result["key_id"]}, '
+              f'{result["pq_key_id"]} and {result["slh_key_id"]}. Move {args.new_kit} off the '
+              'node, update key pins to the new key ids, and delete the used kit once this node '
+              'has a verified backup.', file=sys.stderr)
     elif args.command == 'prepare':
         print(f'rf-rotate-keys: next keys {result["key_id"]} prepared. Move {result["kit"]} off '
               'the node; the next anchor commits to it.', file=sys.stderr)

@@ -9,14 +9,19 @@ attacker recomputes everything that does not need the operator's private key
 be rejected; an unpinned forgery must be reported as internal_only, never as
 anchor_pinned.
 
-When the installed cryptography supports ML-DSA-65, anchors are hybrid
-(Ed25519 + ML-DSA-65, rf.anchor.v4 with an RFC 9162 Merkle root) and two
-post-quantum attacks are added: a "quantum forger" who holds the operator's
-Ed25519 private key (as if recovered by a quantum computer) but not the
-ML-DSA-65 key, and a downgrade that strips the post-quantum signatures. Both
-must be rejected without any anchor pin.
+When the installed cryptography supports ML-DSA, anchors carry post-quantum
+signatures too. A new node signs with suite v6: Ed25519 + ML-DSA-87 +
+SLH-DSA-SHA2-256s (rf.anchor.v6, RFC 9162 Merkle root); with
+RF_SIGNATURE_SUITE=v5 it signs with suite v5: Ed25519 + ML-DSA-65 (rf.anchor.v4,
+v5). Two post-quantum attacks are added: a "quantum forger" who holds the
+operator's Ed25519 private key (as if recovered by a quantum computer) but not
+the post-quantum keys, and a downgrade that strips the post-quantum signatures.
+Both must be rejected without any anchor pin. Suite v6 adds two more: a forger
+who holds the Ed25519 AND the ML-DSA-87 keys (curves and lattices both broken)
+but not the SLH-DSA key, and a downgrade by that forger that strips the SLH-DSA
+signatures. SLH-DSA rests on SHA-2 alone, and both must be rejected.
 
-Hybrid ledgers also get three key-rotation checks (rf.anchor.v5): a node that
+Hybrid ledgers also get three key-rotation checks (rf.anchor.v5, v6): a node that
 committed to its next keys in advance rotates to them and verifies against a pin of
 its first key; a thief holding the stolen pre-rotation keys who rotates the ledger to
 keys of their own is rejected, whether the forged rotation is "planned" (co-signed with
@@ -26,7 +31,12 @@ Hybrid ledgers also get four single-entry inclusion receipt checks
 (rf.receipt.v1, selective disclosure of one entry): an honest pinned receipt
 verifies; a receipt whose entry is edited and re-hashed, a receipt re-signed by
 the quantum forger, and an attacker ledger's receipt checked against the
-operator's pin are all rejected.
+operator's pin are all rejected. Suite v6 adds a receipt re-signed by the
+Ed25519 + ML-DSA-87 forger.
+
+The demo's nodes keep their keys in plain files in the work directory, whatever
+RF_KEY_PASSPHRASE or signer commands are set, because the attackers read them.
+Suite v6 signing takes about a second per anchor (SLH-DSA in pure Python).
 
 Usage:
     python tools/rf_demo.py [--entries N] [--keep DIR] [--json]
@@ -54,14 +64,28 @@ VERIFIER = ROOT / 'verifier' / 'rf_verify.py'
 EXPORTER = ROOT / 'tools' / 'rf_export_evidence.py'
 RECEIPT_EXPORTER = ROOT / 'tools' / 'rf_export_receipt.py'
 ZERO_HASH = '0' * 64
+ANCHOR_V2 = 'rf.anchor.v2'
 ANCHOR_V3 = 'rf.anchor.v3'
 ANCHOR_V4 = 'rf.anchor.v4'
-HYBRID = (ANCHOR_V3, ANCHOR_V4)
+ANCHOR_V5 = 'rf.anchor.v5'
+ANCHOR_V6 = 'rf.anchor.v6'
+HYBRID = (ANCHOR_V3, ANCHOR_V4, ANCHOR_V5, ANCHOR_V6)
+MERKLE = (ANCHOR_V4, ANCHOR_V5, ANCHOR_V6)
 ANCHOR_CORE_V2 = ('schema', 'seq', 'created_at', 'ledger_count', 'ledger_head',
                   'prev_anchor_hash', 'key_id')
 ANCHOR_CORE_V3 = ANCHOR_CORE_V2 + ('pq_key_id',)
 ANCHOR_CORE_V4 = ANCHOR_CORE_V3 + ('merkle_root',)
-CORE_FIELDS = {'rf.anchor.v2': ANCHOR_CORE_V2, ANCHOR_V3: ANCHOR_CORE_V3, ANCHOR_V4: ANCHOR_CORE_V4}
+ANCHOR_CORE_V5 = ANCHOR_CORE_V4 + ('next_key_digest',)
+ANCHOR_CORE_V6 = ANCHOR_CORE_V5 + ('slh_key_id',)
+CORE_FIELDS = {ANCHOR_V2: ANCHOR_CORE_V2, ANCHOR_V3: ANCHOR_CORE_V3, ANCHOR_V4: ANCHOR_CORE_V4,
+               ANCHOR_V5: ANCHOR_CORE_V5, ANCHOR_V6: ANCHOR_CORE_V6}
+SLH_CONTEXT = b'rf.anchor.v6'
+ROTATION_CONTEXT = b'rf.key-rotation.v1'
+ROTATION_ED25519_PREFIX = b'rf.key-rotation.v1:'
+# A demo node's keys stay in plain files: the attackers read them.
+KEY_CUSTODY_PREFIXES = ('RF_KEY_PASSPHRASE',)
+KEY_CUSTODY_SUFFIX = '_SIGNER_COMMAND'
+POST_QUANTUM = {'v5': 'hybrid ML-DSA-65', 'v6': 'hybrid ML-DSA-87 + SLH-DSA-SHA2-256s'}
 
 _LEDGER_SCRIPT = r'''
 import json, sys
@@ -95,8 +119,9 @@ rf_core.prepare_next_keys(work / 'kit-1')
 grow(3)
 # The thief copies the node's keys before the owner rotates.
 (work / 'stolen').mkdir()
-for name in ('signing_key.pem', 'signing_key_mldsa65.pem'):
-    shutil.copy2(rf_core.DATA_DIR / name, work / 'stolen' / name)
+for role in rf_core.node_suite().roles:
+    private = rf_core.role_key_paths(role)[0]
+    shutil.copy2(private, work / 'stolen' / private.name)
 rotated = rf_core.rotate_keys(work / 'kit-1', work / 'kit-2')
 after = grow(4)
 print(json.dumps({'first': first, 'rotated': rotated, 'after': after,
@@ -131,14 +156,64 @@ def merkle_root(entry_hashes: Sequence[str]) -> str:
     return tree(0, len(entry_hashes)).hex() if entry_hashes else hashlib.sha256(b'').hexdigest()
 
 
+def node_env(data_dir: Path) -> dict[str, str]:
+    """The environment of a demo node: its own data directory, its keys in plain files."""
+    env = {name: value for name, value in os.environ.items()
+           if not name.startswith(KEY_CUSTODY_PREFIXES) and not name.endswith(KEY_CUSTODY_SUFFIX)}
+    env['RF_DATA_DIR'] = str(data_dir)
+    return env
+
+
+def rf_keys() -> Any:
+    """core/rf_keys.py: the attackers use the node's own primitives (it reads no data directory)."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from core import rf_keys as keys
+    return keys
+
+
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode('ascii')
+
+
+def steal_keys(directory: Path, roles: Sequence[str]) -> dict[str, Any]:
+    """The private keys of `roles` copied from a node: what a thief or a quantum computer holds."""
+    keys = rf_keys()
+    return {role: keys.load_private_pem((directory / keys.KEY_FILES[role][0]).read_bytes())
+            for role in roles}
+
+
+def anchor_core(anchor: dict[str, Any]) -> dict[str, Any]:
+    fields = CORE_FIELDS[anchor['schema']] + (('rotation',) if 'rotation' in anchor else ())
+    return {name: anchor[name] for name in fields}
+
+
+def rehash_and_sign(anchor: dict[str, Any], stolen: dict[str, Any]) -> None:
+    """Recompute the anchor hash and re-sign it with every stolen key.
+
+    A signature by a key the forger does not hold is left as it was, so it no longer
+    matches: that is the forger's problem the demo shows.
+    """
+    keys = rf_keys()
+    anchor['anchor_hash'] = sha256_hex(canonical_json(anchor_core(anchor)).encode('utf-8'))
+    message = anchor['anchor_hash'].encode('ascii')
+    for role, private in stolen.items():
+        alg = keys.ALGORITHMS[role]
+        if alg is keys.ED25519:
+            anchor['signature'] = b64(private.sign(message))
+        elif alg is keys.SLHDSA:
+            if 'slh_signature' in anchor:
+                anchor['slh_signature'] = b64(private.sign(message, SLH_CONTEXT))
+        elif 'pq_signature' in anchor:  # ML-DSA, under the context of the anchor's schema
+            anchor['pq_signature'] = b64(private.sign(message, anchor['schema'].encode('ascii')))
+
+
 def build_ledger(data_dir: Path, entries: int, tag: str) -> dict[str, Any]:
     """Create a ledger in its own process so RF_DATA_DIR is honoured at import."""
     data_dir.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ)
-    env['RF_DATA_DIR'] = str(data_dir)
     proc = subprocess.run(
         [sys.executable, '-c', _LEDGER_SCRIPT, str(ROOT), str(entries), tag],
-        cwd=str(ROOT), env=env, text=True, capture_output=True, timeout=120,
+        cwd=str(ROOT), env=node_env(data_dir), text=True, capture_output=True, timeout=300,
     )
     if proc.returncode != 0:
         raise DemoError(f'ledger build failed ({tag}): {proc.stderr.strip()[-800:]}')
@@ -255,16 +330,16 @@ def attack_strip_anchors(members: dict[str, bytes]) -> dict[str, bytes]:
     return reseal_manifest(members)
 
 
-def resign_with_ed25519(members: dict[str, bytes], ed25519_key: Path,
-                        downgrade: bool) -> dict[str, bytes]:
-    """Rewrite entry 2, re-chain, and re-sign every anchor with the stolen Ed25519 key.
+def forge_history(members: dict[str, bytes], stolen: dict[str, Any],
+                  downgrade: str | None = None) -> dict[str, bytes]:
+    """Rewrite entry 2, re-chain, and re-sign every anchor with the stolen keys.
 
-    The ML-DSA-65 key is NOT available to this attacker: either the old
-    post-quantum signatures are kept (they no longer match), or, with
-    downgrade=True, they are stripped and anchors are relabelled rf.anchor.v2.
+    The keys missing from `stolen` are NOT available to this attacker: either their
+    signatures are kept (they no longer match), or, with `downgrade`, every hybrid
+    anchor is relabelled to that older schema and stripped of the fields and
+    signatures it lacks (rf.anchor.v2: every post-quantum signature; rf.anchor.v4:
+    the SLH-DSA signature).
     """
-    from cryptography.hazmat.primitives import serialization
-    private = serialization.load_pem_private_key(ed25519_key.read_bytes(), password=None)
     rows = split_jsonl(members['ledger.jsonl'])
     payload = json.loads(rows[1]['payload'])
     payload['n'] = 999_999
@@ -276,16 +351,13 @@ def resign_with_ed25519(members: dict[str, bytes], ed25519_key: Path,
     for anchor in split_jsonl(members['anchors.jsonl']):
         anchor = dict(anchor, ledger_head=heads[anchor['ledger_count']], prev_anchor_hash=previous)
         if downgrade and anchor.get('schema') in HYBRID:
-            anchor['schema'] = 'rf.anchor.v2'
-            anchor.pop('pq_key_id', None)
-            anchor.pop('pq_signature', None)
-            anchor.pop('merkle_root', None)
-        if anchor.get('schema') == ANCHOR_V4:
+            kept = set(CORE_FIELDS[downgrade]) | {'signature'} | \
+                ({'pq_signature'} if downgrade in HYBRID else set())
+            anchor = {name: value for name, value in anchor.items() if name in kept}
+            anchor['schema'] = downgrade
+        if anchor.get('schema') in MERKLE:
             anchor['merkle_root'] = merkle_root(heads[1:anchor['ledger_count'] + 1])
-        fields = CORE_FIELDS[anchor['schema']]
-        anchor['anchor_hash'] = sha256_hex(canonical_json({k: anchor[k] for k in fields}).encode('utf-8'))
-        signature = private.sign(anchor['anchor_hash'].encode('ascii'))
-        anchor['signature'] = base64.b64encode(signature).decode('ascii')
+        rehash_and_sign(anchor, stolen)
         previous = anchor['anchor_hash']
         anchors.append(anchor)
     members = dict(members, **{'ledger.jsonl': join_jsonl(rows), 'anchors.jsonl': join_jsonl(anchors)})
@@ -296,10 +368,9 @@ def build_rotated_ledger(workdir: Path) -> dict[str, Any]:
     """A node that commits to its next keys, then rotates to them (planned)."""
     data_dir = workdir / 'rotating'
     data_dir.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, RF_DATA_DIR=str(data_dir))
-    env.pop('RF_KEY_PASSPHRASE', None)
     proc = subprocess.run([sys.executable, '-c', _ROTATION_SCRIPT, str(ROOT), str(workdir)],
-                          cwd=str(ROOT), env=env, text=True, capture_output=True, timeout=180)
+                          cwd=str(ROOT), env=node_env(data_dir), text=True, capture_output=True,
+                          timeout=600)
     if proc.returncode != 0:
         raise DemoError(f'rotating ledger build failed: {proc.stderr.strip()[-800:]}')
     result = json.loads(proc.stdout.strip().splitlines()[-1])
@@ -309,56 +380,63 @@ def build_rotated_ledger(workdir: Path) -> dict[str, Any]:
 
 
 def rotation_theft(members: dict[str, bytes], stolen: Path, mode: str) -> dict[str, bytes]:
-    """Fork after the commitment anchor: rotate to the thief's own keys, signed by stolen keys."""
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
-    raw = serialization.Encoding.Raw, serialization.PublicFormat.Raw
-    spki = serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-    old_ed = serialization.load_pem_private_key((stolen / 'signing_key.pem').read_bytes(), None)
-    old_pq = serialization.load_pem_private_key((stolen / 'signing_key_mldsa65.pem').read_bytes(), None)
-    new_ed, new_pq = Ed25519PrivateKey.generate(), MLDSA65PrivateKey.generate()
+    """Fork after the commitment anchor: rotate to the thief's own keys, signed by stolen keys.
 
-    def ids(ed, pq):
-        return ('ed25519:' + sha256_hex(ed.public_key().public_bytes(*raw)),
-                'mldsa65:' + sha256_hex(pq.public_key().public_bytes(*raw)))
-
-    def b64(data: bytes) -> str:
-        return base64.b64encode(data).decode('ascii')
-
-    (old_id, old_pq_id), (new_id, new_pq_id) = ids(old_ed, old_pq), ids(new_ed, new_pq)
+    The thief holds every key the node had before the rotation (suite v5: Ed25519 and
+    ML-DSA-65; suite v6: Ed25519, ML-DSA-87 and SLH-DSA), not the committed kit.
+    """
+    keys = rf_keys()
     anchors = split_jsonl(members['anchors.jsonl'])
     rotation_at = next(i for i, a in enumerate(anchors) if 'rotation' in a)
+    suite = keys.SUITE_V6 if anchors[rotation_at]['schema'] == ANCHOR_V6 else keys.SUITE_V5
+    old = steal_keys(stolen, suite.roles)  # the demo rotates within one suite
+    new = {role: keys.generate(keys.ALGORITHMS[role]) for role in suite.roles}
+
+    def raw(private: Any) -> bytes:
+        return keys.raw_public(private.public_key())
+
+    def ids(private_keys: dict[str, Any]) -> list[str]:
+        return [keys.key_id(keys.ALGORITHMS[role], raw(private_keys[role])) for role in suite.roles]
+
+    old_ids, new_ids = ids(old), ids(new)
+    ed, pq = suite.roles[:2]
     forged = anchors[:rotation_at]
     commitment = forged[-1]['next_key_digest']
     following = sha256_hex(b'the thief commits to more keys of their own')
     for index, honest in enumerate(anchors[rotation_at:]):
-        core = {k: honest[k] for k in ANCHOR_CORE_V4 + ('next_key_digest',)}
-        core.update(prev_anchor_hash=forged[-1]['anchor_hash'], key_id=new_id, pq_key_id=new_pq_id,
-                    next_key_digest=following)
+        anchor = {name: honest[name] for name in CORE_FIELDS[suite.schema]}
+        anchor.update(prev_anchor_hash=forged[-1]['anchor_hash'], key_id=new_ids[0],
+                      pq_key_id=new_ids[1], next_key_digest=following,
+                      signature='', pq_signature='')
+        if suite.slh is not None:
+            anchor.update(slh_key_id=new_ids[2], slh_signature='')
         if index == 0:
-            core['rotation'] = {
-                'mode': mode, 'prev_key_id': old_id, 'prev_pq_key_id': old_pq_id,
-                'prev_public_key': b64(old_ed.public_key().public_bytes(*raw)),
-                'prev_pq_public_key': b64(old_pq.public_key().public_bytes(*raw)),
+            anchor['rotation'] = {
+                'mode': mode, 'prev_key_id': old_ids[0], 'prev_pq_key_id': old_ids[1],
+                'prev_public_key': b64(raw(old[ed])), 'prev_pq_public_key': b64(raw(old[pq])),
                 'prev_next_key_digest': commitment if mode == 'planned' else None,
-                'public_key': b64(new_ed.public_key().public_bytes(*raw)),
-                'pq_public_key': b64(new_pq.public_key().public_bytes(*raw))}
-        anchor_hash = sha256_hex(canonical_json(core).encode('utf-8'))
-        anchor = {**core, 'anchor_hash': anchor_hash,
-                  'signature': b64(new_ed.sign(anchor_hash.encode('ascii'))),
-                  'pq_signature': b64(new_pq.sign(anchor_hash.encode('ascii'), b'rf.anchor.v5'))}
+                'public_key': b64(raw(new[ed])), 'pq_public_key': b64(raw(new[pq]))}
+            if suite.slh is not None:
+                slh = suite.slh.role
+                anchor['rotation'].update(prev_slh_key_id=old_ids[2], prev_slh_public_key=b64(raw(old[slh])),
+                                          slh_public_key=b64(raw(new[slh])))
+        rehash_and_sign(anchor, new)
         if index == 0 and mode == 'planned':
-            anchor['rotation_signature'] = b64(old_ed.sign(b'rf.key-rotation.v1:' + anchor_hash.encode('ascii')))
-            anchor['rotation_pq_signature'] = b64(old_pq.sign(anchor_hash.encode('ascii'), b'rf.key-rotation.v1'))
+            digest = anchor['anchor_hash'].encode('ascii')
+            anchor['rotation_signature'] = b64(old[ed].sign(ROTATION_ED25519_PREFIX + digest))
+            anchor['rotation_pq_signature'] = b64(old[pq].sign(digest, ROTATION_CONTEXT))
+            if suite.slh is not None:
+                anchor['rotation_slh_signature'] = b64(old[suite.slh.role].sign(digest, ROTATION_CONTEXT))
         forged.append(anchor)
     manifest = json.loads(members['manifest.json'])
-    manifest.update(key_id=new_id, pq_key_id=new_pq_id)
-    members = dict(members, **{'anchors.jsonl': join_jsonl(forged),
-                               'signing_key.pub.pem': new_ed.public_key().public_bytes(*spki),
-                               'signing_key_mldsa65.pub.pem': new_pq.public_key().public_bytes(*spki),
-                               'manifest.json': canonical_json(manifest).encode('utf-8')})
-    return reseal_manifest(members)
+    manifest.update(key_id=new_ids[0], pq_key_id=new_ids[1])
+    replaced = {'anchors.jsonl': join_jsonl(forged)}
+    for role in suite.roles:
+        replaced[keys.KEY_FILES[role][1]] = keys.public_pem(new[role].public_key())
+    if suite.slh is not None:
+        manifest['slh_key_id'] = new_ids[2]
+    replaced['manifest.json'] = canonical_json(manifest).encode('utf-8')
+    return reseal_manifest(dict(members, **replaced))
 
 
 def _write_json(path: Path, value: dict[str, Any]) -> Path:
@@ -378,10 +456,8 @@ def receipt_edit_entry(receipt: dict[str, Any]) -> dict[str, Any]:
     return forged
 
 
-def receipt_quantum_forger(receipt: dict[str, Any], ed25519_key: Path) -> dict[str, Any]:
-    """Edit the entry, re-root the tree from the proof, re-sign the anchor with the stolen Ed25519 key."""
-    from cryptography.hazmat.primitives import serialization
-    private = serialization.load_pem_private_key(ed25519_key.read_bytes(), password=None)
+def receipt_quantum_forger(receipt: dict[str, Any], stolen: dict[str, Any]) -> dict[str, Any]:
+    """Edit the entry, re-root the tree from the proof, re-sign the anchor with the stolen keys."""
     forged = receipt_edit_entry(receipt)
     index, size = forged['leaf_index'], forged['tree_size']
     digest = hashlib.sha256(b'\x00' + bytes.fromhex(forged['entry']['entry_hash'])).digest()
@@ -401,10 +477,7 @@ def receipt_quantum_forger(receipt: dict[str, Any], ed25519_key: Path) -> dict[s
     anchor['merkle_root'] = digest.hex()
     if forged['entry']['id'] == size:
         anchor['ledger_head'] = forged['entry']['entry_hash']
-    anchor['anchor_hash'] = sha256_hex(
-        canonical_json({k: anchor[k] for k in ANCHOR_CORE_V4}).encode('utf-8'))
-    anchor['signature'] = base64.b64encode(
-        private.sign(anchor['anchor_hash'].encode('ascii'))).decode('ascii')
+    rehash_and_sign(anchor, stolen)
     return forged
 
 
@@ -417,9 +490,12 @@ def run_demo(workdir: Path, entries: int) -> dict[str, Any]:
 
     key_id = manifest['key_id']
     pq_key_id = manifest.get('pq_key_id')
+    slh_key_id = manifest.get('slh_key_id')  # suite v6 only
     key_pins = ['--pin-key-id', key_id]
     if pq_key_id:
         key_pins += ['--pin-pq-key-id', pq_key_id, '--require-pq']
+    slh_pins = ['--pin-slh-key-id', slh_key_id, '--require-slh-dsa'] if slh_key_id else []
+    key_pins += slh_pins
     pin_args = key_pins + ['--pin-anchor',
                            f"{operator_anchor['seq']}:{operator_anchor['anchor_hash']}"]
     original = read_bundle(bundle)
@@ -456,20 +532,35 @@ def run_demo(workdir: Path, entries: int) -> dict[str, Any]:
     check('rewrite entire history with attacker key, operator pins', forged_bundle, pin_args, 1)
 
     if pq_key_id:
-        stolen_ed25519 = workdir / 'operator' / 'signing_key.pem'
+        operator = workdir / 'operator'
+        roles = ('ed25519', pq_key_id.split(':', 1)[0]) + (('slhdsa',) if slh_key_id else ())
+        curve_only = steal_keys(operator, roles[:1])  # Ed25519, as if a quantum computer found it
         quantum = workdir / 'attack-quantum-forger.zip'
-        write_bundle(quantum, resign_with_ed25519(original, stolen_ed25519, downgrade=False))
+        write_bundle(quantum, forge_history(original, curve_only))
         check('quantum forger: stolen Ed25519 key, re-sign anchors, key pins only',
               quantum, key_pins, 1)
         stripped = workdir / 'attack-pq-downgrade.zip'
-        write_bundle(stripped, resign_with_ed25519(original, stolen_ed25519, downgrade=True))
-        check('downgrade: strip ML-DSA-65 signatures, re-sign Ed25519, key pins only',
-              stripped, key_pins, 1)
+        write_bundle(stripped, forge_history(original, curve_only, downgrade=ANCHOR_V2))
+        check(f"downgrade: strip {'ML-DSA-87 + SLH-DSA' if slh_key_id else 'ML-DSA-65'} signatures, "
+              're-sign Ed25519, key pins only', stripped, key_pins, 1)
+        lattice: dict[str, Any] = {}
+        if slh_key_id:
+            # Curves AND lattices broken: only the hash-based SLH-DSA signature still stands.
+            lattice = steal_keys(operator, roles[:2])
+            backstop = workdir / 'attack-hash-backstop.zip'
+            write_bundle(backstop, forge_history(original, lattice))
+            check('SLH-DSA backstop: stolen Ed25519 + ML-DSA-87 keys, re-sign anchors, key pins only',
+                  backstop, key_pins, 1)
+            no_slh = workdir / 'attack-slh-downgrade.zip'
+            write_bundle(no_slh, forge_history(original, lattice, downgrade=ANCHOR_V4))
+            check('downgrade: strip SLH-DSA signatures, re-sign Ed25519 + ML-DSA-87, key pins only',
+                  no_slh, key_pins, 1)
 
         honest_receipt = workdir / 'receipt-entry-2.json'
-        receipt = export_receipt(workdir / 'operator', 2, honest_receipt)
-        receipt_pins = ['--pin-key-id', key_id, '--pin-pq-key-id', pq_key_id, '--pin-anchor',
-                        f"{receipt['anchor']['seq']}:{receipt['anchor']['anchor_hash']}"]
+        receipt = export_receipt(operator, 2, honest_receipt)
+        receipt_key_pins = ['--pin-key-id', key_id, '--pin-pq-key-id', pq_key_id] + slh_pins
+        receipt_pins = receipt_key_pins + [
+            '--pin-anchor', f"{receipt['anchor']['seq']}:{receipt['anchor']['anchor_hash']}"]
         check('receipt: disclose one entry only, operator pin held externally',
               honest_receipt, receipt_pins, 0, 'anchor_pinned', receipt=True)
         check('receipt: edit disclosed entry + recompute its hash',
@@ -477,8 +568,13 @@ def run_demo(workdir: Path, entries: int) -> dict[str, Any]:
               receipt_pins, 1, receipt=True)
         check('receipt: quantum forger re-roots Merkle tree, re-signs Ed25519, key pins only',
               _write_json(workdir / 'attack-receipt-quantum.json',
-                          receipt_quantum_forger(receipt, stolen_ed25519)),
-              key_pins[:4], 1, receipt=True)
+                          receipt_quantum_forger(receipt, curve_only)),
+              receipt_key_pins, 1, receipt=True)
+        if lattice:
+            check('receipt: Ed25519 + ML-DSA-87 forger re-roots Merkle tree, re-signs both, key pins only',
+                  _write_json(workdir / 'attack-receipt-backstop.json',
+                              receipt_quantum_forger(receipt, lattice)),
+                  receipt_key_pins, 1, receipt=True)
         attacker_receipt = workdir / 'attack-receipt-attacker-ledger.json'
         export_receipt(forged_dir, 2, attacker_receipt)
         check('receipt: attacker ledger receipt, operator pins', attacker_receipt,
@@ -489,6 +585,8 @@ def run_demo(workdir: Path, entries: int) -> dict[str, Any]:
         export_bundle(workdir / 'rotating', rotated_bundle)
         first = rotation['first']
         first_pins = ['--pin-key-id', first['key_id'], '--pin-pq-key-id', first['pq_key_id']]
+        if first.get('slh_key_id'):
+            first_pins += ['--pin-slh-key-id', first['slh_key_id']]
         after = rotation['after']
         check('key rotation: committed next keys, first key + post-rotation anchor pinned',
               rotated_bundle, first_pins + ['--pin-anchor', f"{after['seq']}:{after['anchor_hash']}"],
@@ -499,8 +597,9 @@ def run_demo(workdir: Path, entries: int) -> dict[str, Any]:
             write_bundle(theft, rotation_theft(rotated_members, workdir / 'stolen', mode))
             check(f'key rotation: thief with stolen keys rotates to own keys ({mode}), key pins only',
                   theft, first_pins, 1)
-    return {'results': results, 'post_quantum': 'hybrid ML-DSA-65' if pq_key_id else 'unavailable',
-            'pq_key_id': pq_key_id}
+    suite = ('v6' if slh_key_id else 'v5') if pq_key_id else None
+    return {'results': results, 'signature_suite': suite, 'pq_key_id': pq_key_id,
+            'post_quantum': POST_QUANTUM.get(suite, 'unavailable')}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -526,11 +625,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     passed = all(item['held'] for item in results)
     if args.json:
         print(json.dumps({'passed': passed, 'post_quantum': outcome['post_quantum'],
-                          'results': results}, sort_keys=True))
+                          'signature_suite': outcome['signature_suite'], 'results': results},
+                         sort_keys=True))
     else:
         print(f"post-quantum anchor signatures: {outcome['post_quantum']}"
               + ('' if outcome['pq_key_id'] else
-                 ' (ML-DSA-65 missing from this cryptography build, or RF_PQ_SIGNING=off;'
+                 ' (ML-DSA missing from this cryptography build, or RF_PQ_SIGNING=off;'
                  ' post-quantum attacks skipped)') + '\n')
         width = max(len(item['check']) for item in results)
         for item in results:

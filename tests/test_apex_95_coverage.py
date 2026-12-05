@@ -334,7 +334,7 @@ def test_rf_anchor_read_paths(tmp_path, monkeypatch):
         rf._read_anchors()
 
     rf.ANCHOR_PATH.write_text(
-        'x' * (rf.MAX_ANCHOR_CORE_BYTES + 1) + '\n',
+        'x' * (rf.MAX_ANCHOR_LINE_BYTES + 1) + '\n',
         encoding='utf-8',
     )
     with pytest.raises(
@@ -356,6 +356,7 @@ def test_rf_anchor_hash_and_append_limits(tmp_path, monkeypatch):
     isolate_rf(tmp_path, monkeypatch)
 
     monkeypatch.setattr(rf, 'MAX_ANCHOR_CORE_BYTES', 3)
+    monkeypatch.setattr(rf, 'MAX_ANCHOR_LINE_BYTES', 3)
 
     with pytest.raises(
         ValueError,

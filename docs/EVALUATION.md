@@ -14,14 +14,15 @@ third party can verify offline, without trusting the operator.
 |---|---|---|
 | Ledger core | `core/rf_core.py` | SQLite-backed hash chain; signed anchor chain |
 | HTTP API | `core/app.py`, `core/rf_api_v1.py`, `core/rf_auth.py` | Append, anchor, scoped per-principal v1 API |
-| Exporter | `tools/rf_export_evidence.py` | Writes `rf.evidence.v1` / `v2` / `v3` bundles (zip); v3 adds the newest witnessed checkpoint |
+| Exporter | `tools/rf_export_evidence.py` | Writes `rf.evidence.v1` to `v4` bundles (zip); v3 adds the newest witnessed checkpoint; v4 carries signature suite v6 keys, with or without one |
 | Independent verifier | `verifier/rf_verify.py` | Verifies bundles; imports nothing from RightsFrames |
 | Anchor pinning | `tools/rf_pin_anchor.py`, `pins/` | Records anchor hashes outside the operator's control |
 | Merkle tree | `core/rf_merkle.py` | RFC 9162 roots and inclusion paths over entry hashes |
 | Inclusion receipts | `core/rf_receipt.py`, `tools/rf_export_receipt.py` | `rf.receipt.v1`: proves one entry without the rest |
 | Consistency proofs | `core/rf_consistency.py`, `tools/rf_export_consistency.py` | `rf.consistency.v1`: proves a later anchor only appended to an earlier one, with no entries |
 | Key sealing | `core/rf_keyseal.py`, `tools/rf_seal_keys.py` | `rf.sealed-key.v1`: private keys encrypted at rest |
-| Key rotation | `core/rf_rotation.py`, `tools/rf_rotate_keys.py` | `rf.anchor.v5`: rotation to next keys committed in advance, planned or after theft |
+| Key rotation | `core/rf_rotation.py`, `tools/rf_rotate_keys.py` | `rf.anchor.v5` and `v6`: rotation to next keys committed in advance, planned or after theft; `upgrade` moves a suite v5 node to suite v6 |
+| Key suites | `core/rf_keys.py`, `verifier/rf_slhdsa.py` | One table of key roles, files and ids for both signature suites; a pure-Python SLH-DSA (FIPS 205) checked against the NIST vectors |
 | External signers | `core/rf_signer.py`, `tools/rf_pkcs11_signer.py` | Keys held in an HSM, KMS or PKCS#11 token; every signature verified before use |
 | Witnessing | `core/rf_checkpoint.py`, `tools/rf_checkpoint.py`, `verifier/rf_witness.py` | C2SP checkpoints of the anchor log, cosigned by independent witnesses; a reference witness and the checkpoint verifier |
 | Time-stamp verifier | `verifier/rf_timestamp.py`, `verifier/tsa-roots.pem` | Independent RFC 3161 token verification (strict DER, CMS signature, ESS SigningCertificateV2, critical timeStamping EKU, chain to pinned roots at the authority's time); imports nothing from RightsFrames |
@@ -45,6 +46,16 @@ third party can verify offline, without trusting the operator.
   holds. Once a ledger has a v3 anchor, the core refuses to write — and the
   verifier refuses to accept — any later non-v3 anchor. `RF_PQ_SIGNING`
   selects `auto` (default: hybrid when available), `on` (require it) or `off`.
+- **Signature suite v6**: a new node's anchors are `rf.anchor.v6`, signed with
+  Ed25519, ML-DSA-87 (FIPS 204 at its highest level, the one CNSA 2.0 names) and
+  SLH-DSA-SHA2-256s (FIPS 205, hash-based), all over the same anchor hash. All
+  three must verify, so an anchor stays unforgeable while any one of the three
+  algorithms holds: against a quantum computer, a forger must break both a
+  lattice scheme and a hash-based one. A suite v5 node (Ed25519 + ML-DSA-65)
+  moves over with `tools/rf_rotate_keys.py upgrade`, a key rotation signed by
+  its keys in force, and the verifier refuses any later anchor that is not v6
+  and any move to v6 that is not a signed rotation. `RF_SIGNATURE_SUITE=v5`
+  keeps suite v5 for a new node.
 - **Merkle commitment**: from v0.4.0 hybrid anchors are `rf.anchor.v4`, which add
   `merkle_root`, the RFC 9162 tree head over the entry hashes they cover, and sign
   under the ML-DSA context `rf.anchor.v4`. Core and verifier recompute every root;
@@ -84,8 +95,10 @@ Strict flags for auditors:
 | Flag | Fails unless |
 |---|---|
 | `--require-full-pin` | every entry is covered by a pinned anchor |
-| `--require-pq` | the newest anchor carries a valid ML-DSA-65 signature |
-| `--pin-pq-key-id mldsa65:…` | the bundle's ML-DSA-65 key matches |
+| `--require-pq` | the newest anchor carries a valid ML-DSA signature (ML-DSA-65 or ML-DSA-87) |
+| `--pin-pq-key-id mldsa65:…` or `mldsa87:…` | the ML-DSA key is, or was in an earlier key period, this one |
+| `--require-slh-dsa` | the newest anchor is `rf.anchor.v6` and carries a valid SLH-DSA signature |
+| `--pin-slh-key-id slhdsa-sha2-256s:…` | the SLH-DSA key is, or was in an earlier key period, this one |
 | `--require-witnessed-head` | the witnessed checkpoint covers every anchor in the bundle |
 | `--witness-max-age HOURS` | the cosignatures counted are at most that old |
 
@@ -96,18 +109,22 @@ Strict flags for auditors:
        python -m pip install --require-hashes -r core/requirements.txt
        python tools/rf_demo.py
 
-   Seventeen expectations: an honest bundle verifies as `anchor_pinned`; five
+   Twenty expectations on a suite v6 ledger (seventeen with
+   `RF_SIGNATURE_SUITE=v5`): an honest bundle verifies as `anchor_pinned`; five
    forgeries are rejected (content edit with stored hashes kept, content edit
    with every hash recomputed, deletion of an anchored entry, stripping of
    all anchors, full history rewrite under an attacker key); the rewrite is
-   reported as `internal_only` without pins; and two post-quantum attacks are
+   reported as `internal_only` without pins; and four post-quantum attacks are
    rejected with no anchor pin at all — a "quantum forger" holding the
-   operator's Ed25519 private key (but not the ML-DSA-65 key) who rewrites
-   history and re-signs every anchor, and a downgrade that strips the ML-DSA-65
-   signatures. Four receipt checks follow: an honest single-entry receipt
+   operator's Ed25519 private key (but not the post-quantum keys) who rewrites
+   history and re-signs every anchor; a forger who also holds the ML-DSA-87 key,
+   as if lattice cryptography fell, and whom only the SLH-DSA signatures stop;
+   and two downgrades, one stripping both post-quantum signatures and one only
+   the SLH-DSA ones. Five receipt checks follow: an honest single-entry receipt
    verifies as `anchor_pinned`; a receipt whose entry is edited and re-hashed,
-   one re-rooted and re-signed by the quantum forger, and an attacker ledger's
-   receipt against the operator pin are rejected. Three key-rotation checks close
+   one re-rooted and re-signed by the quantum forger, one re-signed with both the
+   Ed25519 and the ML-DSA-87 key, and an attacker ledger's receipt against the
+   operator pin are rejected. Three key-rotation checks close
    the run: a node that committed to its next keys rotates to them and verifies
    against a pin of its first key, and a thief holding the stolen keys who rotates
    the ledger to keys of their own is rejected, whether the forged rotation is
@@ -163,25 +180,25 @@ Strict flags for auditors:
 - **No third-party security audit yet.** The claims above are tested by the
   author's adversarial tests and the demo, not by an independent reviewer.
   [INDEPENDENT-REVIEW-SCOPE.md](INDEPENDENT-REVIEW-SCOPE.md) defines the review
-  that would change this, with the eighteen claims it must confirm or refute.
-- **Key custody.** The operator's Ed25519 and ML-DSA-65 private keys live on
-  the operator's host, sealed at rest when a passphrase is configured. An
-  attacker with both keys (and, if sealed, the passphrase or the running
-  process's memory) can rewrite history consistently; only anchor pins held
-  elsewhere detect it. Either key can instead stay in an HSM, KMS or other
+  that would change this, with the nineteen claims it must confirm or refute.
+- **Key custody.** The operator's private keys (Ed25519 with ML-DSA-65, or
+  Ed25519 with ML-DSA-87 and SLH-DSA) live on the operator's host, sealed at rest
+  when a passphrase is configured. An attacker with all of them (and, if sealed,
+  the passphrase or the running process's memory) can rewrite history
+  consistently; only anchor pins held elsewhere detect it. Any key can instead stay in an HSM, KMS or other
   device through an external signer command
   ([EXTERNAL-SIGNERS.md](EXTERNAL-SIGNERS.md)). The node verifies every
   signature the device returns.
-  - The ML-DSA-65 external-mu computation is checked against the FIPS 204
+  - The ML-DSA external-mu computation is checked against the FIPS 204
     implementation in `cryptography`.
   - A key rotation moves a ledger's keys into a device, after the device proves it
     holds them. CI does this with a real PKCS#11 token (SoftHSM2), signs anchors
     there, and has the independent verifier accept them.
-  - Limit: no hardware HSM or cloud KMS has been tested, and ML-DSA-65 over
-    PKCS#11 is not supported yet.
+  - Limit: no hardware HSM or cloud KMS has been tested, and ML-DSA and SLH-DSA
+    over PKCS#11 are not supported yet.
   - Limit: a device stops key theft, not misuse of a compromised running node.
-- **Key rotation** (`rf.anchor.v5`, `tools/rf_rotate_keys.py`). Anchors commit
-  in advance to the next key pair, which the owner keeps off the node. A
+- **Key rotation** (`rf.anchor.v5` and `v6`, `tools/rf_rotate_keys.py`). Anchors
+  commit in advance to the next keys, which the owner keeps off the node. A
   rotation installs those keys and is signed by the new keys and, when
   planned, by the old ones. If the current keys are stolen, the thief cannot
   rotate to keys of their own, and the owner can still rotate without the
@@ -191,13 +208,21 @@ Strict flags for auditors:
     which fork is genuine, as they do today.
   - Limit: ledgers that have not prepared next keys can rotate only with the
     old keys' signatures. The verifier warns about such rotations.
-- **Post-quantum scope.** ML-DSA-65 protects anchor signatures. Entry and
-  anchor hashing use SHA-256, which keeps a large margin against known quantum
-  attacks. Ledgers anchored before upgrading stay Ed25519-only until the first
-  hybrid anchor, which then covers all earlier history. Builds of
-  `cryptography` without ML-DSA (some Termux packages) fall back to Ed25519
-  anchors; once a ledger has hybrid anchors, such a build refuses to anchor or
-  verify it rather than downgrade.
+- **Post-quantum scope.** ML-DSA-65 (suite v5), or ML-DSA-87 and SLH-DSA (suite
+  v6), protect anchor signatures. Entry and anchor hashing use SHA-256, which
+  keeps a large margin against known quantum attacks. Ledgers anchored before
+  upgrading stay Ed25519-only until the first hybrid anchor, which then covers
+  all earlier history; likewise the first v6 anchor brings SLH-DSA to all
+  history before it. Builds of `cryptography` without ML-DSA (some Termux
+  packages) fall back to Ed25519 anchors; once a ledger has hybrid anchors, such
+  a build refuses to anchor or verify it rather than downgrade.
+  - The RFC 3161 time-stamps (the authorities' RSA or ECDSA keys) and the
+    witness cosignatures (Ed25519) are classical: a quantum computer could
+    forge them. The buyer check's quantum posture says which evidence rests on
+    which algorithms, and `--pq-only` counts only the post-quantum evidence.
+  - SLH-DSA signing is pure Python (`verifier/rf_slhdsa.py`, checked against
+    NIST's ACVP test vectors): about a second per anchor. Verifying takes
+    milliseconds.
 - **Crash consistency.** Ledger entries and credential changes are SQLite
   transactions (WAL, `synchronous=FULL`). The anchor log is an append-only file: an
   append cut short by a crash is detected and must be repaired with

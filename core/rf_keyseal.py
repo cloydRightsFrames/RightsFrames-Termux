@@ -8,8 +8,9 @@ key instead wraps the PKCS#8 DER of the private key with:
            otherwise scrypt (N=2^17, r=8, p=1);
   * AEAD : AES-256-GCM with a random 96-bit nonce;
   * AAD  : the canonical JSON header, which names the schema, the key role
-           ("ed25519" or "mldsa65"), every KDF parameter and the nonce. Changing any
-           header field, or swapping one role's file for the other's, fails decryption.
+           ("ed25519", "mldsa65", "mldsa87", "slhdsa" or "checkpoint"), every KDF
+           parameter and the nonce. Changing any header field, or swapping one role's
+           file for another's, fails decryption.
 
 File format (PEM-style armour around one base64 JSON document):
 
@@ -25,7 +26,8 @@ Decrypted key material lives in Python objects that cannot be reliably zeroised;
 protects keys at rest (stolen disks, backups, copies of the data directory), not against
 an attacker who can read the running process's memory.
 
-Imports nothing from RightsFrames.
+Imports nothing from RightsFrames. Private keys are parsed with `cryptography`, or with
+the loaders a caller passes (core/rf_core.py passes ones that also read SLH-DSA keys).
 """
 from __future__ import annotations
 
@@ -36,7 +38,7 @@ import os
 import secrets
 import stat
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import serialization
@@ -47,7 +49,7 @@ SEAL_SCHEMA = 'rf.sealed-key.v1'
 PEM_BEGIN = b'-----BEGIN RF SEALED PRIVATE KEY-----'
 PEM_END = b'-----END RF SEALED PRIVATE KEY-----'
 # 'checkpoint' is the Ed25519 key that signs witness checkpoints (core/rf_checkpoint.py).
-ROLES = ('ed25519', 'mldsa65', 'checkpoint')
+ROLES = ('ed25519', 'mldsa65', 'mldsa87', 'slhdsa', 'checkpoint')
 MIN_PASSPHRASE_CHARS = 16
 MAX_PASSPHRASE_BYTES = 4096
 MAX_SEALED_BYTES = 65536
@@ -251,18 +253,31 @@ def describe(data: bytes) -> dict[str, Any]:
         return {'sealed': True, 'role': None, 'kdf': None, 'malformed': True}
 
 
-def load_private_key(data: bytes, role: str, passphrase: bytes | None) -> Any:
-    """Load a sealed or plaintext PEM private key, enforcing RF_REQUIRE_SEALED_KEYS."""
+def _load_der(der: bytes) -> Any:
+    return serialization.load_der_private_key(der, password=None)
+
+
+def _load_pem(pem: bytes) -> Any:
+    return serialization.load_pem_private_key(pem, password=None)
+
+
+def load_private_key(data: bytes, role: str, passphrase: bytes | None,
+                     der_loader: Callable[[bytes], Any] = _load_der,
+                     pem_loader: Callable[[bytes], Any] = _load_pem) -> Any:
+    """Load a sealed or plaintext PEM private key, enforcing RF_REQUIRE_SEALED_KEYS.
+
+    The loaders parse the PKCS#8 DER inside a sealed key and a plaintext PEM key.
+    """
     if is_sealed(data):
         if passphrase is None:
             raise SealedKeyError(f'{role} signing key is sealed but no passphrase is configured '
                                  f'({ENV_PASSPHRASE_FILE} or {ENV_PASSPHRASE})')
         der = unseal_der(data, passphrase, role)
-        return serialization.load_der_private_key(der, password=None)
+        return der_loader(der)
     if sealing_required():
         raise SealedKeyError(f'{role} signing key is stored in plaintext and '
                              f'{ENV_REQUIRE_SEALED} is set; seal it with tools/rf_seal_keys.py')
-    return serialization.load_pem_private_key(data, password=None)
+    return pem_loader(data)
 
 
 def serialize_private_key(private_key: Any, role: str, passphrase: bytes | None) -> bytes:

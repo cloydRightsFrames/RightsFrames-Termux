@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Export an rf.consistency.v1 append-only proof between two anchors (discloses no entry).
 
-The proof shows that the ledger signed by a later rf.anchor.v4 or v5 anchor is the ledger
-signed by an earlier one with entries appended. It carries both hybrid-signed
-(Ed25519 + ML-DSA-65) anchors, an RFC 9162 Merkle consistency path and both public
-keys, and no ledger entry. Someone who pinned the earlier anchor at the last review can
+The proof shows that the ledger signed by a later rf.anchor.v4, v5 or v6 anchor is the
+ledger signed by an earlier one with entries appended. It carries both hybrid-signed
+anchors (Ed25519 + ML-DSA-65, or for rf.anchor.v6 Ed25519 + ML-DSA-87 + SLH-DSA), an
+RFC 9162 Merkle consistency path and the first anchor's public keys, and no ledger
+entry. Someone who pinned the earlier anchor at the last review can
 check everything written since and move their pin forward:
 
     python tools/rf_export_consistency.py --data-dir /data --from-seq 3 --out since-3.json
@@ -61,8 +62,8 @@ def main(argv: list[str] | None = None) -> int:
         description='Export an append-only consistency proof between two anchors.')
     parser.add_argument('--data-dir', default=os.environ.get('RF_DATA_DIR'))
     parser.add_argument('--from-seq', type=int, required=True,
-                        help='earlier rf.anchor.v4 or v5 anchor (the one already pinned)')
-    parser.add_argument('--to-seq', type=int, help='later rf.anchor.v4 or v5 anchor (default: newest)')
+                        help='earlier rf.anchor.v4, v5 or v6 anchor (the one already pinned)')
+    parser.add_argument('--to-seq', type=int, help='later rf.anchor.v4, v5 or v6 anchor (default: newest)')
     parser.add_argument('--out', required=True, help='output file (must not exist)')
     args = parser.parse_args(argv)
     if not args.data_dir:

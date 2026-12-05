@@ -55,6 +55,17 @@ def _realign(doc: Any, _rng: random.Random) -> None:
         doc['leaf_index'] = entry_id - 1 if isinstance(entry_id, int) else entry_id
 
 
+def _genuine_ledger(doc: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The genuine ledger (plain, or upgraded to rf.anchor.v6) whose anchor the receipt shows."""
+    anchor = doc.get('anchor') if isinstance(doc, dict) else None
+    seq = anchor.get('seq') if isinstance(anchor, dict) else None
+    anchors = WORLD.upgraded_anchors
+    if isinstance(seq, int) and not isinstance(seq, bool) and 1 <= seq <= len(anchors) \
+            and _harness.exact(anchor) == _harness.exact(anchors[seq - 1]):
+        return anchors, WORLD.upgraded_entries
+    return WORLD.anchors, WORLD.entries  # anchor_at reports any other anchor as a forgery
+
+
 def test_one_input(data: bytes) -> None:
     pins = PIN_MODES[len(data) % len(PIN_MODES)]
     try:
@@ -62,12 +73,13 @@ def test_one_input(data: bytes) -> None:
     except rf_verify.VerificationError:
         return
     doc = json.loads(data)
-    anchor = _harness.anchor_at(WORLD.anchors, doc.get('anchor'), 'receipt anchor')
+    anchors, entries = _genuine_ledger(doc)
+    anchor = _harness.anchor_at(anchors, doc.get('anchor'), 'receipt anchor')
     entry = doc.get('entry')
     entry_id = entry.get('id') if isinstance(entry, dict) else None
     if not isinstance(entry_id, int) or isinstance(entry_id, bool) or not 1 <= entry_id <= anchor['ledger_count']:
         raise AssertionError(f'FORGERY ACCEPTED: receipt for entry {entry_id!r} outside anchor {anchor["seq"]}')
-    genuine = WORLD.entries[entry_id - 1]
+    genuine = entries[entry_id - 1]
     _harness.require_genuine(entry, genuine, 'receipt entry')
     if (report.get('status'), report.get('entry_hash'), report.get('anchor_hash')) != (
             'VERIFIED', genuine['entry_hash'], anchor['anchor_hash']):
@@ -75,5 +87,5 @@ def test_one_input(data: bytes) -> None:
 
 
 if __name__ == '__main__':
-    _harness.run(test_one_input, [_harness.dumps(receipt) for receipt in WORLD.receipts],
+    _harness.run(test_one_input, [_harness.dumps(receipt) for receipt in WORLD.receipts + WORLD.upgraded_receipts],
                  _harness.JsonMutator(fixups=(_rehash_entry, _rehash_anchor, _realign)))

@@ -363,7 +363,7 @@ def test_verifier_require_pq_rejects_ed25519_only_bundle(tmp_path, monkeypatch):
     assert any('Ed25519 alone' in w for w in r['warnings'])
     with pytest.raises(verifier.VerificationError, match='--require-pq'):
         verifier.verify_bundle(str(bundle), require_pq=True)
-    with pytest.raises(verifier.VerificationError, match='no ML-DSA-65 key'):
+    with pytest.raises(verifier.VerificationError, match='has no ML-DSA key'):
         verifier.verify_bundle(str(bundle), pin_pq_key_id='mldsa65:' + 'a' * 64)
 
 

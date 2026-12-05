@@ -1,4 +1,4 @@
-# RightsFrames Evidence Bundle (rf.evidence.v1 / v2 / v3)
+# RightsFrames Evidence Bundle (rf.evidence.v1 / v2 / v3 / v4)
 
 ZIP with exactly these members:
 
@@ -8,6 +8,11 @@ ZIP with exactly these members:
 - `rf.evidence.v3` (written by v0.6.0+): the v2 members plus `checkpoint` and `checkpoint_key.pub.pem`.
   The exporter writes v3 whenever the node holds a witnessed checkpoint (`--no-checkpoint` writes v2). See
   [Witnessed checkpoint](#witnessed-checkpoint-rfevidencev3) below.
+- `rf.evidence.v4` (signature suite v6): the v1 members plus `signing_key_mldsa87.pub.pem` (ML-DSA-87
+  SPKI PEM) and `signing_key_slhdsa.pub.pem` (SLH-DSA-SHA2-256s SPKI PEM, RFC 9909: OID
+  2.16.840.1.101.3.4.3.24, no parameters), and `checkpoint` with `checkpoint_key.pub.pem` when the node
+  holds a witnessed checkpoint (both or neither). The exporter writes v4 whenever the node's keys are
+  suite v6 keys. See [Signature suite v6](#signature-suite-v6-rfanchorv6) below.
 
 Members:
 
@@ -28,7 +33,12 @@ Members:
     `merkle_root` from the ledger.
   - `rf.anchor.v5` (hybrid, Merkle, next-key commitment, written by v0.5.0+) core: v4 core plus
     `next_key_digest`; ML-DSA context string `rf.anchor.v5`. A key rotation anchor's core also holds
-    `rotation`. See [Key rotation](#key-rotation-rfanchorv5) below.
+    `rotation`. See [Key rotation](#key-rotation-rfanchorv5-and-v6) below.
+  - `rf.anchor.v6` (signature suite v6: Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s) core: v5 core plus
+    `slh_key_id`, where `next_key_digest` is `null` until the key period's first commitment. Carries
+    three signatures over the ASCII `anchor_hash`: Ed25519 `signature`, ML-DSA-87 `pq_signature` and
+    SLH-DSA-SHA2-256s `slh_signature` (NIST FIPS 205, pure mode), both post-quantum ones with context
+    string `rf.anchor.v6`. All three must verify.
   - Legacy anchors (no `key_id`) hash `json.dumps(core, sort_keys=True)` and may not claim `rf.anchor.v3`.
   - Each anchor must satisfy `ledger_head == entry_hash of entry[ledger_count]` and chain to its
     predecessor through `prev_anchor_hash`.
@@ -37,24 +47,31 @@ Members:
     newest anchor signed at that anchor's `ledger_count`.
   - Formats are exact: every hash is 64 lowercase hex characters and every `ts` and `created_at` is
     `YYYY-MM-DDTHH:MM:SS.ffffffZ`, with nothing before or after (no whitespace, no trailing newline).
-  - No downgrade: once a v3, v4 or v5 anchor appears, every later anchor must be one of them; once a v4
-    or v5 anchor appears, every later anchor must be v4 or v5; once a v5 anchor appears, every later
-    anchor must be v5.
+  - No downgrade: once a v3 to v6 anchor appears, every later anchor must be one of them; once a v4 to
+    v6 anchor appears, every later anchor must be v4 to v6; once an anchor carries a next-key commitment
+    (v5, or v6 with a non-null `next_key_digest`), every later anchor must carry one; once a v6 anchor
+    appears, every later anchor must be v6. After a v3 to v5 anchor, the first v6 anchor must be a key
+    rotation (signed by the keys in force); a ledger of v2 anchors may continue with v6 directly.
 - `signing_key.pub.pem`: Ed25519 SPKI PEM, the CURRENT key (of the newest key period).
   `key_id = "ed25519:" + SHA-256(raw 32-byte public key)`.
-- `signing_key_mldsa65.pub.pem` (v2 only): `pq_key_id = "mldsa65:" + SHA-256(raw 1952-byte public key)`.
-- `manifest.json`: member hashes/sizes and ledger/anchor summary (`pq_key_id` in v2; also
-  `checkpoint_size` and `checkpoint_key_id` in v3). Integrity metadata only, not a trust anchor; the
-  verifier cross-checks every field against the members.
+- `signing_key_mldsa65.pub.pem` (v2, v3): `pq_key_id = "mldsa65:" + SHA-256(raw 1952-byte public key)`.
+- `signing_key_mldsa87.pub.pem` (v4): `pq_key_id = "mldsa87:" + SHA-256(raw 2592-byte public key)`.
+- `signing_key_slhdsa.pub.pem` (v4): `slh_key_id = "slhdsa-sha2-256s:" + SHA-256(raw 64-byte public key)`.
+- `manifest.json`: member hashes/sizes and ledger/anchor summary (`pq_key_id` in v2 to v4; `slh_key_id`
+  in v4; also `checkpoint_size` and `checkpoint_key_id` with a checkpoint). Integrity metadata only, not
+  a trust anchor; the verifier cross-checks every field against the members.
 
-## Key rotation (rf.anchor.v5)
+## Key rotation (rf.anchor.v5 and v6)
 
-A key period is the run of anchors signed by one Ed25519 + ML-DSA-65 key pair.
+A key period is the run of anchors signed by one set of keys: Ed25519 + ML-DSA-65 (suite v5), or
+Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s (suite v6).
 
-- **Commitment.** `next_key_digest = SHA-256(canonical JSON {"key_id": K, "pq_key_id": P})`, where K and
-  P are the key ids of the key pair the next rotation must install. The first v5 anchor of a key period
-  fixes it, and every later anchor of the period must carry the same value. It may not equal the digest
-  of the anchor's own key ids.
+- **Commitment.** `next_key_digest = SHA-256(canonical JSON {"key_id": K, "pq_key_id": P})` for suite v5
+  next keys, or `SHA-256(canonical JSON {"key_id": K, "pq_key_id": P, "slh_key_id": S})` for suite v6 next
+  keys, where K, P and S are the key ids the next rotation must install. The first committing anchor of
+  a key period fixes it, and every later anchor of the period must carry the same value. It may not
+  equal the digest of the anchor's own key ids. Suite v5 keys may commit to suite v6 keys; suite v6
+  keys never commit to suite v5 keys.
 - **Rotation anchor.** A v5 anchor whose core also holds `rotation`, an object with exactly these fields:
   - `mode`: `planned` or `recovery`.
   - `prev_key_id`, `prev_pq_key_id`: the key ids of the period before.
@@ -70,10 +87,19 @@ A key period is the run of anchors signed by one Ed25519 + ML-DSA-65 key pair.
   - `rotation_pq_signature`: ML-DSA-65 over `anchor_hash`, with context string `rf.key-rotation.v1`.
 
   A `recovery` rotation carries neither.
+
+  A v6 rotation anchor's `rotation` also holds `prev_slh_key_id` and `prev_slh_public_key` (the previous
+  SLH-DSA key, raw 64 bytes in canonical base64; both `null` when the previous keys were suite v5 keys,
+  which have none) and `slh_public_key` (the new one, which must hash to the anchor's `slh_key_id`).
+  `prev_pq_key_id` names an ML-DSA-65 or ML-DSA-87 key, whichever the previous keys held, and
+  `rotation_pq_signature` is made with that key. A planned rotation whose previous keys held an SLH-DSA
+  key also carries `rotation_slh_signature`: SLH-DSA over `anchor_hash` with context string
+  `rf.key-rotation.v1`. A rotation into suite v6 is a v6 anchor, and a v6 rotation never installs suite v5
+  keys.
 - **Rules**, checked in chain order. A rotation is valid only if all of these hold:
   - It is not anchor 1, and the anchor before it is hybrid.
   - Its previous keys are the keys in force.
-  - It replaces both keys, with keys never used before in this ledger.
+  - It replaces every key, with keys never used before in this ledger.
   - `prev_next_key_digest` equals the commitment in force (`null` if none).
   - When a commitment is in force, the new key ids must hash to it.
   - A `recovery` rotation is valid ONLY when a commitment is in force.
@@ -82,13 +108,36 @@ A key period is the run of anchors signed by one Ed25519 + ML-DSA-65 key pair.
   anchor itself does.
 - **Bundles** carry the keys of the newest period. The first period's keys are the first rotation's
   previous keys, and each later period's keys are the ones its rotation installed. The newest period's
-  keys must equal the bundle's. A key pin (`--pin-key-id`, `--pin-pq-key-id`) may name the keys of any
-  period. A pin of a retired key, and a rotation made without a commitment, both produce warnings.
+  keys must equal the bundle's. A key pin (`--pin-key-id`, `--pin-pq-key-id`, `--pin-slh-key-id`) may
+  name the keys of any period. A pin of a retired key, and a rotation made without a commitment, both
+  produce warnings.
 - **Why it holds.** Someone who steals the current keys can sign anchors, but cannot rotate to keys of
   their own while a commitment is in force: the commitment names other keys, and they cannot change
   it within the period. The owner keeps the committed next keys off the node, so the owner can rotate
   even without the current keys (`recovery`), and every later anchor is signed by keys the thief never
   had. Anchor pins held outside the node still decide which fork is genuine.
+
+## Signature suite v6 (rf.anchor.v6)
+
+A v6 anchor stays unforgeable while any one of its three algorithms holds: Ed25519 (classical),
+ML-DSA-87 (FIPS 204, lattice-based, the level CNSA 2.0 names for national security systems) and
+SLH-DSA-SHA2-256s (FIPS 205, which rests on SHA-256 alone). Against a quantum computer, which can forge
+Ed25519, a forgery needs both post-quantum families broken.
+
+- **New nodes** create suite v6 keys (`RF_SIGNATURE_SUITE=v5` keeps suite v5 for a new node).
+- **Existing nodes** move over with `tools/rf_rotate_keys.py upgrade`: a key rotation signed by the keys
+  in force, so every pin, receipt and proof made before stays valid, and the first v6 anchor follows
+  from the keys a buyer already trusts. When the commitment in force names suite v6 keys (`prepare
+  --suite v6`), the upgrade is that one rotation. When it names suite v5 keys, the upgrade is two: a
+  suite v5 rotation to the committed keys, then a v6 rotation signed by them, which the first rotation's
+  anchor commits to.
+- **Verifier.** `--pin-slh-key-id` pins the SLH-DSA key; `--require-slh-dsa` fails unless the newest
+  anchor (a receipt's anchor, a proof's second anchor) is v6. The report gives `slh_anchors`,
+  `slh_protected_through_entry` and `signature_suites`: which anchors rely on which algorithms, as runs
+  of anchors (`from_anchor`, `to_anchor`, `algorithms`).
+- **Sizes.** An ML-DSA-87 signature is 4627 bytes and an SLH-DSA-SHA2-256s signature 29792 bytes, so a
+  v6 anchor is about 46 KiB and a v6 rotation anchor about 100 KiB. Signing with the pure-Python SLH-DSA
+  (verifier/rf_slhdsa.py) takes about a second; verifying takes milliseconds.
 
 ## Witnessed checkpoint (rf.evidence.v3)
 
@@ -113,7 +162,7 @@ The node's anchor log is a C2SP transparency log, and witnesses cosign its check
   `ed25519:` + SHA-256(raw public key). Its verifier key is `<origin>+<key hash hex>+<base64(0x01 ||
   public key)>`.
 - **Checks.** The verifier recomputes the root from the bundle's anchors 1..S and, when the bundle
-  carries the checkpoint key (v3), checks that key's signature. With `--witness VKEY` (type 0x04 verifier keys, repeatable) it checks every
+  carries the checkpoint key (v3, or v4 with a checkpoint), checks that key's signature. With `--witness VKEY` (type 0x04 verifier keys, repeatable) it checks every
   cosignature by those witnesses, refuses a cosignature dated more than 5 minutes in the future, and
   requires `--witness-quorum` of them (default: all) to have cosigned; `--witness-max-age HOURS` counts
   only recent ones. A cosignature by a named witness that does not verify fails the bundle.
@@ -133,9 +182,10 @@ witnesses the verifier trusts. Without either, nothing is proven about history.
 History is pinned only up to the newest pinned anchor (`pinned_through_entry`); later entries are reported as
 `entries_beyond_pin`, and `--require-full-pin` fails if any exist.
 
-Post-quantum: the newest v3 anchor protects every entry up to its `ledger_count`
-(`pq_protected_through_entry`), because it hash-commits to the ledger head and the whole anchor chain.
-`--require-pq` fails unless the newest anchor is v3; `--pin-pq-key-id` pins the ML-DSA-65 key.
+Post-quantum: the newest post-quantum anchor (v3 to v6) protects every entry up to its `ledger_count`
+(`pq_protected_through_entry`), because it hash-commits to the ledger head and the whole anchor chain;
+the newest v6 anchor does the same for SLH-DSA (`slh_protected_through_entry`). `--require-pq` fails
+unless the newest anchor is post-quantum; `--pin-pq-key-id` pins the ML-DSA key (ML-DSA-65 or ML-DSA-87).
 
 ## Single-entry inclusion receipt (rf.receipt.v1)
 
@@ -146,11 +196,14 @@ One canonical JSON object with exactly these fields:
   `entry_hash` must equal the entry hash recomputed from the row.
 - `leaf_index` (= `id - 1`) and `tree_size` (= the anchor's `ledger_count`, at least `id`).
 - `inclusion_path`: RFC 9162 section 2.1.3.1 audit path, hex SHA-256 node hashes, leaf to root.
-- `anchor`: one complete `rf.anchor.v4` or `rf.anchor.v5` anchor; both signatures must verify with the keys below and the
+- `anchor`: one complete `rf.anchor.v4`, `v5` or `v6` anchor; its signatures must verify with the keys below and the
   path must lead from the entry's leaf hash to its `merkle_root` (RFC 9162 section 2.1.3.2). When
   `id == tree_size`, `entry_hash` must also equal `ledger_head`.
-- `signing_key_pem`, `pq_signing_key_pem`: Ed25519 and ML-DSA-65 SPKI PEM; their key ids must match the
-  anchor's `key_id` and `pq_key_id`. After a rotation these are the keys of the anchor's own key period.
+- `signing_key_pem`, `pq_signing_key_pem`: Ed25519 and ML-DSA (ML-DSA-65, or ML-DSA-87 for a v6 anchor)
+  SPKI PEM; their key ids must match the anchor's `key_id` and `pq_key_id`. After a rotation these are
+  the keys of the anchor's own key period.
+- `slh_signing_key_pem`: present exactly when the anchor is v6, the SLH-DSA-SHA2-256s SPKI PEM; its key
+  id must match the anchor's `slh_key_id`.
 
 Trust levels are the bundle ones. A receipt is `anchor_pinned` only when a pin names its anchor's `seq`
 and hash; export it against an anchor you have pinned (`--anchor-seq`). It discloses the entry, its
@@ -161,9 +214,10 @@ Not covered: entries after the last anchor; truthfulness of what was logged; key
 ## Append-only consistency proof (rf.consistency.v1)
 
 One canonical JSON object with the fields `schema` (`rf.consistency.v1`), `first_anchor`, `second_anchor`
-(complete v4 or v5 anchors, first earlier than second), `consistency_path` (RFC 9162 section 2.1.4
+(complete v4 to v6 anchors, first earlier than second), `consistency_path` (RFC 9162 section 2.1.4
 consistency path between their two `merkle_root`s), `signing_key_pem` and `pq_signing_key_pem` (the keys
-of the FIRST anchor). When the keys were rotated between the two anchors, it also has `rotations`: every
+of the FIRST anchor), and `slh_signing_key_pem` exactly when the first anchor is v6. When the keys were
+rotated between the two anchors (including the move to suite v6), it also has `rotations`: every
 rotation anchor after the first anchor and before the second, in order (at most 64). The verifier
 follows the key periods from the first anchor's keys through each rotation, applying the rules above,
 to the keys that must have signed the second anchor. A proof whose first anchor is v4 cannot show the

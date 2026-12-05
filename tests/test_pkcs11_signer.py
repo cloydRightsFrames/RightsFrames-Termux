@@ -170,6 +170,9 @@ def test_the_signer_answers_only_requests_it_can_serve(token, tmp_path):
 
     for change, message in (({'key_id': 'ed25519:' + '0' * 64}, 'holds no key'),
                             ({'algorithm': 'ml-dsa-65', 'key_id': 'mldsa65:' + '0' * 64}, 'not supported'),
+                            ({'algorithm': 'ml-dsa-87', 'key_id': 'mldsa87:' + '0' * 64}, 'ML-DSA-87 over'),
+                            ({'algorithm': 'slh-dsa-sha2-256s', 'key_id': 'slhdsa-sha2-256s:' + '0' * 64},
+                             'SLH-DSA over PKCS#11 is not supported'),
                             ({'message_b64': 'aGVsbG8'}, 'not base64'),
                             ({'schema': 'other'}, 'is not rf.sign-request.v1')):
         refused = _tool('sign', stdin=json.dumps({**request, **change}).encode())
