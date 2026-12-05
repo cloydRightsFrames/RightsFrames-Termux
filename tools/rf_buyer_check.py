@@ -16,9 +16,11 @@ that:
            the commit you checked last time is still in the history)
   pins     the pins file is well formed, with increasing anchor numbers
   proofs   every proof verifies pinned to BOTH of its anchors: both hybrid-signed
-           (Ed25519 + ML-DSA-65) under the same keys, the RFC 9162 consistency path
-           reproduces both signed Merkle roots, and the pins file agrees with the
-           signed anchors (key, ledger size, time)
+           (Ed25519 + ML-DSA-65, or from rf.anchor.v6 on Ed25519 + ML-DSA-87 +
+           SLH-DSA-SHA2-256s), every key rotation in between follows from the keys
+           before it, the RFC 9162 consistency path reproduces both signed Merkle
+           roots, and the pins file agrees with the signed anchors (key, ledger size,
+           time)
   chain    consecutive pins are linked by proofs: how long the unbroken run is, and
            how many calendar days its signed anchor times cover
   timestamps
@@ -44,6 +46,14 @@ that:
            branch refuses deletion and non-fast-forward pushes
   demo     tools/rf_demo.py builds a fresh ledger and every tampering attack on it
            must be rejected
+  posture  which evidence rests on which signature algorithms, and which of it holds
+           against a quantum computer: the anchor signatures by range of anchors, the
+           SHA-256 hashing every proof rests on, and the classical signatures (RSA or
+           ECDSA, Ed25519) of time-stamps, checkpoints and witness cosignatures
+
+With --pq-only, only post-quantum evidence counts: the time-stamp and witness checks,
+which rest on classical signatures alone, are still run and shown, and can still fail
+the check, but never count as a pass, and the verdict's summary leaves them out.
 
 and writes rf-buyer-report.html and rf-buyer-report.json (into .rf-buyer-check/ by
 default). No ledger entry is needed or disclosed. On Windows, tools/rf-buyer-check.ps1
@@ -51,8 +61,8 @@ sets up Python and runs this.
 
     python tools/rf_buyer_check.py [--since COMMIT] [--skip-demo] [--skip-github]
         [--no-fetch] [--repo DIR] [--remote NAME] [--branch NAME] [--tsa-roots PEM]
-        [--witness VKEY ...] [--witness-quorum N] [--max-age-hours H] [--out-dir DIR]
-        [--json]
+        [--witness VKEY ...] [--witness-quorum N] [--max-age-hours H] [--pq-only]
+        [--out-dir DIR] [--json]
 
 Verdict: VERIFIED, FAILED (a check failed: the record does not verify or, with
 --max-age-hours, is out of date), or NOTHING TO VERIFY YET (no check failed, but no
@@ -78,7 +88,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-TOOL_VERSION = '1.3.0'
+TOOL_VERSION = '1.4.0'
 REPORT_SCHEMA = 'rf.buyer-check.v1'
 ROOT = Path(__file__).resolve().parents[1]
 PINS_NAME = 'node-pins.jsonl'
@@ -99,6 +109,15 @@ MAX_AGE_LIMIT = 100_000
 HEX64 = re.compile(r'^[0-9a-f]{64}\Z')
 GITHUB_URL = re.compile(r'github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/*\Z')
 ATTACK_FREE = 0  # rf_demo expectations with expected_exit 0 are honest inputs, not attacks
+# Checks whose evidence rests on classical signatures alone (--pq-only does not count them).
+CLASSICAL_CHECKS = ('timestamps', 'witnesses')
+# What a hybrid anchor signature suite holds on against a quantum computer, which can
+# forge Ed25519: a forged anchor needs every one of its signatures.
+QUANTUM_SAFE_SUITES = {
+    'Ed25519 + ML-DSA-65': 'Holds while ML-DSA-65 (FIPS 204, lattice-based) holds.',
+    'Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s':
+        'Holds while either ML-DSA-87 (FIPS 204, lattice-based) or SLH-DSA-SHA2-256s (FIPS 205, '
+        'hash-based) holds: two independent post-quantum families.'}
 
 GITHUB_NAME = re.compile(r'[A-Za-z0-9_.-]+\Z')
 GITHUB_BRANCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]*\Z')
@@ -391,6 +410,9 @@ def check_proofs(git: Git, verifier, proofs: dict[str, str], pins: list[dict[str
             verified[(a, b)] = {
                 'name': name, 'first_key_id': first['key_id'], 'first_pq_key_id': first['pq_key_id'],
                 'key_id': second['key_id'], 'pq_key_id': second['pq_key_id'],
+                'slh_key_id': second.get('slh_key_id'),
+                'first_suite': result['first_signature_suite'],
+                'second_suite': result['second_signature_suite'],
                 'key_rotations': result.get('key_rotation_anchors', []),
                 'first_created_at': first['created_at'], 'second_created_at': second['created_at'],
                 'first_tree_size': result['first_tree_size'],
@@ -402,9 +424,11 @@ def check_proofs(git: Git, verifier, proofs: dict[str, str], pins: list[dict[str
         report.add('proofs', 'none', 'no append-only proofs published yet; rf-daily 1.1.0 or '
                    'later publishes one a day, starting with the second pin')
     else:
+        suites = list(dict.fromkeys(i[side] for _, i in sorted(verified.items())
+                                    for side in ('first_suite', 'second_suite')))
         report.add('proofs', 'pass',
                    f'{len(verified)}/{len(proofs)} verify, each pinned to both anchors '
-                   '(Ed25519 + ML-DSA-65, RFC 9162 consistency)')
+                   f'({", then ".join(suites)}; RFC 9162 consistency)')
     return verified
 
 
@@ -486,7 +510,8 @@ def check_chain(pins: list[dict[str, Any]], verified: dict[tuple[int, int], dict
         'first_day': days[0].isoformat(), 'last_day': days[-1].isoformat(), 'span_days': span,
         'longest_daily_streak': best, 'ledger_entries_start': infos[0]['first_tree_size'],
         'ledger_entries_end': infos[-1]['second_tree_size'],
-        'key_id': newest['key_id'], 'pq_key_id': newest['pq_key_id'], 'key_sets': len(keys),
+        'key_id': newest['key_id'], 'pq_key_id': newest['pq_key_id'],
+        'slh_key_id': newest['slh_key_id'], 'key_sets': len(keys),
         'key_rotation_anchors': rotations})
     details = []
     gaps = [f'#{a} to #{b}' for (a, b), flag in zip(pairs, flags) if not flag]
@@ -524,6 +549,7 @@ def check_timestamps(git: Git, ts_verifier, roots, tokens: dict[str, str], pins:
     it ('time') and the authorities' hosts; nothing when any token fails."""
     by_seq = {p['seq']: p for p in pins}
     stamped: dict[int, dict[str, Any]] = {}  # seq -> earliest authority time and hosts
+    algorithms: dict[str, set[str]] = {}  # host -> the key algorithms its tokens are signed with
     problems: list[str] = []
     blobs = git.blobs(list(tokens.values()))
     for name in sorted(tokens):
@@ -542,6 +568,7 @@ def check_timestamps(git: Git, ts_verifier, roots, tokens: dict[str, str], pins:
             problems.append(f'timestamps/{name} does not verify: {exc}')
             continue
         when = _time(result['gen_time'])
+        algorithms.setdefault(host, set()).add(result.get('tsa_key_algorithm', 'unknown'))
         entry = stamped.setdefault(seq, {'time': when, 'hosts': []})
         entry['time'] = min(entry['time'], when)
         entry['hosts'].append(host)
@@ -587,7 +614,8 @@ def check_timestamps(git: Git, ts_verifier, roots, tokens: dict[str, str], pins:
         'timestamp_tokens': len(tokens), 'timestamped_pins': len(stamped), 'tsa_hosts': hosts,
         'timestamped_on_time': len(on_time), 'timestamped_late': len(late),
         'independent_days': len(days), 'independent_first_day': days[0].isoformat(),
-        'independent_last_day': days[-1].isoformat()})
+        'independent_last_day': days[-1].isoformat(),
+        'tsa_key_algorithms': {host: ', '.join(sorted(algs)) for host, algs in sorted(algorithms.items())}})
     if record.get('longest_run'):
         record.update({'run_timestamped': sum(1 for s in run if s in stamped), 'run_anchors': len(run),
                        'run_independent_days': len(run_days)})
@@ -874,8 +902,108 @@ def check_demo(report: Report) -> dict[str, Any] | None:
             'attacks_rejected': rejected, 'results': results}
 
 
+def signature_suites(pins: list[dict[str, Any]],
+                     verified: dict[tuple[int, int], dict[str, Any]]) -> list[dict[str, Any]]:
+    """The signature suites of the pinned anchors that verified proofs cover, as runs of
+    consecutive pins: [{'first_anchor', 'last_anchor', 'suite'}]. A pin no verified proof
+    covers ends a run."""
+    suite_of: dict[int, str] = {}
+    for (first, second), info in verified.items():
+        suite_of[first], suite_of[second] = info['first_suite'], info['second_suite']
+    runs: list[dict[str, Any]] = []
+    previous = None
+    for pin in pins:
+        seq = pin['seq']
+        suite = suite_of.get(seq)
+        if suite is not None and runs and previous == runs[-1]['last_anchor'] and runs[-1]['suite'] == suite:
+            runs[-1]['last_anchor'] = seq
+        elif suite is not None:
+            runs.append({'first_anchor': seq, 'last_anchor': seq, 'suite': suite})
+        previous = seq if suite is not None else None
+    return runs
+
+
+def _anchors(run: dict[str, Any]) -> str:
+    first, last = run['first_anchor'], run['last_anchor']
+    return f'#{first}' if first == last else f'#{first} to #{last}'
+
+
+def check_posture(pins: list[dict[str, Any]], verified: dict[tuple[int, int], dict[str, Any]],
+                  record: dict[str, Any], report: Report) -> None:
+    """Which verified evidence rests on which signature algorithms, and which of it a
+    quantum computer could forge. Informational: it never changes the verdict."""
+    suites = signature_suites(pins, verified)
+    rows: list[dict[str, Any]] = []
+    for run in suites:
+        rows.append({'evidence': f'Anchor signatures, pinned anchors {_anchors(run)}',
+                     'short': f'anchor signatures {_anchors(run)} ({run["suite"]})',
+                     'algorithms': run['suite'], 'quantum_safe': run['suite'] in QUANTUM_SAFE_SUITES,
+                     'note': QUANTUM_SAFE_SUITES.get(run['suite'],
+                                                     'A quantum computer could forge these signatures.')})
+    if suites:
+        rows.append({'evidence': 'Ledger hashes, Merkle trees, append-only proofs, next-key commitments',
+                     'short': 'SHA-256 hashing', 'algorithms': 'SHA-256', 'quantum_safe': True,
+                     'note': 'Grover\'s algorithm leaves SHA-256 128-bit security against preimages.'})
+    if record.get('tsa_key_algorithms'):
+        hosts_of: dict[str, list[str]] = {}
+        for host, algorithm in record['tsa_key_algorithms'].items():
+            hosts_of.setdefault(algorithm, []).append(host)
+        algorithms = ', '.join(f'{alg} ({", ".join(hosts)})' for alg, hosts in sorted(hosts_of.items()))
+        rows.append({'evidence': 'Independent time-stamps (RFC 3161)',
+                     'short': f'time-stamps ({", ".join(sorted(hosts_of))})', 'algorithms': algorithms,
+                     'quantum_safe': False,
+                     'note': 'A quantum computer could forge these tokens. Tokens published before one '
+                             'exists stay fixed in the branch history, which --since checks.'})
+    if record.get('witnessed_size'):
+        rows.append({'evidence': 'Anchor-log checkpoints and witness cosignatures',
+                     'short': 'checkpoints and witness cosignatures (Ed25519)',
+                     'algorithms': 'Ed25519 (C2SP signed note, cosignature/v1)', 'quantum_safe': False,
+                     'note': 'A quantum computer could forge cosignatures, and with them show someone '
+                             'a different history.'})
+    record['signature_suites'] = suites
+    record['posture'] = [{k: v for k, v in row.items() if k != 'short'} for row in rows]
+    if not suites:
+        report.add('posture', 'info', 'no anchor is covered by a verified proof yet, so no evidence '
+                   'is classified')
+        return
+    safe = [row['short'] for row in rows if row['quantum_safe']]
+    classical = [row['short'] for row in rows if not row['quantum_safe']]
+    report.add('posture', 'info',
+               f'post-quantum: {", ".join(safe) or "nothing"}; classical, forgeable by a quantum '
+               f'computer: {", ".join(classical) or "nothing"}',
+               [f'{row["evidence"]}: {row["algorithms"]}. {row["note"]}' for row in rows])
+
+
+def apply_pq_only(report: Report, record: dict[str, Any]) -> None:
+    """--pq-only: the checks of evidence that rests on classical signatures alone are
+    still shown, and still fail the check when they fail, but never count as a pass."""
+    tsa = sorted({alg for algs in record.get('tsa_key_algorithms', {}).values() for alg in algs.split(', ')})
+    rests_on = {'timestamps': ('time-stamps', ', '.join(tsa) or 'RSA or ECDSA'),
+                'witnesses': ('witness cosignatures', 'Ed25519')}
+    for check in report.checks:
+        if check['name'] in CLASSICAL_CHECKS and check['status'] in ('pass', 'warn'):
+            what, algorithms = rests_on[check['name']]
+            check['status'] = 'info'
+            check['summary'] = (f'not counted (--pq-only: {what} rest on {algorithms}, which a quantum '
+                                f'computer could forge): {check["summary"]}')
+
+
 # --------------------------------------------------------------- output ---
-def headline(record: dict[str, Any], verdict: str, checks: list[dict[str, Any]]) -> str:
+def _suites_text(record: dict[str, Any]) -> str:
+    """'hybrid Ed25519 + ML-DSA-65, then hybrid ... from anchor #N'."""
+    changes: list[str] = []
+    last = None
+    for run in record.get('signature_suites') or []:
+        if run['suite'] == last:
+            continue
+        name = ('hybrid ' if '+' in run['suite'] else '') + run['suite']
+        changes.append(name if last is None else f'{name} from anchor #{run["first_anchor"]}')
+        last = run['suite']
+    return ', then '.join(changes) or 'hybrid Ed25519 + ML-DSA-65'
+
+
+def headline(record: dict[str, Any], verdict: str, checks: list[dict[str, Any]],
+             pq_only: bool = False) -> str:
     if verdict == 'FAILED':
         failed = [c for c in checks if c['status'] == 'fail']
         if failed and all(c['name'] == 'fresh' for c in failed):
@@ -898,9 +1026,13 @@ def headline(record: dict[str, Any], verdict: str, checks: list[dict[str, Any]])
             count = len(record['witness_cosigners'])
             witnessed = (f' Witnessed through anchor #{record["witnessed_size"]} by {count} '
                          f'witness{"" if count == 1 else "es"} you named.')
+        if pq_only:
+            stamps = ''
+            witnessed = (' Post-quantum evidence only (--pq-only): time-stamps and witness '
+                         'cosignatures are not counted.')
         return (f'{record["longest_run"]} consecutive append-only proofs verify '
                 f'(anchors #{record["run_first_anchor"]} to #{record["run_last_anchor"]}, signed on '
-                f'{days} day{"" if days == 1 else "s"}{stamps}), hybrid Ed25519 + ML-DSA-65, '
+                f'{days} day{"" if days == 1 else "s"}{stamps}), {_suites_text(record)}, '
                 f'no rewrites.{witnessed}')
     return 'The published record verifies.'
 
@@ -908,7 +1040,7 @@ def headline(record: dict[str, Any], verdict: str, checks: list[dict[str, Any]])
 def write_html(path: Path, data: dict[str, Any]) -> None:
     e = html.escape
     record = data['record']
-    colors = {'pass': 'ok', 'warn': 'warn', 'fail': 'bad', 'skip': 'dim', 'none': 'dim'}
+    colors = {'pass': 'ok', 'warn': 'warn', 'fail': 'bad', 'skip': 'dim', 'none': 'dim', 'info': 'dim'}
     rows = []
     for check in data['checks']:
         details = ''.join(f'<li>{e(d)}</li>' for d in check['details'])
@@ -933,10 +1065,25 @@ def write_html(path: Path, data: dict[str, Any]) -> None:
         demo_rows = (f'<h2>Tamper demo</h2><p class="dim">{e(data["demo"]["post_quantum"] or "")}: a fresh '
                      'ledger is built, then attacked by someone who recomputes everything that does not '
                      'need the private keys.</p><table>' + demo_rows + '</table>')
+    posture = ''
+    if record.get('posture'):
+        posture = ''.join(
+            f'<tr><td><span class="tag {"ok" if r["quantum_safe"] else "warn"}">'
+            f'{"POST-QUANTUM" if r["quantum_safe"] else "CLASSICAL"}</span><br>{e(r["evidence"])}</td>'
+            f'<td>{e(r["algorithms"])}<ul><li>{e(r["note"])}</li></ul></td></tr>'
+            for r in record['posture'])
+        counted = (' With --pq-only, only the post-quantum evidence counted toward the verdict.'
+                   if data.get('pq_only') else '')
+        posture = ('<h2>Quantum posture</h2><p class="dim">Which evidence rests on which algorithms. A '
+                   'quantum computer able to break today\'s public-key cryptography could forge the '
+                   f'classical signatures, not the post-quantum ones.{e(counted)}</p>'
+                   f'<table class="posture">{posture}</table>')
     keys = ''
     if record.get('key_id'):
         keys = (f'<h2>Signing keys</h2><p><code>{e(record["key_id"])}</code><br>'
-                f'<code>{e(record["pq_key_id"])}</code></p>')
+                f'<code>{e(record["pq_key_id"])}</code>'
+                + (f'<br><code>{e(record["slh_key_id"])}</code>' if record.get('slh_key_id') else '')
+                + '</p>')
     caveats = ''.join(f'<li>{e(c)}</li>' for c in data['caveats'])
     verdict_class = {'VERIFIED': 'ok', 'FAILED': 'bad'}.get(data['verdict'], 'warn')
     page = f"""<!doctype html>
@@ -961,13 +1108,14 @@ table {{ width:100%; border-collapse:collapse; background:var(--card); border:1p
   border-radius:10px; overflow:hidden; }}
 td {{ padding:8px 10px; border-top:1px solid var(--line); vertical-align:top; overflow-wrap:anywhere; }}
 tr:first-child td {{ border-top:0; }} td:first-child {{ width:60px; }} td:nth-child(2) {{ white-space:nowrap; }}
+.posture td:first-child {{ width:38%; }} .posture td:nth-child(2) {{ white-space:normal; }}
 ul {{ margin:6px 0 0; padding-left:18px; color:var(--dim); }}
 .tag {{ font-size:12px; font-weight:650; }} .ok {{ color:var(--ok); }} .warn {{ color:var(--warn); }}
 .bad {{ color:var(--bad); }} .dim {{ color:var(--dim); }}
 code {{ font-size:13px; word-break:break-all; }}
 pre {{ background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px;
   white-space:pre-wrap; overflow-wrap:anywhere; }}
-@media (max-width:600px) {{ td:nth-child(2) {{ white-space:normal; }} }}
+@media (max-width:600px) {{ td:nth-child(2) {{ white-space:normal; overflow-wrap:normal; }} }}
 </style></head><body><main>
 <h1>RightsFrames record check</h1>
 <div class="dim">{e(data['repository'])} &middot; branch {e(data['branch'])} at <code>{e(data['tip'][:12])}</code>
@@ -975,7 +1123,7 @@ pre {{ background:var(--card); border:1px solid var(--line); border-radius:10px;
 <div class="verdict"><b class="{verdict_class}">{e(data['verdict'])}</b> &mdash; {e(data['headline'])}</div>
 <div class="stats">{''.join(stats)}</div>
 <h2>Checks</h2><table>{''.join(rows)}</table>
-{demo_rows}{keys}
+{demo_rows}{posture}{keys}
 <h2>What this does not show</h2><ul>{caveats}</ul>
 <h2>Check again later</h2><p>Run this to confirm nothing published up to now was rewritten in between:</p>
 <pre>{e(data['next_check'])}</pre>
@@ -1006,6 +1154,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--max-age-hours', type=float, metavar='H',
                         help='fail unless the newest signed anchor, and the newest anchor an '
                         'independent authority time-stamped, are at most H hours old')
+    parser.add_argument('--pq-only', action='store_true',
+                        help='count only post-quantum evidence: time-stamps and witness cosignatures, '
+                        'which rest on classical signatures, are shown but can only fail the check')
     parser.add_argument('--now', help=argparse.SUPPRESS)  # tests: the time to judge freshness at
     parser.add_argument('--out-dir', help='report directory (default: <repo>/.rf-buyer-check)')
     parser.add_argument('--json', action='store_true', help='print the JSON report instead of a summary')
@@ -1058,6 +1209,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.skip_github and not args.no_fetch:
             check_github(git, args.remote, args.branch, report)
         demo = None if args.skip_demo else check_demo(report)
+        check_posture(pins, verified, record, report)
+        if args.pq_only:
+            apply_pq_only(report, record)
         url = safe_url(git.text('config', '--get', f'remote.{args.remote}.url', check=False))
     except CheckError as exc:
         print(f'rf-buyer-check: {exc}', file=sys.stderr)
@@ -1077,6 +1231,8 @@ def main(argv: list[str] | None = None) -> int:
             rerun += ['-WitnessQuorum', str(args.witness_quorum)]
         if args.max_age_hours is not None:
             rerun += ['-MaxAgeHours', f'{args.max_age_hours:g}']
+        if args.pq_only:
+            rerun.append('-PqOnly')
     else:
         for key in plain:
             rerun += ['--witness', key]
@@ -1084,12 +1240,14 @@ def main(argv: list[str] | None = None) -> int:
             rerun += ['--witness-quorum', str(args.witness_quorum)]
         if args.max_age_hours is not None:
             rerun += ['--max-age-hours', f'{args.max_age_hours:g}']
+        if args.pq_only:
+            rerun.append('--pq-only')
     data = {
         'schema': REPORT_SCHEMA, 'tool_version': TOOL_VERSION,
         'generated_at': _utc_text(now),
         'repository': url or str(repo), 'branch': args.branch, 'tip': tip, 'since': args.since,
-        'commits': history['commits'], 'verdict': verdict,
-        'headline': headline(record, verdict, report.checks),
+        'commits': history['commits'], 'verdict': verdict, 'pq_only': args.pq_only,
+        'headline': headline(record, verdict, report.checks, args.pq_only),
         'record': record, 'checks': report.checks, 'demo': demo, 'caveats': CAVEATS,
         'next_check': ' '.join(rerun)}
     out_dir.mkdir(parents=True, exist_ok=True)

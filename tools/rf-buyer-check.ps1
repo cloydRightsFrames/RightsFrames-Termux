@@ -11,7 +11,8 @@
   against every pin and every RFC 3161 time-stamp against the pinned authority
   roots, checks the witness-cosigned checkpoints of the anchor log against the
   pins, checks that the branch was only ever appended to, runs the tamper demo,
-  and opens an HTML report.
+  and opens an HTML report. The report says which evidence rests on which
+  signature algorithms, and which of it holds against a quantum computer.
 
   Everything runs on this computer. Nothing is uploaded; the only network use is
   git fetch, the package download on first run, and reading GitHub's public
@@ -35,6 +36,10 @@
 .EXAMPLE
   # Also fail when the node has not published a time-stamped anchor for 36 hours
   powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1 -MaxAgeHours 36
+
+.EXAMPLE
+  # Count only evidence a quantum computer could not forge
+  powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1 -PqOnly
 
 .NOTES
   Exit codes: 0 the record verifies; 1 a check failed (with -MaxAgeHours: or the
@@ -60,6 +65,9 @@ param(
     # Fail unless the newest signed anchor, and the newest time-stamped one, are at
     # most this many hours old.
     [double]$MaxAgeHours,
+    # Count only post-quantum evidence: time-stamps and witness cosignatures, which
+    # rest on classical signatures, are shown but can only fail the check.
+    [switch]$PqOnly,
     # Use the Python as it is: no private environment, no package install.
     [switch]$SkipInstall,
     [switch]$SkipDemo,
@@ -226,6 +234,7 @@ if ($WitnessQuorum -gt 0) { $pyArgs += @('--witness-quorum', [string]$WitnessQuo
 if ($PSBoundParameters.ContainsKey('MaxAgeHours')) {
     $pyArgs += @('--max-age-hours', $MaxAgeHours.ToString([Globalization.CultureInfo]::InvariantCulture))
 }
+if ($PqOnly) { $pyArgs += '--pq-only' }
 if ($SkipDemo) { $pyArgs += '--skip-demo' }
 if ($SkipGitHub) { $pyArgs += '--skip-github' }
 if ($NoFetch) { $pyArgs += '--no-fetch' }

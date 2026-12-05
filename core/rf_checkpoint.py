@@ -279,10 +279,11 @@ def _public_pem(public: Ed25519PublicKey) -> bytes:
 
 def _node_keys_protected() -> bool:
     """True when the node's own signing keys are sealed files or are held in a device."""
-    if _signer.configured('ed25519') or _signer.configured('mldsa65'):
+    roles = _core.node_suite().roles
+    if any(_signer.configured(role) for role in roles):
         return True
     return any(path.exists() and _core._keyseal.is_sealed(path.read_bytes())
-               for path in (_core.PRIVATE_KEY_PATH, _core.pq_private_key_path()))
+               for path in (_core.role_key_paths(role)[0] for role in roles))
 
 
 def create_key(device: bool = False) -> dict[str, Any]:

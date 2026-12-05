@@ -1,8 +1,8 @@
 # Build context is the repository root (see core/docker-compose.yml):
 #   docker compose -f core/docker-compose.yml up --build
-# The API imports both `core.*` and top-level modules from core/, and the
-# evidence-export endpoint loads tools/rf_export_evidence.py, so the image
-# keeps the repository layout under /app.
+# The API imports both `core.*` and top-level modules from core/, the
+# evidence-export endpoint loads tools/rf_export_evidence.py, and SLH-DSA comes
+# from verifier/rf_slhdsa.py, so the image keeps the repository layout under /app.
 FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -32,6 +32,9 @@ RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt && \
 
 COPY core/ /app/core/
 COPY tools/rf_export_evidence.py /app/tools/rf_export_evidence.py
+# SLH-DSA, which signs rf.anchor.v6 anchors (core/rf_keys.py), and the checkpoint
+# checks the evidence exporter runs on a witnessed checkpoint.
+COPY verifier/rf_slhdsa.py verifier/rf_witness.py /app/verifier/
 
 RUN useradd \
     --create-home \

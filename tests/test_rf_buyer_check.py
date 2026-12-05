@@ -40,7 +40,8 @@ CREDENTIAL_VARS = ('ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GITHUB_TOKEN', 'GH_TO
 
 def _env(**extra: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(('GIT_', 'RF_')) and k not in CREDENTIAL_VARS}
+           if (not k.startswith(('GIT_', 'RF_')) or k == 'RF_SIGNATURE_SUITE')
+           and k not in CREDENTIAL_VARS}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_TERMINAL_PROMPT='0',
                GIT_AUTHOR_NAME='node', GIT_AUTHOR_EMAIL='node@example.invalid',
                GIT_COMMITTER_NAME='node', GIT_COMMITTER_EMAIL='node@example.invalid', **extra)
@@ -287,8 +288,11 @@ def test_an_honest_record_verifies_and_the_report_says_what_was_checked(buyer, g
     assert report['schema'] == 'rf.buyer-check.v1' and report['verdict'] == 'VERIFIED'
     assert report['tip'] == github.tip() and report['commits'] == 5
     assert buyer.status() == {'history': 'pass', 'pins': 'pass', 'proofs': 'pass', 'chain': 'pass',
-                              'days': 'pass', 'timestamps': 'warn', 'witnesses': 'warn', 'demo': 'pass'}
+                              'days': 'pass', 'timestamps': 'warn', 'witnesses': 'warn', 'demo': 'pass',
+                              'posture': 'info'}
     assert 'no independent time-stamps published yet' in proc.out
+    assert '[INFO] posture    post-quantum: anchor signatures #1 to #5 (Ed25519 + ML-DSA-65), SHA-256 ' \
+           'hashing; classical, forgeable by a quantum computer: nothing' in proc.out
     assert 'no witness-cosigned checkpoint published yet' in proc.out
     record = report['record']
     assert record['pins'] == 5 and record['proofs_verified'] == 4
@@ -300,9 +304,14 @@ def test_an_honest_record_verifies_and_the_report_says_what_was_checked(buyer, g
     demo = report['demo']
     assert demo['passed'] and demo['attacks'] > 0 and demo['attacks_rejected'] == demo['attacks']
     assert report['next_check'] == f'python tools/rf_buyer_check.py --since {github.tip()}'
-    assert report['caveats']
+    assert report['caveats'] and report['pq_only'] is False
+    assert record['signature_suites'] == [{'first_anchor': 1, 'last_anchor': 5, 'suite': 'Ed25519 + ML-DSA-65'}]
+    assert [(row['evidence'], row['algorithms'], row['quantum_safe']) for row in record['posture']] == [
+        ('Anchor signatures, pinned anchors #1 to #5', 'Ed25519 + ML-DSA-65', True),
+        ('Ledger hashes, Merkle trees, append-only proofs, next-key commitments', 'SHA-256', True)]
     page = (buyer.out / 'rf-buyer-report.html').read_text(encoding='utf-8')
     assert 'VERIFIED' in page and github.tip()[:12] in page
+    assert 'Quantum posture' in page and 'POST-QUANTUM' in page and 'CLASSICAL' not in page
     assert '<script' not in page and 'http://' not in page and 'https://' not in page
 
 
@@ -327,6 +336,42 @@ def test_a_key_rotation_mid_record_verifies_and_is_reported(tmp_path):
     assert record['key_id'] == pins[-1]['key_id'] != pins[0]['key_id']
     chain = next(c for c in report['checks'] if c['name'] == 'chain')
     assert any('signing keys rotated at anchor(s) #3' in d for d in chain['details'])
+
+
+def test_a_record_across_the_upgrade_to_suite_v6_verifies_and_reports_both_suites(tmp_path):
+    """The node commits to suite v5 next keys, then upgrades to suite v6 between two pins
+    (anchors 4 and 5); the proof from anchor 3 to anchor 6 crosses both rotations."""
+    node = Node(tmp_path / 'node')
+    node.day()
+    node.day()
+    rotate = ['tools/rf_rotate_keys.py', '--data-dir', str(node.data)]
+    node.python(*rotate, 'prepare', '--kit', str(tmp_path / 'kit1'))
+    node.day()
+    node.python(*rotate, 'upgrade', '--kit', str(tmp_path / 'kit1'), '--new-kit', str(tmp_path / 'kit2'))
+    node.day()
+    node.day()
+    buyer = Buyer(tmp_path, node.bare)
+    proc = buyer.check('--skip-demo')
+    assert proc.returncode == 0, proc.out
+    report = buyer.report()
+    v5, v6 = 'Ed25519 + ML-DSA-65', 'Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s'
+    record = report['record']
+    assert record['signature_suites'] == [{'first_anchor': 1, 'last_anchor': 3, 'suite': v5},
+                                          {'first_anchor': 6, 'last_anchor': 7, 'suite': v6}]
+    assert record['key_rotation_anchors'] == [4, 5]
+    assert record['pq_key_id'].startswith('mldsa87:') and record['slh_key_id'].startswith('slhdsa-sha2-256s:')
+    assert report['headline'] == (
+        '4 consecutive append-only proofs verify (anchors #1 to #7, signed on 1 day), hybrid Ed25519 + '
+        'ML-DSA-65, then hybrid Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s from anchor #6, no rewrites.')
+    checks = {c['name']: c for c in report['checks']}
+    assert checks['proofs']['summary'] == (f'4/4 verify, each pinned to both anchors ({v5}, then {v6}; '
+                                           'RFC 9162 consistency)')
+    assert [row['evidence'] for row in record['posture'][:2]] == [
+        'Anchor signatures, pinned anchors #1 to #3', 'Anchor signatures, pinned anchors #6 to #7']
+    assert 'two independent post-quantum families' in record['posture'][1]['note']
+    page = (buyer.out / 'rf-buyer-report.html').read_text(encoding='utf-8')
+    assert record['slh_key_id'] in page
+    proc.out.encode('ascii')
 
 
 def test_since_passes_when_the_branch_only_grew(published, tmp_path):
@@ -470,7 +515,9 @@ def test_a_node_without_hybrid_anchors_has_nothing_to_verify(tmp_path):
     assert 'does not verify' not in proc.out, 'nothing is wrong, there is just nothing to verify'
     assert buyer.report()['verdict'] == 'NOTHING TO VERIFY YET'
     assert buyer.status() == {'history': 'pass', 'pins': 'pass', 'proofs': 'none', 'chain': 'none',
-                              'timestamps': 'warn', 'witnesses': 'warn'}
+                              'timestamps': 'warn', 'witnesses': 'warn', 'posture': 'info'}
+    assert 'no anchor is covered by a verified proof yet, so no evidence is classified' in proc.out
+    assert buyer.report()['record']['posture'] == []
 
 
 def test_a_missing_branch_cannot_be_checked(tmp_path):
@@ -651,10 +698,71 @@ def test_independent_time_stamps_confirm_every_day_of_the_record(stamped_github,
     assert record['timestamped_on_time'] == 5 and record['timestamped_late'] == 0
     assert record['independent_days'] == record['days_covered'] == 5
     assert record['tsa_hosts'] == ['127.0.0.1']
+    assert record['tsa_key_algorithms'] == {'127.0.0.1': 'RSA-2048'}
     assert '5 anchor time(s) independently confirmed' in proc.out
+    assert record['posture'][-1] == {
+        'evidence': 'Independent time-stamps (RFC 3161)', 'algorithms': 'RSA-2048 (127.0.0.1)',
+        'quantum_safe': False,
+        'note': 'A quantum computer could forge these tokens. Tokens published before one exists stay '
+                'fixed in the branch history, which --since checks.'}
+    assert 'classical, forgeable by a quantum computer: time-stamps (RSA-2048)' in proc.out
     page = (buyer.out / 'rf-buyer-report.html').read_text(encoding='utf-8')
     assert 'Independently time-stamped days' in page
+    assert 'CLASSICAL' in page and 'RSA-2048 (127.0.0.1)' in page
     proc.out.encode('ascii')
+
+
+def test_pq_only_counts_only_post_quantum_evidence(stamped_github, tsa_service, tmp_path):
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    proc = _stamp_check(buyer, tsa_service[2], '--pq-only')
+    assert proc.returncode == 0, proc.out
+    report = buyer.report()
+    assert report['verdict'] == 'VERIFIED' and report['pq_only'] is True
+    assert buyer.status() == {'history': 'pass', 'pins': 'pass', 'proofs': 'pass', 'chain': 'pass',
+                              'days': 'pass', 'timestamps': 'info', 'witnesses': 'info', 'posture': 'info'}
+    checks = {c['name']: c for c in report['checks']}
+    assert checks['timestamps']['summary'].startswith(
+        'not counted (--pq-only: time-stamps rest on RSA-2048, which a quantum computer could forge): '
+        '5 token(s) from 127.0.0.1 verify')
+    assert checks['witnesses']['summary'].startswith(
+        'not counted (--pq-only: witness cosignatures rest on Ed25519, which a quantum computer could '
+        'forge): no witness-cosigned checkpoint published yet')
+    assert report['headline'] == (
+        '4 consecutive append-only proofs verify (anchors #1 to #5, signed on 5 days), hybrid Ed25519 + '
+        'ML-DSA-65, no rewrites. Post-quantum evidence only (--pq-only): time-stamps and witness '
+        'cosignatures are not counted.')
+    assert report['next_check'].endswith(f'--since {stamped_github.tip()} --pq-only')
+    page = (buyer.out / 'rf-buyer-report.html').read_text(encoding='utf-8')
+    assert 'only the post-quantum evidence counted toward the verdict' in page
+    proc.out.encode('ascii')
+
+
+def test_pq_only_never_hides_a_failure(stamped_github, tsa_service, tmp_path):
+    """A time-stamp that does not verify still fails the check with --pq-only."""
+    def corrupt(files):
+        name = _tokens(files)[0]
+        blob = bytearray(files[name])
+        blob[-10] ^= 1
+        return {**files, name: bytes(blob)}
+    stamped_github.rewrite(corrupt)
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    proc = _stamp_check(buyer, tsa_service[2], '--pq-only')
+    assert proc.returncode == 1, proc.out
+    assert buyer.status()['timestamps'] == 'fail' and buyer.report()['verdict'] == 'FAILED'
+
+
+@pytest.mark.skipif(not SHELLS, reason='needs PowerShell')
+@pytest.mark.parametrize('shell', SHELLS)
+def test_the_powershell_script_passes_pq_only_on(stamped_github, tsa_service, tmp_path, shell):
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    cmd = [shutil.which(shell), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(PS1),
+           '-Repo', str(buyer.repo), '-OutDir', str(buyer.out), '-Python', sys.executable,
+           '-SkipInstall', '-SkipDemo', '-SkipGitHub', '-NoOpen', '-TsaRoots', str(tsa_service[2]), '-PqOnly']
+    proc = _run(cmd, buyer.env, check=False)
+    out = proc.stdout.decode('utf-8', 'replace') + proc.stderr.decode('utf-8', 'replace')
+    assert proc.returncode == 0, out
+    assert buyer.report()['pq_only'] is True and buyer.status()['timestamps'] == 'info'
+    assert buyer.report()['next_check'].endswith(f'-Since {stamped_github.tip()} -PqOnly')
 
 
 def test_a_backdated_record_is_exposed_by_its_time_stamps(tsa_service, tmp_path):
@@ -987,7 +1095,8 @@ def test_a_record_the_node_stopped_publishing_is_out_of_date(stamped_github, tsa
     report = buyer.report()
     assert report['verdict'] == 'FAILED'
     assert buyer.status() == {'history': 'pass', 'pins': 'pass', 'proofs': 'pass', 'chain': 'pass',
-                              'days': 'pass', 'timestamps': 'pass', 'witnesses': 'warn', 'fresh': 'fail'}
+                              'days': 'pass', 'timestamps': 'pass', 'witnesses': 'warn', 'fresh': 'fail',
+                              'posture': 'info'}
     since = _utc_text(signed)
     assert report['headline'] == (
         'The published record verifies, but it is out of date: the newest signed anchor (#5) is 40.0 '

@@ -66,7 +66,8 @@ class Phone:
         self.data.mkdir(mode=0o700)
         self.secrets.mkdir(parents=True, mode=0o700)
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith(('GIT_', 'RF_')) and k not in CREDENTIAL_VARS}
+                    if (not k.startswith(('GIT_', 'RF_')) or k == 'RF_SIGNATURE_SUITE')
+                    and k not in CREDENTIAL_VARS}
         self.env.update(
             HOME=str(self.home), PREFIX=str(self.prefix), PATH=f'{self.stubs}:{os.environ["PATH"]}',
             GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
@@ -716,7 +717,7 @@ def test_witnesses_cosign_the_anchor_log_every_run_and_the_buyer_check_holds_the
     assert published == (phone.data / 'witnessed_checkpoint.txt').read_bytes()
     assert b'\n\xe2\x80\x94 witness.test/daily ' in published
     message = phone.github('log', '-1', '--format=%B', phone.tip()).stdout.decode()
-    assert 'checkpoints: 1\n' in message and 'rf-daily 1.3.2\n' in message
+    assert 'checkpoints: 1\n' in message and 'rf-daily 1.3.3\n' in message
     assert phone.status()['checkpoints'] == 1 and phone.status()['witnessed_size'] == 2
     readme = phone.github('show', f'{BRANCH}:README.md').stdout.decode()
     assert 'checkpoints/SSSSSSSS.checkpoint' in readme and '--witness VKEY' in readme

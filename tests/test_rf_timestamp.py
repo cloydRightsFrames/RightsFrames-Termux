@@ -88,6 +88,7 @@ def test_real_tsa_tokens_verify_against_the_pinned_roots(name):
     assert (result['tsa'], result['root'], result['gen_time']) == (tsa_name, root_name, gen_time)
     assert result['chain'][0] == tsa_name and result['chain'][-1] == root_name
     assert re.fullmatch(r'[0-9a-f]{64}', result['tsa_certificate_sha256'])
+    assert re.fullmatch(r'RSA-\d{4}|ECDSA P-(256|384|521)', result['tsa_key_algorithm'])
 
 
 def test_a_real_token_from_an_unpinned_tsa_is_rejected():
@@ -172,10 +173,12 @@ def test_an_honest_stub_token_verifies(tsa, roots):
     assert result['tsa_certificate_sha256'] == hashlib.sha256(tsa.der(tsa.cert)).hexdigest()
 
 
-@pytest.mark.parametrize('kind', ['rsa', 'ec', 'ed25519'])
-def test_every_supported_tsa_key_type_verifies(kind):
+@pytest.mark.parametrize('kind, algorithm', [('rsa', 'RSA-2048'), ('ec', 'ECDSA P-256'),
+                                             ('ed25519', 'Ed25519')])
+def test_every_supported_tsa_key_type_verifies(kind, algorithm):
     stub = StubTSA(kind)
-    assert ts.verify_token(stub.token(DIGEST), DIGEST, [stub.root])['status'] == 'VERIFIED'
+    result = ts.verify_token(stub.token(DIGEST), DIGEST, [stub.root])
+    assert result['status'] == 'VERIFIED' and result['tsa_key_algorithm'] == algorithm
 
 
 @pytest.mark.parametrize('ess', ['v1', 'both', 'none'])

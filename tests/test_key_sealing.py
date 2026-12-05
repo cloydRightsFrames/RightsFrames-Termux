@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from core import rf_core, rf_keyseal  # noqa: E402
+from core import rf_core, rf_keys, rf_keyseal  # noqa: E402
 
 
 def _load(name: str, rel: str):
@@ -346,14 +346,17 @@ def test_seal_tool_is_all_or_nothing(tmp_path, monkeypatch, capsys):
     rf_core.create_anchor()
     before = {name: (base / name).read_bytes()
               for name in ('signing_key.pem', rf_core.PQ_PRIVATE_KEY_NAME)}
-    other = Ed25519PrivateKey.generate().public_key().public_bytes(
-        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
-    (base / 'signing_key_mldsa65.pub.pem').write_bytes(other)
     monkeypatch.setenv(rf_keyseal.ENV_PASSPHRASE_FILE, str(_passfile(tmp_path)))
-    assert seal_tool.main(['--data-dir', str(base), '--kdf', 'scrypt']) == 1
-    assert 'does not match' in capsys.readouterr().err
-    for name, blob in before.items():
-        assert (base / name).read_bytes() == blob  # Ed25519 key was NOT sealed alone
+    wrong_type = Ed25519PrivateKey.generate().public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    other_key = rf_keys.public_pem(rf_keys.generate(rf_keys.MLDSA65).public_key())
+    for pem, message in ((wrong_type, 'does not hold an ML-DSA-65 public key'),
+                         (other_key, 'does not match signing_key_mldsa65.pub.pem')):
+        (base / 'signing_key_mldsa65.pub.pem').write_bytes(pem)
+        assert seal_tool.main(['--data-dir', str(base), '--kdf', 'scrypt']) == 1
+        assert message in capsys.readouterr().err
+        for name, blob in before.items():
+            assert (base / name).read_bytes() == blob  # Ed25519 key was NOT sealed alone
     (base / 'signing_key_mldsa65.pub.pem').unlink()
     assert seal_tool.main(['--data-dir', str(base)]) == 1
     assert 'is missing' in capsys.readouterr().err

@@ -14,8 +14,8 @@ whole run with tools/rf_buyer_check.py.
 
 --have-file lists proof file names already published, one per line; those pairs are
 skipped, so a published proof is never re-exported or replaced. Pairs whose anchors
-are not hybrid Merkle anchors (rf.anchor.v4 or v5; older ones predate post-quantum signing) cannot be
-proven and are skipped. Read-only for the ledger; never reads a private key; refuses
+are not hybrid Merkle anchors (rf.anchor.v4, v5 or v6; older ones predate post-quantum signing) cannot
+be proven and are skipped. Read-only for the ledger; never reads a private key; refuses
 to overwrite an existing file.
 
 Prints `key: value` lines. Exit status: 0 every new proof exported and verified;
@@ -31,7 +31,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MERKLE_SCHEMAS = ('rf.anchor.v4', 'rf.anchor.v5')
+MERKLE_SCHEMAS = ('rf.anchor.v4', 'rf.anchor.v5', 'rf.anchor.v6')
 PROOF_NAME = re.compile(r'^(\d{8})-(\d{8})\.json\Z')
 
 

@@ -51,9 +51,10 @@ INTERESTING: tuple[Any, ...] = (
     None, True, False, 0, 1, -1, 2, 2 ** 31, 2 ** 63, 2 ** 64, 10 ** 30, 0.5, -0.0, 1.0,
     '', ' ', 'a', '0' * 64, 'f' * 64, 'F' * 64, '0' * 63, '0' * 65, 'A' * 300,
     '\ud800', '\udfff', '\x00', 'é', '\n',
-    'rf.anchor.v2', 'rf.anchor.v3', 'rf.anchor.v4', 'rf.anchor.v5', 'rf.receipt.v1', 'rf.consistency.v1',
-    'planned', 'recovery',
-    'rf.evidence.v1', 'rf.evidence.v2', 'ed25519:' + '0' * 64, 'mldsa65:' + '0' * 64,
+    'rf.anchor.v2', 'rf.anchor.v3', 'rf.anchor.v4', 'rf.anchor.v5', 'rf.anchor.v6', 'rf.receipt.v1',
+    'rf.consistency.v1', 'planned', 'recovery',
+    'rf.evidence.v1', 'rf.evidence.v2', 'rf.evidence.v3', 'rf.evidence.v4',
+    'ed25519:' + '0' * 64, 'mldsa65:' + '0' * 64, 'mldsa87:' + '0' * 64, 'slhdsa-sha2-256s:' + '0' * 64,
     '2026-01-01T00:00:00.000000Z', '0000-00-00T00:00:00.000000Z',
     [], {}, [[]], [None], {'a': 1}, _INF, _NEG_INF, _NAN, _HUGE,
 )
@@ -77,9 +78,11 @@ class World:
     def __init__(self) -> None:
         self.dir = _cleanup_later(Path(tempfile.mkdtemp(prefix='rf-fuzz-world-')))
         data = self.dir / 'data'
-        # rf_core reads its data directory once, at import time.
+        # rf_core reads its data directory once, at import time. The fixed test keys below
+        # are suite v5 keys (Ed25519 + ML-DSA-65); the upgraded ledger moves to suite v6.
         os.environ['RF_DATA_DIR'] = str(data)
         os.environ['RF_PQ_SIGNING'] = 'on'
+        os.environ['RF_SIGNATURE_SUITE'] = 'v5'
         for name in ('RF_KEY_PASSPHRASE', 'RF_KEY_PASSPHRASE_FILE', 'RF_REQUIRE_SEALED_KEYS'):
             os.environ.pop(name, None)
         for sub in ('core', 'tools'):
@@ -170,6 +173,41 @@ class World:
         legacy_bundle = self.dir / 'legacy.zip'
         rf_export_evidence.export_bundle(legacy, legacy_bundle)
         self.legacy_bundle = legacy_bundle.read_bytes()
+
+        # A suite v5 ledger moved to suite v6 (rf.anchor.v6: Ed25519 + ML-DSA-87 + SLH-DSA)
+        # by the two-step upgrade and then rotated within suite v6, for the v6 paths: v5 and
+        # v6 rotation objects, SLH-DSA signatures, receipts and proofs across the upgrade.
+        os.environ['RF_PQ_SIGNING'] = 'on'
+        upgraded = self.dir / 'upgraded'
+        self._point(upgraded)
+        self._install_keys(
+            ed25519.Ed25519PrivateKey.from_private_bytes(
+                hashlib.sha256(b'rightsframes fuzz ed25519 upgraded test key').digest()),
+            mldsa.MLDSA65PrivateKey.from_seed_bytes(
+                hashlib.sha256(b'rightsframes fuzz ml-dsa-65 upgraded test key').digest()))
+        for upto, step in ((3, None), (4, 'prepare'), (5, 'upgrade'), (6, None), (7, 'rotate'), (8, None)):
+            for number in range(self._count(), upto):
+                rf_core.append_entry('fuzz.upgraded', {'n': number})
+            if step == 'prepare':
+                rf_core.prepare_next_keys(self.dir / 'kit-u1')
+            if step == 'upgrade':
+                rf_core.upgrade_keys(self.dir / 'kit-u1', self.dir / 'kit-u2')
+            elif step == 'rotate':
+                rf_core.rotate_keys(self.dir / 'kit-u2', self.dir / 'kit-u3')
+            else:
+                rf_core.create_anchor()
+        self.upgraded_anchors = rf_core._read_anchors()
+        self.upgraded_key_id = self.upgraded_anchors[0]['key_id']
+        self.upgraded_entries = self._entries()
+        self.upgraded_receipts = [
+            rf_receipt.build_receipt(upgraded, entry_id, anchor_seq)
+            for entry_id, anchor_seq in ((1, 1), (3, 2), (4, 5), (6, 7))]
+        self.upgraded_proofs = [
+            rf_consistency.build_consistency_proof(upgraded, first, second)
+            for first, second in ((1, 5), (2, 7), (5, 7), (4, 6))]
+        upgraded_bundle = self.dir / 'upgraded.zip'
+        rf_export_evidence.export_bundle(upgraded, upgraded_bundle)
+        self.upgraded_bundle = upgraded_bundle.read_bytes()
 
         self.scratch = self.dir / 'input'
 

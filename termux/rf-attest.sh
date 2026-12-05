@@ -60,7 +60,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-readonly RF_ATTEST_VERSION="1.2.3"
+readonly RF_ATTEST_VERSION="1.2.4"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly REPORT_SCHEMA="rf.node-attestation.v1"
 
@@ -354,8 +354,8 @@ except Exception as exc:
     out('keys.sealed', 'fail', f'cannot read signing keys ({why(exc)})')
     out('keys.required', 'skip', 'signing keys unreadable')
 if custody is not None:
-    present = {role: custody[role] for role in ('ed25519', 'mldsa65')
-               if not custody.get(role, {}).get('absent')}
+    present = {role: custody[role] for role in ('ed25519', 'mldsa65', 'mldsa87', 'slhdsa')
+               if role in custody and not custody[role].get('absent')}
     if not present:
         out('keys.sealed', 'skip', 'no private signing keys here (verify-only node)')
         out('keys.required', 'skip', 'no private signing keys here')
@@ -383,7 +383,8 @@ try:
         problems.append(f'data dir owned by uid {info.st_uid}')
     if info.st_mode & 0o077:
         problems.append(f'data dir is {stat.S_IMODE(info.st_mode):o} (chmod 700 {tilde(data)})')
-    for name in ('signing_key.pem', 'signing_key_mldsa65.pem'):
+    for name in ('signing_key.pem', 'signing_key_mldsa65.pem', 'signing_key_mldsa87.pem',
+                 'signing_key_slhdsa.pem'):
         path = data / name
         if path.exists() and path.stat().st_mode & 0o077:
             problems.append(f'{name} is {stat.S_IMODE(path.stat().st_mode):o} (chmod 600)')

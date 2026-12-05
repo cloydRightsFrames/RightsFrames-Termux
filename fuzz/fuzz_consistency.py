@@ -47,9 +47,9 @@ def _swap_anchors(doc: Any, _rng: random.Random) -> None:
 
 
 def _genuine_ledger(doc: dict[str, Any]) -> list[dict[str, Any]]:
-    """The genuine ledger (plain or rotated) whose anchor the accepted proof starts from."""
+    """The genuine ledger (plain, rotated or upgraded) whose anchor the accepted proof starts from."""
     first = doc.get('first_anchor')
-    for anchors in (WORLD.anchors, WORLD.rotated_anchors):
+    for anchors in (WORLD.anchors, WORLD.rotated_anchors, WORLD.upgraded_anchors):
         seq = first.get('seq') if isinstance(first, dict) else None
         if isinstance(seq, int) and not isinstance(seq, bool) and 1 <= seq <= len(anchors) \
                 and _harness.exact(first) == _harness.exact(anchors[seq - 1]):
@@ -79,5 +79,6 @@ def test_one_input(data: bytes) -> None:
 
 
 if __name__ == '__main__':
-    _harness.run(test_one_input, [_harness.dumps(proof) for proof in WORLD.proofs + WORLD.rotated_proofs],
+    _harness.run(test_one_input, [_harness.dumps(proof) for proof in
+                                  WORLD.proofs + WORLD.rotated_proofs + WORLD.upgraded_proofs],
                  _harness.JsonMutator(fixups=(_rehash_anchors, _swap_anchors)))

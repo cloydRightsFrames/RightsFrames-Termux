@@ -1,8 +1,9 @@
 """Build rf.receipt.v1 single-entry inclusion receipts from a RightsFrames data directory.
 
 A receipt proves that one ledger entry, exactly as shown, is entry `id` of the ledger
-committed to by a hybrid-signed (Ed25519 + ML-DSA-65) rf.anchor.v4 or v5 anchor, using an
-RFC 9162 Merkle inclusion path of ceil(log2 N) hashes. It discloses no other entry, so
+committed to by a hybrid-signed rf.anchor.v4 or v5 (Ed25519 + ML-DSA-65) or rf.anchor.v6
+(Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s) anchor, using an RFC 9162 Merkle inclusion
+path of ceil(log2 N) hashes. It discloses no other entry, so
 a single record can be handed to a regulator, court or counterparty without exposing
 the rest of the ledger. Verify with:
 
@@ -14,28 +15,28 @@ Merkle root and key identities against the chosen anchor).
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
 from pathlib import Path
 from typing import Any
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-
 try:  # imported as core.rf_receipt (package) or as rf_receipt (core/ on sys.path)
+    from . import rf_keys as _keys
     from . import rf_merkle as _merkle
     from . import rf_rotation as _rotation
 except ImportError:
+    import rf_keys as _keys  # type: ignore[no-redef]
     import rf_merkle as _merkle  # type: ignore[no-redef]
     import rf_rotation as _rotation  # type: ignore[no-redef]
 
 RECEIPT_SCHEMA = 'rf.receipt.v1'
 ANCHOR_SCHEMA_V4 = 'rf.anchor.v4'
-MERKLE_SCHEMAS = (ANCHOR_SCHEMA_V4, _rotation.ANCHOR_SCHEMA_V5)
+MERKLE_SCHEMAS = (ANCHOR_SCHEMA_V4,) + _rotation.ROTATION_SCHEMAS
 PUBLIC_KEY_NAME = 'signing_key.pub.pem'
 PQ_PUBLIC_KEY_NAME = 'signing_key_mldsa65.pub.pem'
-MAX_ANCHOR_LINE_BYTES = 65536
+# The SLH-DSA key of an rf.anchor.v6 anchor; receipts for earlier anchors leave it out.
+SLH_KEY_FIELD = 'slh_signing_key_pem'
+MAX_ANCHOR_LINE_BYTES = 262144
 
 
 class ReceiptUnavailable(ValueError):
@@ -60,11 +61,6 @@ def _read_anchors(path: Path) -> list[dict[str, Any]]:
     return anchors
 
 
-def _key_id(prefix: str, key: Any) -> str:
-    raw = key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    return prefix + hashlib.sha256(raw).hexdigest()
-
-
 def _select_anchor(anchors: list[dict[str, Any]], entry_id: int,
                    anchor_seq: int | None) -> dict[str, Any]:
     if anchor_seq is not None:
@@ -85,16 +81,24 @@ def _select_anchor(anchors: list[dict[str, Any]], entry_id: int,
                              'create an anchor first')
 
 
-def _period_pems(anchors: list[dict[str, Any]], anchor: dict[str, Any], node_pub: bytes,
-                 node_pq: bytes) -> tuple[bytes, bytes]:
-    """The public key PEMs of the key period that signed `anchor`."""
-    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
-    ed, pq = serialization.load_pem_public_key(node_pub), serialization.load_pem_public_key(node_pq)
-    if not isinstance(ed, Ed25519PublicKey) or not isinstance(pq, MLDSA65PublicKey):
-        raise TypeError('the data directory public keys are not Ed25519 and ML-DSA-65')
-    return _rotation.keys_for(anchors, str(anchor.get('key_id')), str(anchor.get('pq_key_id')),
-                              (node_pub, node_pq), (_key_id('ed25519:', ed), _key_id('mldsa65:', pq)),
-                              anchor.get('seq'))
+def node_keys(data: Path, what: str, unavailable: type[ValueError]) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+    """The node's public key PEMs and ids (Ed25519, ML-DSA, SLH-DSA or None)."""
+    try:
+        return _keys.data_dir_public_keys(data)
+    except FileNotFoundError as exc:
+        raise unavailable(f'{what} need both the Ed25519 and the post-quantum public keys '
+                          f'({exc.filename and Path(exc.filename).name} is missing)') from exc
+
+
+def period_pems(anchors: list[dict[str, Any]], anchor: dict[str, Any],
+                node: tuple[tuple[Any, ...], tuple[Any, ...]]) -> tuple[Any, Any, Any]:
+    """The public key PEMs (Ed25519, ML-DSA, SLH-DSA or None) of the key period that
+    signed `anchor`: the node's, or those a rotation anchor carries. Checked against
+    the key ids the anchor names."""
+    pems = _rotation.keys_for(anchors, _keys.anchor_key_ids(anchor), node[0], node[1], anchor.get('seq'))
+    if not _keys.check_public_pems(anchor, pems):
+        raise ValueError(f'the public keys of its key period did not sign anchor {anchor.get("seq")}')
+    return pems
 
 
 def build_receipt(data_dir: str | Path, entry_id: int,
@@ -108,14 +112,12 @@ def build_receipt(data_dir: str | Path, entry_id: int,
         raise ValueError('entry id must be a positive integer')
     data = Path(data_dir).resolve()
     db_path = data / 'ledger.db'
-    pub_path, pq_path = data / PUBLIC_KEY_NAME, data / PQ_PUBLIC_KEY_NAME
     if not db_path.is_file():
         raise FileNotFoundError(f'ledger database not found: {db_path}')
 
     anchors = _read_anchors(data / 'anchors.jsonl')
     anchor = _select_anchor(anchors, entry_id, anchor_seq)
-    if not pub_path.is_file() or not pq_path.is_file():
-        raise ReceiptUnavailable('receipts need both the Ed25519 and the ML-DSA-65 public keys')
+    node = node_keys(data, 'receipts', ReceiptUnavailable)
     tree_size = int(anchor['ledger_count'])
 
     conn = sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True, timeout=5)
@@ -139,21 +141,11 @@ def build_receipt(data_dir: str | Path, entry_id: int,
         raise ValueError(f'ledger does not match the Merkle root of anchor {anchor["seq"]}; '
                          'run integrity verification before issuing receipts')
 
-    pub_pem, pq_pem = _period_pems(anchors, anchor, pub_path.read_bytes(), pq_path.read_bytes())
-    public_key = serialization.load_pem_public_key(pub_pem)
-    if not isinstance(public_key, Ed25519PublicKey):
-        raise TypeError('public key is not Ed25519')
-    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
-    pq_key = serialization.load_pem_public_key(pq_pem)
-    if not isinstance(pq_key, MLDSA65PublicKey):
-        raise TypeError('post-quantum public key is not ML-DSA-65')
-    if _key_id('ed25519:', public_key) != anchor['key_id'] or \
-            _key_id('mldsa65:', pq_key) != anchor['pq_key_id']:
-        raise ValueError(f'the public keys of its key period did not sign anchor {anchor["seq"]}')
+    pub_pem, pq_pem, slh_pem = period_pems(anchors, anchor, node)
 
     entry = {'id': int(entry_row[0]), 'ts': entry_row[1], 'entry_type': entry_row[2],
              'payload': entry_row[3], 'prev_hash': entry_row[4], 'entry_hash': entry_row[5]}
-    return {
+    receipt = {
         'schema': RECEIPT_SCHEMA,
         'entry': entry,
         'leaf_index': entry_id - 1,
@@ -163,6 +155,9 @@ def build_receipt(data_dir: str | Path, entry_id: int,
         'signing_key_pem': pub_pem.decode('ascii'),
         'pq_signing_key_pem': pq_pem.decode('ascii'),
     }
+    if slh_pem is not None:
+        receipt[SLH_KEY_FIELD] = slh_pem.decode('ascii')
+    return receipt
 
 
 def canonical_receipt(receipt: dict[str, Any]) -> bytes:
