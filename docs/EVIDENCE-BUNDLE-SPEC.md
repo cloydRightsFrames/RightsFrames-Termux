@@ -116,6 +116,31 @@ Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s (suite v6).
   it within the period. The owner keeps the committed next keys off the node, so the owner can rotate
   even without the current keys (`recovery`), and every later anchor is signed by keys the thief never
   had. Anchor pins held outside the node still decide which fork is genuine.
+- **Kit replacement (a lost next-key kit).** A committing anchor that is not a rotation may also hold
+  `kit_replacement` in its core, an object with exactly these fields:
+  - `replaced_at`: the `seq` of the anchor that made the replacement (1 to the anchor's own `seq`);
+  - `replaces`: the commitment it replaces;
+  - `effective_at`: when it takes effect, in the `created_at` format.
+
+  The anchor's `next_key_digest` is the new commitment, which must differ from `replaces`. The anchor
+  that makes the replacement (`replaced_at` equal to its own `seq`) is valid only when a commitment is
+  in force, `replaces` equals it, no other replacement is pending, and `effective_at` is 14 to 366 days
+  after its own `created_at`. Every later anchor dated before `effective_at` must hold the same
+  `kit_replacement` and `next_key_digest`. The first anchor dated at or after `effective_at` holds no
+  `kit_replacement`, and from that anchor on the new commitment is the one in force for the rest of
+  the key period. Until then the replaced commitment stays in force: a rotation that installs its keys
+  (with the lost kit, if it turns up) is valid and voids the replacement, and a rotation to the new
+  keys is invalid. A verifier accepts an anchor dated at or after `effective_at` only if its own clock
+  has reached `effective_at` too (allowing one hour); otherwise whoever holds the current keys could
+  date anchors ahead and skip the wait. Verifiers report each replacement: pending, in effect, or void.
+
+  Why it holds: someone who steals the current keys can make a replacement too, but it is public from
+  its first anchor on, every anchor restates it, and the owner has the whole wait to rotate past it
+  with the committed kit. `created_at` is the node's own claim; an RFC 3161 time-stamp of any later
+  pinned anchor bounds when the replacement really existed, and the buyer check warns when that bound
+  leaves less than 13 days of the wait. If the committed kit is lost and the keys are stolen, nothing in
+  the chain tells the owner's replacement from the thief's: only the owner's own statement does (the
+  daily record check's `RF_KIT_REPLACEMENTS`).
 
 ## Signature suite v6 (rf.anchor.v6)
 
@@ -218,8 +243,13 @@ One canonical JSON object with the fields `schema` (`rf.consistency.v1`), `first
 consistency path between their two `merkle_root`s), `signing_key_pem` and `pq_signing_key_pem` (the keys
 of the FIRST anchor), and `slh_signing_key_pem` exactly when the first anchor is v6. When the keys were
 rotated between the two anchors (including the move to suite v6), it also has `rotations`: every
-rotation anchor after the first anchor and before the second, in order (at most 64). The verifier
-follows the key periods from the first anchor's keys through each rotation, applying the rules above,
-to the keys that must have signed the second anchor. A proof whose first anchor is v4 cannot show the
+rotation anchor after the first anchor and before the second, in order (at most 64). When a kit
+replacement was made after the first anchor and before the second, it also has `kit_replacements`:
+every anchor in that range that makes one (`replaced_at` equal to its own `seq`), in order (at most
+64). The verifier follows the key periods from the first anchor's keys through each rotation and kit
+replacement, in `seq` order, applying the rules above, to the keys that must have signed the second
+anchor. Leaving one out fails, unless a rotation in the same proof voided it: the next anchor would
+restate a replacement the proof does not show, or commit to other keys than the ones in force. When
+the first anchor restates a pending replacement, its `replaces` is taken as the commitment in force. A proof whose first anchor is v4 cannot show the
 commitment in force at that time; the verifier says so, and only the bundle checks every rotation
 against its commitment.

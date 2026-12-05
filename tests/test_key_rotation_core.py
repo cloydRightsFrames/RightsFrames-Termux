@@ -4,9 +4,11 @@ Everything the node writes here is checked by the independent verifier too.
 """
 from __future__ import annotations
 
+import datetime as dt
 import importlib.util
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -258,3 +260,191 @@ def test_the_command_line_tool(node, capsys):
     assert rotate_tool.main(data + ['rotate', '--kit', str(node['tmp'] / 'nope'),
                                     '--new-kit', str(node['tmp'] / 'kit4')]) == 1
     assert rotate_tool.main(['--data-dir', str(node['tmp'] / 'empty'), 'status']) == 1
+
+
+# ------------------------------------------------------------- lost kits ---
+class Clock:
+    """The node's clock, and the clock its key-period checks hold waits to, moved by hand."""
+
+    def __init__(self, monkeypatch):
+        self.now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1)
+        monkeypatch.setattr(rf_core, '_utc_now', lambda: rf_core._rotation.format_time(self.now))
+        monkeypatch.setattr(rf_core._rotation, 'utc_now', lambda: self.now)
+
+    def tick(self, **delta) -> None:
+        self.now += dt.timedelta(**delta)
+
+    @property
+    def seconds(self) -> int:
+        return int(self.now.timestamp())
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    return Clock(monkeypatch)
+
+
+def _commit_and_lose(node, clock) -> dict:
+    """Commit to a kit at anchor 2, then lose it."""
+    kit = rf_core.prepare_next_keys(node['tmp'] / 'kit1')
+    clock.tick(hours=1)
+    _grow(node)
+    shutil.rmtree(node['tmp'] / 'kit1')
+    clock.tick(hours=1)
+    return kit
+
+
+def test_a_lost_kit_is_replaced_after_a_public_wait(node, clock):
+    lost = _commit_and_lose(node, clock)
+    made = rf_core.replace_lost_kit(node['tmp'] / 'kit2')
+    assert made['status'] == 'replacement pending' and made['seq'] == 3
+    assert made['replaces'] == lost['next_key_digest'] != made['next_key_digest']
+    assert rf_core._rotation.parse_time(made['effective_at']) == clock.now + dt.timedelta(days=14)
+    assert not (node['base'] / 'next_key.json').exists()
+    _healthy()
+    restated = {'replaced_at': 3, 'replaces': lost['next_key_digest'], 'effective_at': made['effective_at']}
+    for _ in range(2):  # every anchor until it takes effect restates it
+        clock.tick(days=1)
+        anchor = _grow(node)
+        assert anchor['kit_replacement'] == restated
+        assert anchor['next_key_digest'] == made['next_key_digest']
+    _healthy()
+    status = rf_core.key_status()
+    assert status['next_key_digest'] == lost['next_key_digest'] and status['committed_at_anchor'] == 2
+    assert status['kit_replacement_pending'] == {**restated, 'next_key_digest': made['next_key_digest']}
+    report = _bundle(node, now=clock.seconds)
+    assert report['kit_replacements'] == [{'seq': 3, 'replaces': lost['next_key_digest'],
+                                           'next_key_digest': made['next_key_digest'],
+                                           'effective_at': made['effective_at'], 'status': 'pending'}]
+    assert any('replaces the committed next keys (a lost kit)' in w for w in report['warnings'])
+
+    # Until then the new kit cannot rotate, and nothing else can replace or prepare.
+    with pytest.raises(ValueError, match='is the replacement made at anchor 3; it can be used from'):
+        rf_core.rotate_keys(node['tmp'] / 'kit2', node['tmp'] / 'kit3')
+    with pytest.raises(ValueError, match='is pending until'):
+        rf_core.replace_lost_kit(node['tmp'] / 'kit-other')
+    with pytest.raises(ValueError, match='is pending until'):
+        rf_core.prepare_next_keys(node['tmp'] / 'kit-other')
+    assert len(rf_core._read_anchors()) == 5
+
+    clock.tick(days=12, hours=1)  # past the 14 days
+    anchor = _grow(node)
+    assert 'kit_replacement' not in anchor and anchor['next_key_digest'] == made['next_key_digest']
+    _healthy()
+    status = rf_core.key_status()
+    assert status['next_key_digest'] == made['next_key_digest'] and status['committed_at_anchor'] == 3
+    assert status['kit_replacement_pending'] is None
+    assert status['kit_replacements'][0]['status'] == 'effective'
+    rotated = rf_core.rotate_keys(node['tmp'] / 'kit2', node['tmp'] / 'kit3')
+    assert rotated['status'] == 'rotated' and rotated['key_id'] == made['new_key_id']
+    assert rotated['committed_in_advance'] is True
+    _healthy()
+    _grow(node)
+    report = _bundle(node, now=clock.seconds)
+    assert report['kit_replacements'][0]['status'] == 'effective'
+    assert report['kit_replacements'][0]['used_at'] == rotated['seq']
+    # A verifier whose clock has not reached effective_at refuses the anchors dated after it,
+    # so nobody can skip the wait by dating anchors ahead.
+    with pytest.raises(verifier.VerificationError, match='has not passed yet'):
+        _bundle(node, now=clock.seconds - 10 * 86400)
+
+    # Proofs across it carry the replacement's anchor; receipts of anchors signed while
+    # it was pending say so.
+    proof = rf_consistency.build_consistency_proof(node['base'], 2)
+    assert [a['seq'] for a in proof['kit_replacements']] == [3]
+    assert [a['seq'] for a in proof['rotations']] == [rotated['seq']]
+    path = node['tmp'] / 'proof.json'
+    path.write_bytes(rf_consistency.canonical_proof(proof))
+    checked = verifier.verify_consistency(str(path), now=clock.seconds)
+    assert [(e['seq'], e['status'], e['used_at']) for e in checked['kit_replacements']] == \
+        [(3, 'effective', rotated['seq'])]
+    receipt = node['tmp'] / 'receipt.json'
+    receipt.write_bytes(rf_receipt.canonical_receipt(rf_receipt.build_receipt(node['base'], 1, 4)))
+    checked = verifier.verify_receipt(str(receipt))
+    assert checked['kit_replacement'] == restated
+    assert any('was pending until' in w for w in checked['warnings'])
+
+
+def test_the_lost_kit_found_in_time_voids_the_replacement(node, clock):
+    kit = rf_core.prepare_next_keys(node['tmp'] / 'kit1')
+    clock.tick(hours=1)
+    _grow(node)
+    clock.tick(hours=1)
+    made = rf_core.replace_lost_kit(node['tmp'] / 'kit2')  # someone made one (kit1 is not lost)
+    clock.tick(days=2)
+    _grow(node)
+    rotated = rf_core.rotate_keys(node['tmp'] / 'kit1', node['tmp'] / 'kit3')
+    assert rotated['key_id'] == kit['key_id']
+    assert any('replacement made at anchor 3 is void' in note for note in rotated['notes'])
+    _healthy()
+    clock.tick(days=20)
+    assert 'kit_replacement' not in _grow(node)
+    _healthy()
+    report = _bundle(node, now=clock.seconds)
+    assert report['kit_replacements'][0]['status'] == 'void'
+    assert report['kit_replacements'][0]['voided_at'] == rotated['seq']
+    assert any('is void' in w for w in report['warnings'])
+    # The replacement kit never became the committed one.
+    with pytest.raises(ValueError, match='not the key pair committed'):
+        rf_core.rotate_keys(node['tmp'] / 'kit2', node['tmp'] / 'kit4')
+    assert made['seq'] == 3
+
+
+def test_a_replacement_needs_a_commitment_and_a_sane_wait(node, clock):
+    with pytest.raises(ValueError, match='no anchor has committed to next keys yet'):
+        rf_core.replace_lost_kit(node['tmp'] / 'kit2')
+    _commit_and_lose(node, clock)
+    for days in (13, 367, True, '14'):
+        with pytest.raises(ValueError, match='waiting period must be 14 to 366 days'):
+            rf_core.replace_lost_kit(node['tmp'] / 'kit2', wait_days=days)
+    assert not (node['tmp'] / 'kit2').exists() or not any((node['tmp'] / 'kit2').iterdir())
+    made = rf_core.replace_lost_kit(node['tmp'] / 'kit2', wait_days=30)
+    assert rf_core._rotation.parse_time(made['effective_at']) == clock.now + dt.timedelta(days=30)
+    _healthy()
+
+
+def test_a_failed_replacement_writes_nothing_and_removes_its_kit(node, clock, monkeypatch):
+    _commit_and_lose(node, clock)
+
+    def fail(line):
+        raise OSError('disk full')
+    monkeypatch.setattr(rf_core, '_append_anchor_line', fail)
+    with pytest.raises(OSError, match='disk full'):
+        rf_core.replace_lost_kit(node['tmp'] / 'kit2')
+    assert not (node['tmp'] / 'kit2' / 'rf-next-key.json').exists()
+    assert len(rf_core._read_anchors()) == 2
+
+
+def test_a_suite_v5_node_replaces_its_lost_kit_with_suite_v6_keys_and_upgrades(node, clock):
+    """The owner's path: a suite v5 node whose committed kit is lost moves to rf.anchor.v6."""
+    _commit_and_lose(node, clock)
+    made = rf_core.replace_lost_kit(node['tmp'] / 'kit2', suite='v6')
+    assert made['new_kit_suite'] == 'v6' and made['new_slh_key_id'].startswith('slhdsa-sha2-256s:')
+    with pytest.raises(ValueError, match='is the replacement kit made at anchor 3'):
+        rf_core.upgrade_keys(node['tmp'] / 'kit2', node['tmp'] / 'kit3')
+    clock.tick(days=14, minutes=1)
+    upgraded = rf_core.upgrade_keys(node['tmp'] / 'kit2', node['tmp'] / 'kit3')
+    assert upgraded['suite'] == 'v6' and len(upgraded['steps']) == 1
+    _healthy()
+    clock.tick(hours=1)
+    assert _grow(node)['schema'] == 'rf.anchor.v6'
+    _healthy()
+    report = _bundle(node, now=clock.seconds)
+    assert report['kit_replacements'][0]['status'] == 'effective'
+    assert report['signature_suites'][-1]['algorithms'] == 'Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s'
+
+
+def test_the_command_line_tool_replaces_a_lost_kit(node, clock, capsys):
+    _commit_and_lose(node, clock)
+    data = ['--data-dir', str(node['base'])]
+    assert rotate_tool.main(data + ['replace-lost-kit', '--new-kit', str(node['tmp'] / 'kit2'),
+                                    '--wait-days', '13']) == 1
+    assert 'waiting period must be 14 to 366 days' in capsys.readouterr().err
+    assert rotate_tool.main(data + ['replace-lost-kit', '--new-kit', str(node['tmp'] / 'kit2')]) == 0
+    out = capsys.readouterr()
+    result = json.loads(out.out)
+    assert result['status'] == 'replacement pending' and result['seq'] == 3
+    assert 'set RF_KIT_REPLACEMENTS to 3' in out.err and 'Move' in out.err
+    assert rotate_tool.main(data + ['status']) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status['kit_replacement_pending']['replaced_at'] == 3

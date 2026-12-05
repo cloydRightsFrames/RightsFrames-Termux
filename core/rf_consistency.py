@@ -16,7 +16,10 @@ roots, the path and the key identities against the two anchors).
 If the keys were rotated between the two anchors, the proof carries the first anchor's
 keys and `rotations`: every rotation anchor in between, through which the verifier
 follows the keys to those that signed the second anchor. When the first anchor is
-rf.anchor.v6, the proof also carries its SLH-DSA key (slh_signing_key_pem).
+rf.anchor.v6, the proof also carries its SLH-DSA key (slh_signing_key_pem). Likewise
+`kit_replacements` holds every anchor in between that makes a kit replacement (a new
+next-key commitment for a lost kit, rf_rotation), so the verifier sees when one was made
+and holds it to its waiting period.
 """
 from __future__ import annotations
 
@@ -133,6 +136,9 @@ def build_consistency_proof(data_dir: str | Path, first_seq: int,
     # verifier from them to the keys of the second anchor.
     pub_pem, pq_pem, slh_pem = _receipt.period_pems(anchors, first, node)
     rotations = [a for a in anchors[first_seq:second_seq - 1] if _rotation.is_rotation(a)]
+    replacements = [a for a in anchors[first_seq:second_seq - 1]
+                    if not _rotation.is_rotation(a) and isinstance(a.get(_rotation.KIT_REPLACEMENT), dict)
+                    and a[_rotation.KIT_REPLACEMENT].get('replaced_at') == a.get('seq')]
     expected = _keys.anchor_key_ids(first)
     for anchor in rotations + ([second] if _rotation.is_rotation(second) else []):
         parsed = _rotation.parse_rotation(anchor)
@@ -160,6 +166,8 @@ def build_consistency_proof(data_dir: str | Path, first_seq: int,
         proof[SLH_KEY_FIELD] = slh_pem.decode('ascii')
     if rotations:
         proof['rotations'] = rotations
+    if replacements:
+        proof['kit_replacements'] = replacements
     return proof
 
 

@@ -50,6 +50,16 @@ must have cosigned (default: all named), --witness-max-age HOURS how recent thei
 cosignatures must be, and --require-witnessed-head fails unless the checkpoint covers
 every anchor. Checked by verifier/rf_witness.py, which must sit next to this file.
 
+Kit replacement: when the kit of committed next keys is lost, a plain rf.anchor.v5 or v6
+anchor signed by the keys in force may replace that commitment with one to a new kit
+("kit_replacement": replaced_at, replaces, effective_at). It takes effect no sooner than
+14 days after the anchor that makes it, every anchor until then restates it, and until
+then the old kit can still rotate the keys, which voids it. An anchor dated past the
+waiting period is refused while this computer's clock has not reached it, so nobody can
+skip the wait by dating anchors ahead. The report lists every replacement
+(kit_replacements) and warns about it: if the owner did not make it, the keys in force
+were stolen.
+
 --receipt verifies an rf.receipt.v1 single-entry inclusion receipt. --consistency
 verifies an rf.consistency.v1 append-only proof: the ledger signed by a later anchor
 is the ledger signed by an earlier one with entries appended, shown with an RFC 9162
@@ -60,6 +70,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import datetime as _dt
 import hashlib
 import hmac
 import importlib.util
@@ -170,8 +181,15 @@ CONSISTENCY_KEYS = frozenset({'schema', 'first_anchor', 'second_anchor', 'consis
                               'signing_key_pem', 'pq_signing_key_pem'})
 # Present (non-empty) only when the keys changed between the two anchors: every key
 # rotation anchor after first_anchor and before second_anchor, in order.
-CONSISTENCY_OPTIONAL = frozenset({'rotations', SLH_KEY_FIELD})
+CONSISTENCY_OPTIONAL = frozenset({'rotations', 'kit_replacements', SLH_KEY_FIELD})
 MAX_ROTATIONS = 64
+MAX_KIT_REPLACEMENTS = 64
+KIT_REPLACEMENT = 'kit_replacement'
+KIT_REPLACEMENT_KEYS = frozenset({'replaced_at', 'replaces', 'effective_at'})
+KIT_REPLACEMENT_MIN = _dt.timedelta(days=14)
+KIT_REPLACEMENT_MAX = _dt.timedelta(days=366)
+# How far this computer's clock may lag the node's when a replacement takes effect.
+KIT_REPLACEMENT_CLOCK_SKEW = _dt.timedelta(hours=1)
 EMPTY_MERKLE_ROOT = hashlib.sha256(b'').hexdigest()
 MAX_PATH_LENGTH = 64
 
@@ -673,6 +691,57 @@ def _committed(anchor: Any) -> bool:
         and anchor.get('next_key_digest') is not None
 
 
+def _moment(text: str, index: Any) -> _dt.datetime:
+    """An anchor time (already matching _TS) as an aware datetime, microseconds exact."""
+    try:
+        return _dt.datetime.strptime(text, '%Y-%m-%dT%H:%M:%S.%fZ').replace(tzinfo=_dt.timezone.utc)
+    except ValueError:
+        _fail(f'anchor {index} has a malformed time')
+    raise AssertionError  # unreachable: _fail raises
+
+
+def _kit_replacement(anchor: dict[str, Any], index: Any) -> dict[str, Any] | None:
+    """An anchor's kit replacement, checked on its own, or None if it has none.
+
+    A plain (not rotating) rf.anchor.v5 or v6 anchor may carry {"replaced_at": SEQ,
+    "replaces": DIGEST, "effective_at": TIME} and commit (next_key_digest) to next keys
+    other than the replaced ones. The anchor that makes it (replaced_at = its own seq)
+    sets a waiting period of 14 to 366 days from its created_at; an anchor restating it
+    is dated before effective_at. Whether it follows from the key period in force
+    depends on the chain: see _advance_epoch.
+    """
+    if not isinstance(anchor, dict) or KIT_REPLACEMENT not in anchor:
+        return None
+    seq = anchor.get('seq')
+    if anchor.get('schema') not in COMMITTING_SCHEMAS or 'rotation' in anchor:
+        _fail(f'anchor {index} carries a kit replacement, which only a plain rf.anchor.v5 or v6 '
+              'anchor can')
+    value = anchor[KIT_REPLACEMENT]
+    if not isinstance(value, dict) or set(value) != KIT_REPLACEMENT_KEYS:
+        _fail(f'anchor {index} has a malformed kit replacement')
+    replaced_at, replaces, effective_at = value['replaced_at'], value['replaces'], value['effective_at']
+    created = anchor.get('created_at')
+    if not _is_int(replaced_at) or not _is_int(seq) or not 1 <= replaced_at <= seq \
+            or not isinstance(replaces, str) or not _HEX64.match(replaces) \
+            or not isinstance(effective_at, str) or not _TS.match(effective_at) \
+            or not isinstance(created, str) or not _TS.match(created):
+        _fail(f'anchor {index} has a malformed kit replacement')
+    digest = anchor.get('next_key_digest')
+    if not isinstance(digest, str) or not _HEX64.match(digest):
+        _fail(f'anchor {index} replaces the next-key commitment without committing to other next keys')
+    if digest == replaces:
+        _fail(f'anchor {index} replaces the next-key commitment with itself')
+    effective = _moment(effective_at, index)
+    original = replaced_at == seq
+    if original and not KIT_REPLACEMENT_MIN <= effective - _moment(created, index) <= KIT_REPLACEMENT_MAX:
+        _fail(f'anchor {index} replaces the next-key commitment with a waiting period outside '
+              f'{KIT_REPLACEMENT_MIN.days} to {KIT_REPLACEMENT_MAX.days} days')
+    if not original and created >= effective_at:
+        _fail(f'anchor {index} restates the kit replacement of anchor {replaced_at} after it took effect')
+    return {'replaced_at': replaced_at, 'replaces': replaces, 'effective_at': effective_at,
+            'effective': effective, 'original': original, 'digest': digest}
+
+
 def _check_anchor(anchor: dict[str, Any], index: int, public_key: Ed25519PublicKey,
                   key_id: str, pq: tuple[Any, str] | None, where: str = 'bundle',
                   chain: tuple[str, int, str] | None = None,
@@ -701,6 +770,7 @@ def _check_anchor(anchor: dict[str, Any], index: int, public_key: Ed25519PublicK
         _fail(f'anchor {index} claims {schema} without a key identity')
     core_keys = (ANCHOR_CORE_LEGACY if legacy else
                  (ANCHOR_CORE_V6 if v6 else ANCHOR_CORE_V5) + (('rotation',) if rotating else ())
+                 + ((KIT_REPLACEMENT,) if KIT_REPLACEMENT in anchor else ())
                  if committing else
                  ANCHOR_CORE_V4 if merkle else ANCHOR_CORE_V3 if hybrid else ANCHOR_CORE_V2)
     signatures = {'anchor_hash', 'signature'} | ({'pq_signature'} if hybrid else set()) \
@@ -743,6 +813,7 @@ def _check_anchor(anchor: dict[str, Any], index: int, public_key: Ed25519PublicK
         if created < previous_ts:
             _fail(f'anchor time regressed at {index}')
     rotation = _rotation(anchor, index) if rotating else None
+    _kit_replacement(anchor, index)  # its form; whether it follows from the chain: _advance_epoch
     if rotating and anchor['next_key_digest'] is None:
         _fail(f'anchor {index} rotates keys without committing to the keys after them')
     # Only well-formed key ids can be hashed; any other id fails the key checks below.
@@ -817,7 +888,11 @@ def _epoch(ed: tuple[Any, str], pq: tuple[Any, str] | None, known: bool = True,
     return {'ed': ed, 'pq': pq, 'slh': slh, 'commitment': None, 'known': known, 'hybrid': False,
             'used': {ed[1]} | {k[1] for k in (pq, slh) if k}, 'key_ids': [ed[1]],
             'pq_key_ids': [pq[1]] if pq else [], 'slh_key_ids': [slh[1]] if slh else [],
-            'rotated_at': [], 'uncommitted': []}
+            'rotated_at': [], 'uncommitted': [],
+            # Kit replacements: the one pending, the one that made the commitment in force,
+            # every one so far (across key periods), and the clock their waits are held to.
+            'pending': None, 'replaced_at': None, 'replacements': [],
+            'now': _dt.datetime.now(_dt.timezone.utc)}
 
 
 def _ids(epoch: dict[str, Any]) -> tuple[Any, Any, Any]:
@@ -842,6 +917,10 @@ def _link_rotation(keys: dict[str, Any], index: int, epoch: dict[str, Any]) -> d
     if any(key_id in epoch['used'] for key_id in new_ids):
         _fail(f'anchor {index} rotates back to a key used before')
     commitment = keys['declared']
+    pending = epoch['pending']
+    if pending is not None and commitment == pending['digest']:
+        _fail(f'anchor {index} rotates to the keys of the kit replacement at anchor {pending["seq"]} '
+              f'before it takes effect ({pending["effective_at"]})')
     if epoch['known'] and commitment != epoch['commitment']:
         _fail(f'anchor {index} misstates the next-key commitment that was in force')
     if commitment is not None:
@@ -855,7 +934,71 @@ def _link_rotation(keys: dict[str, Any], index: int, epoch: dict[str, Any]) -> d
         following[name] = epoch[name] + following[name]
     following['rotated_at'] = epoch['rotated_at'] + [index]
     following['uncommitted'] = epoch['uncommitted'] + ([index] if commitment is None else [])
+    following['replacements'], following['now'] = epoch['replacements'], epoch['now']
+    for entry in epoch['replacements']:
+        if entry['seq'] == epoch['replaced_at']:
+            entry['used_at'] = index  # this rotation installed the replacement kit's keys
+    if pending is not None:  # the old kit was used after all: the replacement is void
+        pending['entry'].update(status='void', voided_at=index)
     return following
+
+
+def _settle(epoch: dict[str, Any], anchor: Any, index: Any) -> None:
+    """Before an anchor: a pending kit replacement takes effect if the anchor is dated
+    from its effective_at on. This computer's clock must have reached effective_at too
+    (within an hour): otherwise whoever holds the keys in force could date anchors
+    ahead and skip the waiting period, which is what gives the owner time to act."""
+    pending = epoch['pending']
+    if pending is None:
+        return
+    created = anchor.get('created_at') if isinstance(anchor, dict) else None
+    if not isinstance(created, str) or not _TS.match(created):
+        _fail(f'anchor {index} has malformed created_at')
+    if created < pending['effective_at']:
+        return
+    if epoch['now'] + KIT_REPLACEMENT_CLOCK_SKEW < pending['effective']:
+        _fail(f'anchor {index} is dated after the waiting period of the kit replacement at anchor '
+              f'{pending["seq"]} (until {pending["effective_at"]}), which by this computer\'s clock '
+              'has not passed yet')
+    epoch['commitment'], epoch['known'], epoch['replaced_at'] = pending['digest'], True, pending['seq']
+    pending['entry']['status'] = 'effective'
+    epoch['pending'] = None
+
+
+def _pend(epoch: dict[str, Any], replacement: dict[str, Any], seq: int) -> None:
+    """Record a kit replacement made at anchor `seq` as pending. Where the commitment in
+    force cannot be seen (a proof that starts inside the waiting period), the
+    replacement names it."""
+    if not epoch['known']:
+        epoch['commitment'], epoch['known'] = replacement['replaces'], True
+    entry = {'seq': seq, 'replaces': replacement['replaces'], 'next_key_digest': replacement['digest'],
+             'effective_at': replacement['effective_at'], 'status': 'pending'}
+    epoch['replacements'].append(entry)
+    epoch['pending'] = {'seq': seq, 'replaces': replacement['replaces'], 'digest': replacement['digest'],
+                        'effective_at': replacement['effective_at'],
+                        'effective': replacement['effective'], 'entry': entry}
+
+
+def _replacement_warnings(epoch: dict[str, Any]) -> list[str]:
+    """What each kit replacement means for whoever relies on the record."""
+    warnings = []
+    for entry in epoch['replacements']:
+        if entry['status'] == 'pending':
+            warnings.append(f'anchor {entry["seq"]} replaces the committed next keys (a lost kit) from '
+                            f'{entry["effective_at"]} on. Until then the kit committed before it can '
+                            'still rotate the keys, which voids the replacement. If the owner did not '
+                            'make it, the keys in force were stolen: rotate with that kit before then.')
+        elif entry['status'] == 'effective':
+            warnings.append(f'anchor {entry["seq"]} replaced the committed next keys (a lost kit), in '
+                            f'effect since {entry["effective_at"]}: the kit committed before it no '
+                            'longer controls key rotation'
+                            + (f'; the key rotation at anchor {entry["used_at"]} installed the new '
+                               'kit\'s keys.' if 'used_at' in entry else '.'))
+        else:
+            warnings.append(f'the replacement of the committed next keys at anchor {entry["seq"]} is '
+                            f'void: the key rotation at anchor {entry["voided_at"]} used the kit '
+                            'committed before it.')
+    return warnings
 
 
 def _rotation_warnings(epoch: dict[str, Any], pin_key_id: str | None,
@@ -887,9 +1030,35 @@ def _advance_epoch(anchor: dict[str, Any], index: int, epoch: dict[str, Any], hy
     commitment unknown."""
     if anchor.get('schema') in COMMITTING_SCHEMAS:
         digest = anchor['next_key_digest']
+        replacement = _kit_replacement(anchor, index)
+        pending = epoch['pending']
+        if replacement is not None and replacement['original']:
+            if pending is not None:
+                _fail(f'anchor {index} replaces the next-key commitment while the kit replacement at '
+                      f'anchor {pending["seq"]} is pending')
+            if epoch['known'] and epoch['commitment'] is None:
+                _fail(f'anchor {index} replaces the next-key commitment, but none was in force')
+            if epoch['known'] and replacement['replaces'] != epoch['commitment']:
+                _fail(f'anchor {index} replaces a next-key commitment that is not the one in force')
+            _pend(epoch, replacement, index)
+        elif replacement is not None:
+            if pending is None and not epoch['known']:
+                _pend(epoch, replacement, replacement['replaced_at'])
+            elif pending is None or (replacement['replaced_at'], replacement['replaces'],
+                                     replacement['effective_at'], replacement['digest']) != \
+                    (pending['seq'], pending['replaces'], pending['effective_at'], pending['digest']):
+                _fail(f'anchor {index} restates a kit replacement that is not the one pending')
+        elif pending is not None:
+            _fail(f'anchor {index} drops the kit replacement pending since anchor {pending["seq"]} '
+                  f'before it takes effect ({pending["effective_at"]})')
         if digest is None:
             if epoch['commitment'] is not None:
                 _fail(f'next-key commitment downgrade at anchor {index}')
+        elif epoch['pending'] is not None:
+            # While a replacement is pending, anchors commit to its new keys; the
+            # commitment in force stays the replaced one until it takes effect.
+            if digest != epoch['pending']['digest']:
+                _fail(f'next-key commitment changed within a key period at anchor {index}')
         else:
             if epoch['commitment'] is None:
                 epoch['commitment'] = digest
@@ -930,16 +1099,21 @@ def _check_transition(anchor: Any, index: int, previous: Any) -> None:
 def _verify_anchors(rows: list[dict[str, Any]], heads: list[str], total: int,
                     public_key: Ed25519PublicKey, key_id: str,
                     pq: tuple[Any, str] | None = None,
-                    slh: tuple[Any, str] | None = None) -> dict[str, Any]:
+                    slh: tuple[Any, str] | None = None,
+                    now: _dt.datetime | None = None) -> dict[str, Any]:
     """Verify the anchor chain. The bundle's keys are the CURRENT keys: with rotations, the
     first key period's keys come from the first rotation (which carries them) and every
-    rotation must follow from the period before; the last period must be the bundle's."""
+    rotation must follow from the period before; the last period must be the bundle's.
+    `now` is the clock kit replacements' waiting periods are held to (default: this
+    computer's)."""
     first_rotation = next((i for i, a in enumerate(rows, 1) if _is_rotation(a)), None)
     if first_rotation is not None:
         start = _rotation(rows[first_rotation - 1], first_rotation)
         epoch = _epoch(start['prev_ed'], start['prev_pq'], slh=start['prev_slh'])
     else:
         epoch = _epoch((public_key, key_id), pq, slh=slh)
+    if now is not None:
+        epoch['now'] = now
     previous_hash = ZERO_HASH
     previous_count = 0
     previous_ts = ''
@@ -956,6 +1130,7 @@ def _verify_anchors(rows: list[dict[str, Any]], heads: list[str], total: int,
     previous: Any = None
     for index, anchor in enumerate(rows, 1):
         _check_transition(anchor, index, previous)
+        _settle(epoch, anchor, index)
         if _is_rotation(anchor):
             if index == 1:
                 _fail('anchor 1 cannot rotate keys: there are no previous keys')
@@ -1079,7 +1254,9 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
     anchors = _parse_lines(members['anchors.jsonl'], 'anchors')
     heads = _verify_ledger(entries)
     total = len(entries)
-    stats = _verify_anchors(anchors, heads, total, public_key, key_id, pq, slh)
+    current = int(time.time()) if now is None else now
+    stats = _verify_anchors(anchors, heads, total, public_key, key_id, pq, slh,
+                            now=_dt.datetime.fromtimestamp(current, _dt.timezone.utc))
     head = heads[total]
 
     if manifest.get('ledger_count') != total or manifest.get('ledger_head') != head:
@@ -1092,7 +1269,6 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
         _fail('manifest SLH-DSA key summary does not match bundle')
 
     # Witnessed checkpoint (rf.evidence.v3, or --checkpoint): checked against the anchors.
-    current = int(time.time()) if now is None else now
     log_raw = None
     embedded = members.get(CHECKPOINT_MEMBER)
     if CHECKPOINT_KEY_MEMBER in members:
@@ -1195,6 +1371,7 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
     if stats['legacy']:
         warnings.append(f'{stats["legacy"]} legacy anchors use the pre-v2 hash encoding.')
     warnings.extend(_rotation_warnings(stats['epoch'], pin_key_id, pin_pq_key_id, pin_slh_key_id))
+    warnings.extend(_replacement_warnings(stats['epoch']))
     if checked and not keys:
         warnings.append('The bundle carries a witnessed checkpoint, but no --witness key was given, so '
                         'its cosignatures were not checked. Name the witnesses you trust with '
@@ -1228,6 +1405,8 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
         if stats['slh_key_ids']:
             report['slh_key_ids'] = stats['slh_key_ids']
         report['key_rotation_anchors'] = stats['epoch']['rotated_at']
+    if stats['epoch']['replacements']:
+        report['kit_replacements'] = [dict(entry) for entry in stats['epoch']['replacements']]
     if pin_anchors:
         report['pinned_through_entry'] = pinned_through
         report['entries_beyond_pin'] = beyond_pin
@@ -1370,6 +1549,12 @@ def verify_receipt(path: str, pin_key_id: str | None = None,
     else:
         warnings.append('No externally held anchor pin supplied: anyone holding the operator keys '
                         'can produce a consistent receipt. Pin the anchor hash.')
+    replacement = _kit_replacement(anchor, anchor['seq'])
+    if replacement is not None:
+        warnings.append(f'anchor {anchor["seq"]} was signed while a replacement of the committed next '
+                        f'keys, made at anchor {replacement["replaced_at"]}, was pending until '
+                        f'{replacement["effective_at"]}: verify the bundle, or the consistency proofs '
+                        'of the record, to see how it ended.')
     report = {'status': 'VERIFIED', 'type': RECEIPT_SCHEMA, 'trust_level': trust,
               'entry_id': entry_id, 'entry_hash': entry['entry_hash'], 'entry_type': entry['entry_type'],
               'anchor_seq': anchor['seq'], 'anchor_hash': anchor['anchor_hash'], 'tree_size': size,
@@ -1377,6 +1562,9 @@ def verify_receipt(path: str, pin_key_id: str | None = None,
               'post_quantum': 'hybrid', 'signature_suite': _suite_label(anchor), 'warnings': warnings}
     if slh is not None:
         report['slh_key_id'] = slh[1]
+    if replacement is not None:
+        report['kit_replacement'] = {key: replacement[key] for key in ('replaced_at', 'replaces',
+                                                                         'effective_at')}
     return report
 
 
@@ -1384,7 +1572,8 @@ def verify_consistency(path: str, pin_key_id: str | None = None,
                        pin_anchors: Sequence[tuple[int, str]] = (),
                        pin_pq_key_id: str | None = None,
                        pin_slh_key_id: str | None = None,
-                       require_slh: bool = False) -> dict[str, Any]:
+                       require_slh: bool = False,
+                       now: int | None = None) -> dict[str, Any]:
     """Verify an rf.consistency.v1 append-only proof between two anchors offline.
 
     Proves that the ledger of `second_anchor` is the ledger of `first_anchor` with
@@ -1395,6 +1584,10 @@ def verify_consistency(path: str, pin_key_id: str | None = None,
     first anchor; if the keys were rotated in between, `rotations` holds every rotation
     anchor after the first anchor and before the second, and each must follow from the
     key period before it (as in a bundle), ending in the keys that signed the second.
+    Likewise `kit_replacements` holds every anchor in between that makes a kit
+    replacement (and so changes the commitment pending); the anchors around them show
+    whether one is pending. `now` (seconds since 1970, default: this computer's clock) is
+    the time replacements' waiting periods are held to.
 
     The proof is anchor_pinned only when a --pin-anchor names one of its two anchors
     (normally the first, held since the last review); every pin naming either anchor
@@ -1410,6 +1603,11 @@ def verify_consistency(path: str, pin_key_id: str | None = None,
     if 'rotations' in proof and (not isinstance(rotations, list) or not rotations
                                  or len(rotations) > MAX_ROTATIONS):
         _fail('consistency proof rotations must be a non-empty list of rotation anchors')
+    replacements = proof.get('kit_replacements', None)
+    if 'kit_replacements' in proof and (not isinstance(replacements, list) or not replacements
+                                        or len(replacements) > MAX_KIT_REPLACEMENTS):
+        _fail('consistency proof kit_replacements must be a non-empty list of anchors that make a '
+              'kit replacement')
 
     first, second = proof['first_anchor'], proof['second_anchor']
     for name, anchor in (('first', first), ('second', second)):
@@ -1428,28 +1626,49 @@ def verify_consistency(path: str, pin_key_id: str | None = None,
     # The anchors are not consecutive, but every downgrade rule is transitive, and
     # the keys (and so the suite) change only at the rotations listed in between.
     epoch = _epoch((public_key, key_id), pq, known=False, slh=slh)
+    if now is not None:
+        epoch['now'] = _dt.datetime.fromtimestamp(now, _dt.timezone.utc)
     if _is_rotation(first):
         start = _rotation(first, first['seq'])
         epoch['used'].update(start[k][1] for k in ('prev_ed', 'prev_pq', 'prev_slh') if start[k])
     _advance_epoch(first, first['seq'], epoch, True)
-    after = first
-    for item in rotations or []:
-        if not _is_rotation(item):
-            _fail('consistency proof rotations hold an anchor that is not a key rotation')
-        seq = item.get('seq')
-        if not _is_int(seq) or not after['seq'] < seq < (second.get('seq') if _is_int(second.get('seq')) else 0):
-            _fail('consistency proof rotations are not in order between the two anchors')
+    # The rotations and the replacements in between, each list in order, walked by seq.
+    items: list[tuple[str, dict[str, Any]]] = []
+    for what, listed in (('rotation', rotations or []), ('kit replacement', replacements or [])):
+        last = 0
+        for item in listed:
+            if what == 'rotation' and not _is_rotation(item):
+                _fail('consistency proof rotations hold an anchor that is not a key rotation')
+            if what == 'kit replacement' and (not isinstance(item, dict) or _is_rotation(item)
+                                              or not isinstance(item.get(KIT_REPLACEMENT), dict)
+                                              or item[KIT_REPLACEMENT].get('replaced_at') != item.get('seq')):
+                _fail('consistency proof kit_replacements hold an anchor that does not make a kit '
+                      'replacement')
+            seq = item.get('seq')
+            if not _is_int(seq) or seq <= last:
+                _fail(f'consistency proof {what}s are not in order between the two anchors')
+            last = seq
+            items.append((what, item))
+    items.sort(key=lambda pair: pair[1]['seq'])
+    after, after_what = first, None
+    for what, item in items:
+        seq = item['seq']
+        if not after['seq'] < seq < (second.get('seq') if _is_int(second.get('seq')) else 0):
+            _fail(f'consistency proof {what}s are not in order between the two anchors')
+        _settle(epoch, item, seq)
         _check_transition(item, seq, after)
-        epoch = _link_rotation(_rotation(item, seq), seq, epoch)
+        if what == 'rotation':
+            epoch = _link_rotation(_rotation(item, seq), seq, epoch)
         _check_anchor(item, seq, epoch['ed'][0], epoch['ed'][1], epoch['pq'], where='consistency proof',
                       slh=epoch['slh'])
         if item['ledger_count'] < after['ledger_count'] or item['created_at'] < after['created_at']:
-            _fail(f'rotation anchor {seq} goes back in ledger size or time')
+            _fail(f'{what} anchor {seq} goes back in ledger size or time')
         if seq == after['seq'] + 1 and not hmac.compare_digest(item['prev_anchor_hash'], after['anchor_hash']):
-            _fail(f'rotation anchor {seq} does not chain to anchor {after["seq"]}')
+            _fail(f'{what} anchor {seq} does not chain to anchor {after["seq"]}')
         _advance_epoch(item, seq, epoch, True)
-        after = item
+        after, after_what = item, what
     seq = second.get('seq')
+    _settle(epoch, second, seq)
     _check_transition(second, seq, after)
     if _is_rotation(second):
         epoch = _link_rotation(_rotation(second, seq if _is_int(seq) else 0), seq, epoch)
@@ -1458,10 +1677,10 @@ def verify_consistency(path: str, pin_key_id: str | None = None,
     _advance_epoch(second, second['seq'], epoch, True)
     if after is not first and (second['ledger_count'] < after['ledger_count']
                                or second['created_at'] < after['created_at']):
-        _fail(f'second_anchor goes back in ledger size or time from rotation anchor {after["seq"]}')
-    if rotations and not _is_rotation(second) and second['seq'] == after['seq'] + 1 and \
+        _fail(f'second_anchor goes back in ledger size or time from {after_what} anchor {after["seq"]}')
+    if after is not first and second['seq'] == after['seq'] + 1 and \
             not hmac.compare_digest(second['prev_anchor_hash'], after['anchor_hash']):
-        _fail('second_anchor does not chain to the rotation anchor before it')
+        _fail(f'second_anchor does not chain to the {after_what} anchor before it')
 
     if first['seq'] >= second['seq']:
         _fail('consistency proof second_anchor is not later than first_anchor')
@@ -1532,6 +1751,7 @@ def verify_consistency(path: str, pin_key_id: str | None = None,
         warnings.append('No externally held anchor pin supplied: anyone holding the operator keys '
                         'can produce two consistent anchors. Pin the first anchor hash.')
     warnings.extend(_rotation_warnings(epoch, pin_key_id, pin_pq_key_id, pin_slh_key_id))
+    warnings.extend(_replacement_warnings(epoch))
     if epoch['rotated_at'] and not _committed(first):
         why = ('the first anchor predates next-key commitments' if first['schema'] not in COMMITTING_SCHEMAS
                else 'the first anchor was made before its ledger committed to next keys')
@@ -1554,6 +1774,8 @@ def verify_consistency(path: str, pin_key_id: str | None = None,
         report['second_slh_key_id'] = epoch['slh'][1]
     if epoch['rotated_at']:
         report['key_rotation_anchors'] = epoch['rotated_at']
+    if epoch['replacements']:
+        report['kit_replacements'] = [dict(entry) for entry in epoch['replacements']]
     return report
 
 

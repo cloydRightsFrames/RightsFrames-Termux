@@ -41,6 +41,10 @@
   # Count only evidence a quantum computer could not forge
   powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1 -PqOnly
 
+.EXAMPLE
+  # Fail on any replacement of a lost next-key kit other than the one at anchor 120
+  powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1 -KnownKitReplacements 120
+
 .NOTES
   Exit codes: 0 the record verifies; 1 a check failed (with -MaxAgeHours: or the
   record is out of date) or there is nothing to verify yet; 2 the check could not
@@ -68,6 +72,9 @@ param(
     # Count only post-quantum evidence: time-stamps and witness cosignatures, which
     # rest on classical signatures, are shown but can only fail the check.
     [switch]$PqOnly,
+    # The lost-kit replacements you know the owner made (anchor numbers, comma-separated),
+    # or none: any other replacement fails the check.
+    [string]$KnownKitReplacements,
     # Use the Python as it is: no private environment, no package install.
     [switch]$SkipInstall,
     [switch]$SkipDemo,
@@ -235,6 +242,9 @@ if ($PSBoundParameters.ContainsKey('MaxAgeHours')) {
     $pyArgs += @('--max-age-hours', $MaxAgeHours.ToString([Globalization.CultureInfo]::InvariantCulture))
 }
 if ($PqOnly) { $pyArgs += '--pq-only' }
+if ($PSBoundParameters.ContainsKey('KnownKitReplacements')) {
+    $pyArgs += @('--known-kit-replacements', $KnownKitReplacements)
+}
 if ($SkipDemo) { $pyArgs += '--skip-demo' }
 if ($SkipGitHub) { $pyArgs += '--skip-github' }
 if ($NoFetch) { $pyArgs += '--no-fetch' }

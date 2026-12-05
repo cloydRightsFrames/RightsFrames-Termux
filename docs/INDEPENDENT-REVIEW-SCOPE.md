@@ -28,7 +28,7 @@ claims 14 to 19.
 
 | Component | Path | Lines | Review focus | Phase |
 |---|---|---|---|---|
-| Independent verifier | `verifier/rf_verify.py` | ~1,660 | Every check; fail-closed behaviour; parser strictness; trust-level logic | 1 |
+| Independent verifier | `verifier/rf_verify.py` | ~1,880 | Every check; fail-closed behaviour; parser strictness; trust-level logic | 1 |
 | Time-stamp verifier | `verifier/rf_timestamp.py`, `verifier/tsa-roots.pem` | ~550 | DER strictness, CMS signed-attribute handling, RFC 3161 section 2.3 certificate rules, chain building to pinned roots | 1 |
 | Ledger core | `core/rf_core.py` | ~2,070 | Entry hashing, anchor creation and verification, downgrade rules, snapshot use, crash consistency, key loading | 1 |
 | Merkle tree, consistency proofs | `core/rf_merkle.py`, `core/rf_consistency.py` | ~460 | RFC 9162 conformance (tree head, inclusion and consistency paths) | 1 |
@@ -36,10 +36,10 @@ claims 14 to 19.
 | Sealed keys | `core/rf_keyseal.py` | ~280 | KDF and AEAD use, header binding, parameter bounds, failure modes | 1 |
 | Exporter | `tools/rf_export_evidence.py` | ~220 | Snapshot ordering of anchors versus ledger; the witnessed checkpoint it adds | 1 |
 | Auth store (secondary) | `core/rf_auth.py` | ~290 | Token hashing, transaction atomicity of credential changes and audit entries | 1 |
-| Key rotation | `core/rf_rotation.py`, `tools/rf_rotate_keys.py` | ~350 | Next-key commitments, planned and recovery rotations, key epochs in the verifier | 2 |
+| Key rotation | `core/rf_rotation.py`, `tools/rf_rotate_keys.py` | ~720 | Next-key commitments, planned and recovery rotations, replacements of a lost kit and their waiting period, key epochs in the verifier | 2 |
 | External signers | `core/rf_signer.py`, `tools/rf_pkcs11_signer.py` | ~460 | That the node writes nothing a device signed until it has verified the signature; the signer protocol | 2 |
 | Witnessing | `core/rf_checkpoint.py`, `verifier/rf_witness.py` | ~1,410 | C2SP signed notes, checkpoints and cosignatures; the reference witness's state and its consistency checks; the checkpoint verifier | 2 |
-| Published-record check | `tools/rf_buyer_check.py` | ~1,270 | History, pins, proofs, time-stamps, witness checkpoints and freshness of the `rf-node-pins` branch; the quantum posture and `--pq-only` | 2 |
+| Published-record check | `tools/rf_buyer_check.py` | ~1,380 | History, pins, proofs, time-stamps, witness checkpoints, lost-kit replacements and freshness of the `rf-node-pins` branch; the quantum posture and `--pq-only` | 2 |
 | Signature suite v6 | `verifier/rf_slhdsa.py`, `core/rf_keys.py` | ~910 | SLH-DSA (FIPS 205) against the standard and NIST's vectors; key roles, files and ids of both suites; the suite transition rules in the verifier | 2 |
 
 Formats: [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md) (`rf.evidence.v1/v2/v3/v4`,
@@ -109,7 +109,10 @@ Each claim is falsifiable. A finding is any input that violates one.
     the next keys that the preceding anchors committed to, is signed by the new keys,
     and, unless it is a recovery rotation, by the keys it replaces. Holding the
     current private keys is not enough to rotate to keys of the attacker's choosing,
-    and every anchor after a rotation must verify under the new keys.
+    and every anchor after a rotation must verify under the new keys. A replacement of
+    the committed next keys (`kit_replacement`) takes effect only after its waiting
+    period, by the anchors' times and by the verifier's own clock; until then only a
+    rotation to the replaced keys verifies, and no anchor can drop or change it.
 16. **External signers.** With a key held in a device (`RF_ED25519_SIGNER_COMMAND`,
     `RF_MLDSA65_SIGNER_COMMAND`, `RF_MLDSA87_SIGNER_COMMAND`, `RF_SLHDSA_SIGNER_COMMAND`,
     `RF_CHECKPOINT_SIGNER_COMMAND`), every signature the

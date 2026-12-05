@@ -15,6 +15,13 @@
            when the commitment in force names suite v6 keys, two when it names suite v5
            keys (--kit, the committed kit, first; then keys made on the node). It ends
            committed to a new suite v6 kit in --new-kit. If interrupted, run it again.
+  replace-lost-kit
+           the committed kit is lost: commit to a new kit in --new-kit instead, after a
+           public waiting period (14 days by default, --wait-days up to 366). The keys
+           in force sign the replacement and every anchor restates it until it takes
+           effect; until then the lost kit, if found, can still rotate the keys and void
+           it. Then rotate (or upgrade) with the new kit. Tell the daily record check
+           about it (RF_KIT_REPLACEMENTS), which otherwise treats it as theft.
 
     python tools/rf_rotate_keys.py --data-dir /data status
     python tools/rf_rotate_keys.py --data-dir /data prepare --kit /media/usb/rf-kit-1
@@ -22,6 +29,8 @@
         --new-kit /media/usb/rf-kit-2 [--recovery]
     python tools/rf_rotate_keys.py --data-dir /data upgrade --kit /media/usb/rf-kit-1 \
         --new-kit /media/usb/rf-kit-2
+    python tools/rf_rotate_keys.py --data-dir /data replace-lost-kit \
+        --new-kit /media/usb/rf-kit-2 [--suite v6] [--wait-days 14]
 
 Suites: a new node makes suite v6 keys (RF_SIGNATURE_SUITE=v5 for suite v5); prepare
 --suite and rotate --new-suite choose the suite of the keys a kit holds. Suite v5 keys
@@ -85,6 +94,16 @@ def main(argv: list[str] | None = None) -> int:
                          help='new, empty directory for the suite v6 keys committed to at the end')
     upgrade.add_argument('--new-device', action='append', default=[], choices=DEVICE_ROLES,
                          help='this key of the new kit is held in a device; its public key is in --new-kit')
+    replace = sub.add_parser('replace-lost-kit',
+                             help='the committed kit is lost: commit to a new one after a public wait')
+    replace.add_argument('--new-kit', required=True, help='new, empty directory for the replacement kit')
+    replace.add_argument('--suite', choices=SUITES,
+                         help="the new kit's suite (default: the node's own); a suite v5 node may "
+                              'choose v6')
+    replace.add_argument('--device', action='append', default=[], choices=DEVICE_ROLES,
+                         help='this key is held in a device; its exported public key is in the kit')
+    replace.add_argument('--wait-days', type=int, default=14,
+                         help='days until the replacement takes effect, 14 to 366 (default 14)')
     args = parser.parse_args(argv)
     if not args.data_dir:
         parser.error('--data-dir or RF_DATA_DIR is required')
@@ -107,6 +126,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == 'rotate':
             result = rf_core.rotate_keys(args.kit, args.new_kit, recovery=args.recovery,
                                          new_device_roles=args.new_device, new_suite=args.new_suite)
+        elif args.command == 'replace-lost-kit':
+            result = rf_core.replace_lost_kit(args.new_kit, device_roles=args.device, suite=args.suite,
+                                              wait_days=args.wait_days)
         else:
             result = rf_core.upgrade_keys(args.kit, args.new_kit, new_device_roles=args.new_device)
     except (OSError, ValueError, TypeError, RuntimeError) as exc:  # RuntimeError: a signer failed
@@ -125,6 +147,12 @@ def main(argv: list[str] | None = None) -> int:
               f'{result["pq_key_id"]} and {result["slh_key_id"]}. Move {args.new_kit} off the '
               'node, update key pins to the new key ids, and delete the used kit once this node '
               'has a verified backup.', file=sys.stderr)
+    elif args.command == 'replace-lost-kit':
+        print(f'rf-rotate-keys: anchor {result["seq"]} replaces the lost kit with {result["new_kit"]}, '
+              f'from {result["effective_at"]}; until then the lost kit can still rotate the keys. '
+              f'Move {result["new_kit"]} off the node now, and set RF_KIT_REPLACEMENTS to '
+              f'{result["seq"]} so the daily record check knows you made it. After '
+              f'{result["effective_at"]}, rotate or upgrade with it as --kit.', file=sys.stderr)
     elif args.command == 'prepare':
         print(f'rf-rotate-keys: next keys {result["key_id"]} prepared. Move {result["kit"]} off '
               'the node; the next anchor commits to it.', file=sys.stderr)

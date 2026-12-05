@@ -116,6 +116,8 @@ def test_one_input(data: bytes) -> None:
         genuine_anchors, genuine_entries = WORLD.rotated_anchors, WORLD.rotated_entries
     elif report.get('key_ids', [None])[0] == WORLD.upgraded_key_id:
         genuine_anchors, genuine_entries = WORLD.upgraded_anchors, WORLD.upgraded_entries
+    elif report.get('key_ids', [None])[0] == WORLD.replaced_key_id:
+        genuine_anchors, genuine_entries = WORLD.replaced_anchors, WORLD.replaced_entries
     else:
         raise AssertionError(f'FORGERY ACCEPTED: anchors verified under unknown key {report.get("key_id")}')
     for position, anchor in enumerate(anchors, 1):
@@ -130,6 +132,7 @@ def test_one_input(data: bytes) -> None:
 if __name__ == '__main__':
     _harness.run(test_one_input,
                  [describe(WORLD.bundle), describe(WORLD.legacy_bundle), describe(WORLD.rotated_bundle),
-                  describe(WORLD.upgraded_bundle),
-                  WORLD.bundle, WORLD.legacy_bundle, WORLD.rotated_bundle, WORLD.upgraded_bundle],
+                  describe(WORLD.upgraded_bundle), describe(WORLD.replaced_bundle),
+                  WORLD.bundle, WORLD.legacy_bundle, WORLD.rotated_bundle, WORLD.upgraded_bundle,
+                  WORLD.replaced_bundle],
                  _harness.JsonMutator())

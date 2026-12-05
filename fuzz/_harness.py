@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import atexit
 import copy
+import datetime as dt
 import hashlib
 import itertools
 import json
@@ -208,6 +209,47 @@ class World:
         upgraded_bundle = self.dir / 'upgraded.zip'
         rf_export_evidence.export_bundle(upgraded, upgraded_bundle)
         self.upgraded_bundle = upgraded_bundle.read_bytes()
+
+        # A suite v5 ledger whose committed kit is lost and replaced (kit_replacement): the
+        # replacement pending, then in effect after its 14 days, then a rotation with the new
+        # kit, for the kit-replacement paths. Its clock jumps over the wait.
+        replaced = self.dir / 'replaced'
+        self._point(replaced)
+        self._install_keys(
+            ed25519.Ed25519PrivateKey.from_private_bytes(
+                hashlib.sha256(b'rightsframes fuzz ed25519 replaced test key').digest()),
+            mldsa.MLDSA65PrivateKey.from_seed_bytes(
+                hashlib.sha256(b'rightsframes fuzz ml-dsa-65 replaced test key').digest()))
+        waited, tick = [0], itertools.count()
+        start = dt.datetime(2026, 2, 1, tzinfo=dt.timezone.utc)
+        rf_core._utc_now = lambda: (start + dt.timedelta(days=waited[0], microseconds=next(tick))).strftime(
+            '%Y-%m-%dT%H:%M:%S.%fZ')
+        for upto, step in ((3, None), (4, 'prepare'), (5, 'replace'), (6, None), (7, 'wait'), (8, 'rotate'),
+                           (9, None)):
+            for number in range(self._count(), upto):
+                rf_core.append_entry('fuzz.replaced', {'n': number})
+            if step == 'prepare':
+                rf_core.prepare_next_keys(self.dir / 'kit-r1')
+            if step == 'wait':
+                waited[0] = 15
+            if step == 'replace':
+                rf_core.replace_lost_kit(self.dir / 'kit-r2')
+            elif step == 'rotate':
+                rf_core.rotate_keys(self.dir / 'kit-r2', self.dir / 'kit-r3')
+            else:
+                rf_core.create_anchor()
+        self.replaced_anchors = rf_core._read_anchors()
+        self.replaced_key_id = self.replaced_anchors[0]['key_id']
+        self.replaced_entries = self._entries()
+        self.replaced_receipts = [
+            rf_receipt.build_receipt(replaced, entry_id, anchor_seq)
+            for entry_id, anchor_seq in ((4, 3), (5, 4), (7, 5), (8, 7))]
+        self.replaced_proofs = [
+            rf_consistency.build_consistency_proof(replaced, first, second)
+            for first, second in ((2, 4), (1, 5), (4, 7), (2, 7), (3, 5))]
+        replaced_bundle = self.dir / 'replaced.zip'
+        rf_export_evidence.export_bundle(replaced, replaced_bundle)
+        self.replaced_bundle = replaced_bundle.read_bytes()
 
         self.scratch = self.dir / 'input'
 

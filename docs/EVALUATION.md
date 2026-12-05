@@ -21,7 +21,7 @@ third party can verify offline, without trusting the operator.
 | Inclusion receipts | `core/rf_receipt.py`, `tools/rf_export_receipt.py` | `rf.receipt.v1`: proves one entry without the rest |
 | Consistency proofs | `core/rf_consistency.py`, `tools/rf_export_consistency.py` | `rf.consistency.v1`: proves a later anchor only appended to an earlier one, with no entries |
 | Key sealing | `core/rf_keyseal.py`, `tools/rf_seal_keys.py` | `rf.sealed-key.v1`: private keys encrypted at rest |
-| Key rotation | `core/rf_rotation.py`, `tools/rf_rotate_keys.py` | `rf.anchor.v5` and `v6`: rotation to next keys committed in advance, planned or after theft; `upgrade` moves a suite v5 node to suite v6 |
+| Key rotation | `core/rf_rotation.py`, `tools/rf_rotate_keys.py` | `rf.anchor.v5` and `v6`: rotation to next keys committed in advance, planned or after theft; `upgrade` moves a suite v5 node to suite v6; `replace-lost-kit` replaces a lost kit after a public wait |
 | Key suites | `core/rf_keys.py`, `verifier/rf_slhdsa.py` | One table of key roles, files and ids for both signature suites; a pure-Python SLH-DSA (FIPS 205) checked against the NIST vectors |
 | External signers | `core/rf_signer.py`, `tools/rf_pkcs11_signer.py` | Keys held in an HSM, KMS or PKCS#11 token; every signature verified before use |
 | Witnessing | `core/rf_checkpoint.py`, `tools/rf_checkpoint.py`, `verifier/rf_witness.py` | C2SP checkpoints of the anchor log, cosigned by independent witnesses; a reference witness and the checkpoint verifier |
@@ -208,6 +208,14 @@ Strict flags for auditors:
     which fork is genuine, as they do today.
   - Limit: ledgers that have not prepared next keys can rotate only with the
     old keys' signatures. The verifier warns about such rotations.
+  - A lost kit is replaced in public (`replace-lost-kit`): the keys in force
+    commit to a new kit, which takes effect only after a wait of 14 to 366 days
+    that every anchor restates. Until then the lost kit can still rotate past
+    it, and every check reports it.
+  - Limit: a thief holding the keys can make such a replacement too. It is
+    public at once, and the daily record check fails on any replacement the
+    owner has not named (`RF_KIT_REPLACEMENTS`), but if the kit is lost as
+    well, only the owner's word tells their replacement from the thief's.
 - **Post-quantum scope.** ML-DSA-65 (suite v5), or ML-DSA-87 and SLH-DSA (suite
   v6), protect anchor signatures. Entry and anchor hashing use SHA-256, which
   keeps a large margin against known quantum attacks. Ledgers anchored before

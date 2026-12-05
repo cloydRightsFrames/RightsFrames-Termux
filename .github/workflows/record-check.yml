@@ -5,7 +5,9 @@ name: Record Check
 # every proof, time-stamp and witness checkpoint verifies, and nothing published up
 # to the last successful run was rewritten since (--since). The run also fails when
 # the node has published no new signed anchor, or no authority has time-stamped one,
-# for 30 hours (--max-age-hours), and when GitHub stops refusing deletion of the
+# for 30 hours (--max-age-hours), when the record shows a replacement of a lost
+# next-key kit that RF_KIT_REPLACEMENTS does not name (whoever made it holds the node's
+# keys, unless it was the owner), and when GitHub stops refusing deletion of the
 # branch or force-pushes to it. GitHub emails the owner about a failed scheduled run.
 # Each run keeps its report for 90 days. The steps are in .github/scripts/record-check.sh.
 # See docs/CONTINUITY.md.
@@ -18,6 +20,9 @@ name: Record Check
 #   RF_WITNESS_QUORUM     how many of those witnesses must have cosigned (default: all)
 #   RF_MAX_AGE_HOURS      how old the newest signed and time-stamped anchor may be
 #                         (default 30)
+#   RF_KIT_REPLACEMENTS   the anchor numbers of the lost-kit replacements the owner made
+#                         (tools/rf_rotate_keys.py replace-lost-kit prints it), separated
+#                         by commas. Any other replacement fails the run.
 #   RF_RECORD_REPOSITORY  owner/name of the repository whose record to check (default:
 #                         this one). A buyer or auditor can copy this workflow and its
 #                         script into a repository of their own and watch the node's
@@ -76,6 +81,7 @@ jobs:
           SINCE: ${{ steps.last.outputs.tip }}
           WITNESS_KEYS: ${{ vars.RF_WITNESS_KEYS }}
           WITNESS_QUORUM: ${{ vars.RF_WITNESS_QUORUM }}
+          KIT_REPLACEMENTS: ${{ vars.RF_KIT_REPLACEMENTS }}
         run: bash .github/scripts/record-check.sh check
 
       - name: GitHub still refuses deleting or rewriting the branch
