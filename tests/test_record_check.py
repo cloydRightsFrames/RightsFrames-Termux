@@ -200,7 +200,7 @@ def test_the_check_gets_since_the_age_limit_and_the_witnesses(actions):
         '--repo', str(actions.repo.resolve()), '--remote', 'origin', '--branch', 'rf-node-pins', '--skip-demo',
         '--max-age-hours', '30', '--out-dir', 'rf-record-check', '--since', TIP,
         '--witness', 'w1+aaaa+AAAA=', '--witness', 'w2+bbbb+BBBB=', '--witness', 'w3+cccc+CCCC=',
-        '--witness-quorum', '2']
+        '--witness-quorum', '2', '--known-kit-replacements', 'none']
     assert (actions.repo / 'rf-record-check' / 'summary.txt').read_text() == 'RightsFrames record check (stand-in)\n'
     summary = actions.summary.read_text()
     assert '### Published record of owner/repo' in summary and 'RightsFrames record check (stand-in)' in summary
@@ -212,6 +212,18 @@ def test_a_first_check_without_witnesses_gets_neither(actions):
     args = actions.check_args()
     assert '--since' not in args and '--witness' not in args and '--witness-quorum' not in args
     assert args[args.index('--max-age-hours') + 1] == '12'
+
+
+def test_the_check_fails_on_any_kit_replacement_the_owner_did_not_name(actions):
+    """By default no lost-kit replacement is expected: one made with stolen keys fails the run."""
+    proc = actions.run('check')
+    assert proc.returncode == 0, proc.out
+    args = actions.check_args()
+    assert args[args.index('--known-kit-replacements') + 1] == 'none'
+    proc = actions.run('check', KIT_REPLACEMENTS='120,131')
+    assert proc.returncode == 0, proc.out
+    args = actions.check_args()
+    assert args[args.index('--known-kit-replacements') + 1] == '120,131'
 
 
 def test_a_failed_check_fails_the_step(actions):
@@ -283,12 +295,14 @@ def test_the_workflow_runs_every_step_and_the_check_knows_every_option():
     for step in ('last-tip', 'check', 'branch-rules'):
         assert f'run: bash .github/scripts/record-check.sh {step}\n' in text
     assert 'SINCE: ${{ steps.last.outputs.tip }}' in text and 'id: last' in text
+    assert 'KIT_REPLACEMENTS: ${{ vars.RF_KIT_REPLACEMENTS }}' in text
     assert re.search(r"^\s+- cron: '\d+ \d+ \* \* \*'$", text, re.MULTILINE)
     assert 'secrets.' not in text, 'the check needs no secret'
     assert re.search(r'^permissions:\n  contents: read\n', text, re.MULTILINE)
     assert 'name: rf-record-check\n' in text and 'readonly ARTIFACT="rf-record-check"' in SCRIPT.read_text()
     usage = subprocess.run([sys.executable, str(TOOL), '--help'], capture_output=True, text=True, check=True).stdout
     options = set(re.findall(r'(?<![\w-])(--[a-z][a-z-]*)', SCRIPT.read_text())) - {'--jq', '--show-toplevel'}
-    assert {'--since', '--skip-demo', '--max-age-hours', '--witness', '--witness-quorum'} <= options
+    assert {'--since', '--skip-demo', '--max-age-hours', '--witness', '--witness-quorum',
+            '--known-kit-replacements'} <= options
     for option in options:
         assert option in usage, f'record-check.sh passes {option}, which rf_buyer_check.py does not take'

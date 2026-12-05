@@ -86,17 +86,21 @@ It ends with a `--since <tip>` command. Run that later to show that nothing publ
 up to the first check was rewritten in between. Exit status: 0 verified, 1 failed or
 nothing to verify yet, 2 could not run.
 
-Two options make it stricter. `--witness VKEY` (PowerShell `-Witness`) requires the
+Three options make it stricter. `--witness VKEY` (PowerShell `-Witness`) requires the
 newest published checkpoint to be cosigned by witnesses you trust, so you see the same
 history as everyone relying on them. `--max-age-hours 30` (`-MaxAgeHours 30`) fails
 unless the node signed, and an authority time-stamped, a new anchor within the last
-30 hours.
+30 hours. `--known-kit-replacements none` (`-KnownKitReplacements none`) fails if the
+record replaces a lost next-key kit, unless you name that replacement's anchor instead
+of `none`: a replacement nobody announced is how stolen keys would try to take the
+record over.
 
 The same check runs every day on GitHub's machines
 ([`.github/workflows/record-check.yml`](.github/workflows/record-check.yml)), with
 `--since` the commit the last run verified and a 30-hour age limit. It fails when the
-record breaks, is rewritten, goes stale, or loses GitHub's protection against
-rewrites. You can run it from a fork of your own, independently of this repository's
+record breaks, is rewritten, goes stale, loses GitHub's protection against rewrites,
+or replaces a lost next-key kit that the repository variable `RF_KIT_REPLACEMENTS`
+does not name. You can run it from a fork of your own, independently of this repository's
 owner: see [docs/CONTINUITY.md](docs/CONTINUITY.md).
 
 ## Commercial Pilot
@@ -134,6 +138,7 @@ described — with the test scripts included in this repo.
 | RFC 9162 Merkle root in every hybrid anchor (`rf.anchor.v4`) | Proving one entry without exposing the others | O(log n) inclusion receipt, `rf_verify.py --receipt` |
 | RFC 9162 consistency proof between two anchors (`rf.consistency.v1`) | History rewritten behind an anchor someone already pinned | O(log n) append-only proof with no entries in it, `rf_verify.py --consistency` |
 | Signed key rotation with pre-committed next keys (`rf.anchor.v5`) | Stolen signing keys used to take over the record; moving the record to new keys or a new owner | Each rotation must install the keys committed in advance and follow from the keys before it; a recovery rotation needs no old key |
+| Public replacement of a lost next-key kit (`kit_replacement`) | Losing the kit that rotation depends on; stolen keys swapping the kit quietly | The new commitment takes effect only after a public wait of 14 days or more, restated by every anchor; until then the lost kit can still rotate past it, and every check reports it |
 | Signing keys sealed at rest (`rf.sealed-key.v1`) | Key theft from disks, backups and copies of the data directory | Argon2id/scrypt + AES-256-GCM; `RF_REQUIRE_SEALED_KEYS=1` fails closed |
 | RFC 3161 time-stamps of each daily anchor from independent authorities | A record built later and backdated, even by someone holding the keys | `verifier/rf_timestamp.py`: CMS signature, RFC 3161 rules and the chain to pinned authority roots, checked at the authority's signing time |
 | Witness-cosigned checkpoints of the anchor log (C2SP, `rf.evidence.v3`) | Showing different histories to different parties ("split view"), even by someone holding the keys | `verifier/rf_witness.py`: the checkpoint's root over the anchors, the log signature and the cosignatures of the witnesses you trust ([docs/WITNESSING.md](docs/WITNESSING.md)) |
@@ -192,6 +197,17 @@ with signed rotations that start from its committed kit, so every pin, receipt a
 proof made before stays valid:
 
     python tools/rf_rotate_keys.py --data-dir /data upgrade --kit /media/usb/rf-kit-1 --new-kit /media/usb/rf-kit-2
+
+If the kit itself is lost, the node replaces it in public. The keys in force sign an
+anchor that commits to a new kit instead, which takes effect only after a wait of 14
+days (`--wait-days`, up to 366). Every anchor until then restates it, every check
+reports it, and the lost kit, if it turns up, can still rotate past it and void it.
+That wait is the owner's time to act if stolen keys made the replacement. A suite v5
+node can take a suite v6 kit (`--suite v6`) and upgrade with it once the wait is over.
+Set `RF_KIT_REPLACEMENTS` to the replacement's anchor so the daily record check knows
+the owner made it ([docs/CONTINUITY.md](docs/CONTINUITY.md#if-the-next-key-kit-is-lost)):
+
+    python tools/rf_rotate_keys.py --data-dir /data replace-lost-kit --new-kit /media/usb/rf-kit-2
 
 ## Signing Keys in a Device
 

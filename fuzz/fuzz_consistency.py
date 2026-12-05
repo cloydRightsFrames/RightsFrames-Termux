@@ -47,9 +47,10 @@ def _swap_anchors(doc: Any, _rng: random.Random) -> None:
 
 
 def _genuine_ledger(doc: dict[str, Any]) -> list[dict[str, Any]]:
-    """The genuine ledger (plain, rotated or upgraded) whose anchor the accepted proof starts from."""
+    """The genuine ledger (plain, rotated, upgraded or with a replaced kit) whose anchor the
+    accepted proof starts from."""
     first = doc.get('first_anchor')
-    for anchors in (WORLD.anchors, WORLD.rotated_anchors, WORLD.upgraded_anchors):
+    for anchors in (WORLD.anchors, WORLD.rotated_anchors, WORLD.upgraded_anchors, WORLD.replaced_anchors):
         seq = first.get('seq') if isinstance(first, dict) else None
         if isinstance(seq, int) and not isinstance(seq, bool) and 1 <= seq <= len(anchors) \
                 and _harness.exact(first) == _harness.exact(anchors[seq - 1]):
@@ -69,6 +70,8 @@ def test_one_input(data: bytes) -> None:
     second = _harness.anchor_at(anchors, doc.get('second_anchor'), 'second anchor')
     for rotation in doc.get('rotations', []):
         _harness.anchor_at(anchors, rotation, 'rotation anchor')
+    for replacement in doc.get('kit_replacements', []):
+        _harness.anchor_at(anchors, replacement, 'kit replacement anchor')
     if first['seq'] >= second['seq']:
         raise AssertionError(f'verifier accepted a proof from anchor {first["seq"]} to {second["seq"]}')
     expected = ('VERIFIED', first['anchor_hash'], second['anchor_hash'],
@@ -80,5 +83,6 @@ def test_one_input(data: bytes) -> None:
 
 if __name__ == '__main__':
     _harness.run(test_one_input, [_harness.dumps(proof) for proof in
-                                  WORLD.proofs + WORLD.rotated_proofs + WORLD.upgraded_proofs],
+                                  WORLD.proofs + WORLD.rotated_proofs + WORLD.upgraded_proofs
+                                  + WORLD.replaced_proofs],
                  _harness.JsonMutator(fixups=(_rehash_anchors, _swap_anchors)))

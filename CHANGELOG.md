@@ -7,6 +7,24 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **Replacing a lost next-key kit** (`tools/rf_rotate_keys.py replace-lost-kit --new-kit
+  NEW`; docs/EVIDENCE-BUNDLE-SPEC.md, docs/CONTINUITY.md). The keys in force sign an
+  anchor whose `kit_replacement` commits to a new kit in place of the lost one. It takes
+  effect only after a public wait of 14 to 366 days (`--wait-days`, default 14), and every
+  anchor until then restates it. Until then the lost kit can still rotate past it, which
+  voids it, and a rotation to the new keys is refused. A suite v5 node can take a suite v6
+  kit (`--suite v6`) and upgrade with it once the wait is over. `status` shows a pending
+  replacement, and `prepare` points to `replace-lost-kit` when the committed kit is lost.
+  - `verifier/rf_verify.py`: the same rules for bundles, receipts and consistency proofs
+    (`kit_replacements`), with a warning while a replacement is pending and a note when it
+    took effect or was voided. An anchor dated after the wait verifies only once this
+    computer's clock has passed it too.
+  - **Buyer check 1.5.0**: a `kits` check. `--known-kit-replacements SEQS|none`
+    (PowerShell `-KnownKitReplacements`) fails on any replacement not named. It warns
+    when an independent time-stamp shows that a replacement was made later than its
+    signed time claims, as one backdated to cut its wait would be.
+  - The daily record check fails on any replacement not named in the repository variable
+    `RF_KIT_REPLACEMENTS`.
 - **Signature suite v6: Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s** (`rf.anchor.v6`,
   `rf.evidence.v4`; docs/EVIDENCE-BUNDLE-SPEC.md). Every anchor carries three signatures
   over its hash, and all three must verify: ML-DSA-87 is FIPS 204 at the level CNSA 2.0

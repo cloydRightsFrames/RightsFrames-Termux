@@ -1200,3 +1200,204 @@ def test_the_powershell_script_passes_the_age_limit_on(stamped_github, tsa_servi
     assert proc.returncode == 1, proc.stdout.decode('utf-8', 'replace')
     assert buyer.status()['fresh'] == 'fail'
     assert buyer.report()['next_check'].endswith('-MaxAgeHours 1.5')
+
+
+# ------------------------------------------------------- kit replacements ---
+# tools/rf_rotate_keys.py with the node's clock set to argv[1], as PIN_AT does for pins.
+ROTATE_AT = """
+import runpy, sys
+sys.path.insert(0, '.')
+from core import rf_core
+when = sys.argv.pop(1)
+rf_core._utc_now = lambda: when
+sys.argv[0] = 'tools/rf_rotate_keys.py'
+runpy.run_path('tools/rf_rotate_keys.py', run_name='__main__')
+"""
+
+LOST_KIT = 'replaced the committed next keys (a lost kit)'
+NOT_KNOWN = ("It is not in --known-kit-replacements: if the owner did not make it, whoever did holds "
+             "the node's keys")
+
+
+def _rotate(node: Node, when: dt.datetime | None, *args: str) -> dict:
+    """tools/rf_rotate_keys.py on the node; `when` is the time its clock claims."""
+    tool = ['--data-dir', str(node.data), *args]
+    if when is None:
+        proc = node.python('tools/rf_rotate_keys.py', *tool)
+    else:
+        proc = node.python('-c', ROTATE_AT, _iso(when), *tool)
+    return json.loads(proc.stdout)
+
+
+def _kits(buyer: Buyer) -> dict:
+    return next(c for c in buyer.report()['checks'] if c['name'] == 'kits')
+
+
+def test_without_kit_replacements_the_kits_check_passes_when_asked(buyer):
+    proc = buyer.check('--skip-demo')
+    assert proc.returncode == 0, proc.out
+    assert 'kits' not in buyer.status()  # nothing to report, and nothing was asked
+    proc = buyer.check('--skip-demo', '--known-kit-replacements', 'none')
+    assert proc.returncode == 0, proc.out
+    assert _kits(buyer) == {
+        'name': 'kits', 'status': 'pass', 'details': [],
+        'summary': 'no lost-kit replacement: every rotation is controlled by the next keys committed '
+                   'in advance'}
+    assert buyer.report()['next_check'].endswith(' --known-kit-replacements none')
+    proc = buyer.check('--skip-demo', '--known-kit-replacements', '9, 4')
+    assert proc.returncode == 0, proc.out
+    assert _kits(buyer)['status'] == 'pass'
+    assert _kits(buyer)['summary'].endswith(
+        '; --known-kit-replacements names anchor(s) #4, #9, which no verified proof shows')
+    assert buyer.report()['next_check'].endswith(' --known-kit-replacements 4,9')
+
+
+def test_a_lost_kit_replaced_after_its_wait_verifies_and_must_be_named(tmp_path):
+    """The owner's path: a suite v5 node loses the kit its next keys are committed to,
+    replaces it with a suite v6 kit (anchor 3), waits out the 14 days and upgrades with
+    the new kit (anchor 6). All of it a month ago, so the wait is over by now."""
+    start = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=30)
+
+    def day(count: int) -> dt.datetime:
+        return start + dt.timedelta(days=count)
+
+    node = Node(tmp_path / 'node')
+    node.day(day(0))
+    _rotate(node, None, 'prepare', '--kit', str(tmp_path / 'kit-a'))
+    node.day(day(1))  # anchor 2 commits to kit A
+    shutil.rmtree(tmp_path / 'kit-a')  # and kit A is lost
+    made = _rotate(node, day(2), 'replace-lost-kit', '--new-kit', str(tmp_path / 'kit-b'), '--suite', 'v6')
+    assert made['seq'] == 3 and made['effective_at'] == _iso(day(16))
+    node.day(day(3))  # anchor 4 restates the replacement
+    node.day(day(17))  # anchor 5: the replacement is in effect
+    _rotate(node, day(18), 'upgrade', '--kit', str(tmp_path / 'kit-b'), '--new-kit', str(tmp_path / 'kit-c'))
+    node.day(day(19))  # anchor 7
+    buyer = Buyer(tmp_path, node.bare)
+    effective = _utc_text(day(16))
+
+    proc = buyer.check('--skip-demo')
+    assert proc.returncode == 0, proc.out
+    report = buyer.report()
+    assert report['verdict'] == 'VERIFIED'
+    assert _kits(buyer) == {'name': 'kits', 'status': 'info',
+                            'summary': '1 lost-kit replacement(s) at anchor(s) #3',
+                            'details': [f'anchor #3 {LOST_KIT}: in effect since {effective}']}
+    record = report['record']
+    assert record['kit_replacements'] == [{
+        'seq': 3, 'replaces': made['replaces'], 'next_key_digest': made['next_key_digest'],
+        'effective_at': made['effective_at'], 'status': 'effective'}]
+    assert record['key_rotation_anchors'] == [6]
+    assert record['signature_suites'] == [
+        {'first_anchor': 1, 'last_anchor': 5, 'suite': 'Ed25519 + ML-DSA-65'},
+        {'first_anchor': 7, 'last_anchor': 7, 'suite': 'Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s'}]
+    page = (buyer.out / 'rf-buyer-report.html').read_text(encoding='utf-8')
+    assert 'lost-kit replacement' in page
+    proc.out.encode('ascii')
+
+    # The record check names the replacements the owner made; any other one fails.
+    proc = buyer.check('--skip-demo', '--known-kit-replacements', 'none')
+    assert proc.returncode == 1, proc.out
+    assert buyer.report()['verdict'] == 'FAILED' and _kits(buyer)['status'] == 'fail'
+    assert _kits(buyer)['summary'] == f'anchor #3 {LOST_KIT}: in effect since {effective}. {NOT_KNOWN}'
+    proc = buyer.check('--skip-demo', '--known-kit-replacements', '3')
+    assert proc.returncode == 0, proc.out
+    assert _kits(buyer)['status'] == 'pass'
+    assert _kits(buyer)['summary'] == ('1 lost-kit replacement(s) at anchor(s) #3, each named in '
+                                       '--known-kit-replacements')
+    assert buyer.report()['next_check'].endswith(' --known-kit-replacements 3')
+
+
+def test_a_pending_kit_replacement_warns_and_the_kit_found_in_time_voids_it(tsa_service, tmp_path):
+    """Made now and time-stamped at once: nothing suggests backdating, but until it takes
+    effect the buyer is told that the original kit can still rotate past it."""
+    node = Node(tmp_path / 'node', tsa=tsa_service)
+    node.day()
+    _rotate(node, None, 'prepare', '--kit', str(tmp_path / 'kit-a'))
+    node.day()  # anchor 2 commits to kit A
+    shutil.move(str(tmp_path / 'kit-a'), str(tmp_path / 'drawer'))  # kit A is mislaid
+    made = _rotate(node, None, 'replace-lost-kit', '--new-kit', str(tmp_path / 'kit-b'))
+    assert made['seq'] == 3
+    node.day()  # anchor 4 restates the replacement, and is time-stamped at once
+    buyer = Buyer(tmp_path, node.bare)
+    until = _utc_text(dt.datetime.fromisoformat(made['effective_at'].replace('Z', '+00:00')))
+    pending = (f'anchor #3 {LOST_KIT}: pending until {until}; until then the kit committed before it '
+               'can still rotate the keys, which voids it')
+
+    proc = _stamp_check(buyer, tsa_service[2])
+    assert proc.returncode == 0, proc.out
+    assert buyer.report()['verdict'] == 'VERIFIED'
+    assert _kits(buyer) == {'name': 'kits', 'status': 'warn', 'details': [pending],
+                            'summary': '1 lost-kit replacement(s) at anchor(s) #3, 1 pending'}
+    assert buyer.report()['record']['kit_replacements'][0]['status'] == 'pending'
+    proc = _stamp_check(buyer, tsa_service[2], '--known-kit-replacements', 'none')
+    assert proc.returncode == 1, proc.out
+    assert _kits(buyer)['summary'] == (f'{pending}. {NOT_KNOWN}, and the owner can rotate with the '
+                                       f'original kit until {until}')
+    proc = _stamp_check(buyer, tsa_service[2], '--known-kit-replacements', '3')
+    assert proc.returncode == 0, proc.out
+    assert _kits(buyer)['status'] == 'pass'
+
+    # The kit turns up before the wait is over: rotating with it voids the replacement.
+    _rotate(node, None, 'rotate', '--kit', str(tmp_path / 'drawer'), '--new-kit', str(tmp_path / 'kit-c'))
+    node.day()  # anchor 6
+    proc = _stamp_check(buyer, tsa_service[2], '--known-kit-replacements', '3')
+    assert proc.returncode == 0, proc.out
+    assert _kits(buyer)['status'] == 'pass'
+    assert _kits(buyer)['details'] == [
+        f'anchor #3 {LOST_KIT}: void: the rotation at anchor #5 used the kit committed before it']
+    assert buyer.report()['record']['kit_replacements'][0]['status'] == 'void'
+    assert buyer.report()['record']['key_rotation_anchors'] == [5]
+
+
+@pytest.mark.parametrize('claimed, gap', [(20, 'only after it took effect'),
+                                          (10, 'only 4.0 days before it took effect')])
+def test_a_kit_replacement_backdated_into_an_offline_gap_is_exposed_by_time_stamps(
+        tsa_service, tmp_path, claimed, gap):
+    """The node went quiet, and whoever stole its keys signs a replacement dated back into
+    the gap to cut the wait short. Every proof verifies, and every pinned anchor was
+    time-stamped on time; but the first time-stamp after the replacement is weeks after
+    its signed time."""
+    tsa = tsa_service[0]
+    now = dt.datetime.now(dt.timezone.utc)
+    node = Node(tmp_path / 'node', tsa=tsa_service)
+    try:
+        for index, when in enumerate((now - dt.timedelta(days=28), now - dt.timedelta(days=27))):
+            tsa.clock = lambda when=when: when + dt.timedelta(seconds=90)
+            node.day(when)  # anchor 2 commits to kit A
+            if index == 0:
+                _rotate(node, None, 'prepare', '--kit', str(tmp_path / 'kit-a'))
+    finally:
+        tsa.clock = None
+    _rotate(node, now - dt.timedelta(days=claimed), 'replace-lost-kit', '--new-kit', str(tmp_path / 'kit-b'))
+    node.day()  # anchor 4, time-stamped now
+    buyer = Buyer(tmp_path, node.bare)
+    proc = _stamp_check(buyer, tsa_service[2], '--known-kit-replacements', '3')
+    assert proc.returncode == 0, proc.out
+    assert buyer.report()['verdict'] == 'VERIFIED'
+    kits = _kits(buyer)
+    assert kits['status'] == 'warn'  # even though the owner named it
+    assert buyer.status()['timestamps'] == 'pass'  # each pin was time-stamped when it was signed
+    assert kits['details'][0].startswith('an independent time-stamp confirms the replacement at anchor #3 '
+                                         'existed by ')
+    assert kits['details'][0].endswith(f', {gap}: its signed time, and so its waiting period, may be '
+                                       'backdated')
+
+
+@pytest.mark.parametrize('value', ['', '0', '03', '3;4', 'none,3', '-1', 'three'])
+def test_bad_known_kit_replacements_are_usage_errors(buyer, value):
+    proc = buyer.check('--skip-demo', '--known-kit-replacements', value)
+    assert proc.returncode == 2, proc.out
+    assert '--known-kit-replacements takes anchor numbers separated by commas, or none' in proc.out
+
+
+@pytest.mark.skipif(not SHELLS, reason='needs PowerShell')
+@pytest.mark.parametrize('shell', SHELLS)
+def test_the_powershell_script_passes_the_known_kit_replacements_on(buyer, shell):
+    cmd = [shutil.which(shell), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(PS1),
+           '-Repo', str(buyer.repo), '-OutDir', str(buyer.out), '-Python', sys.executable,
+           '-SkipInstall', '-SkipDemo', '-SkipGitHub', '-NoOpen', '-KnownKitReplacements', 'none']
+    proc = _run(cmd, buyer.env, check=False)
+    out = proc.stdout.decode('utf-8', 'replace') + proc.stderr.decode('utf-8', 'replace')
+    assert proc.returncode == 0, out
+    assert buyer.status()['kits'] == 'pass'
+    assert buyer.report()['next_check'].endswith('-KnownKitReplacements none')

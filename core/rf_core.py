@@ -933,19 +933,6 @@ def next_key_path() -> Path:
     return DATA_DIR / NEXT_KEY_NAME
 
 
-def _commitment_in_force(anchors: list[dict[str, Any]]) -> tuple[str | None, int | None]:
-    """The next-key commitment of the current key period and the anchor that made it."""
-    commitment: str | None = None
-    since: int | None = None
-    for index, anchor in enumerate(anchors, 1):
-        if _rotation.is_rotation(anchor):
-            commitment, since = None, None
-        if anchor.get('schema') in COMMITTING_SCHEMAS and commitment is None \
-                and anchor.get('next_key_digest') is not None:
-            commitment, since = anchor.get('next_key_digest'), index
-    return commitment, since
-
-
 def _record_suite(record: dict[str, Any]) -> _keys.Suite:
     """The key suite of a next-key record or kit manifest: rf.next-key.v2 is suite v6."""
     return _keys.SUITE_V6 if record.get('schema') == NEXT_KEY_SCHEMA_V2 else _keys.SUITE_V5
@@ -996,104 +983,149 @@ def _check_node_keys_sign_newest(anchors: list[dict[str, Any]], key_id: str,
 
 def _next_commitment(anchors: list[dict[str, Any]], key_id: str,
                      pq_signer: tuple[Any, str] | None,
-                     slh_signer: tuple[Any, str] | None = None) -> str | None:
-    """The next_key_digest the new anchor must carry, or None for an anchor without one.
+                     slh_signer: tuple[Any, str] | None = None,
+                     at: str | None = None) -> tuple[str | None, dict[str, Any] | None]:
+    """The next_key_digest a new anchor dated `at` must carry (None for an anchor without
+    one) and the kit replacement it must restate (None if there is none pending).
 
-    Within a key period the commitment is the one its first committing anchor made. A
-    period without one starts committing as soon as next keys are prepared
-    (next_key.json). A suite v6 ledger can commit only to suite v6 keys.
+    Within a key period the commitment is the one its first committing anchor made, or a
+    kit replacement's once that took effect. While a replacement is pending, every anchor
+    commits to its new keys and restates it. A period without a commitment starts
+    committing as soon as next keys are prepared (next_key.json). A suite v6 ledger can
+    commit only to suite v6 keys.
     """
-    commitment, since = _commitment_in_force(anchors)
-    staged = _read_next_key()
-    if commitment is None and staged is not None:
-        if slh_signer is not None and _record_suite(staged) is not _keys.SUITE_V6:
-            raise ValueError(f'{NEXT_KEY_NAME} names suite v5 keys (Ed25519 + ML-DSA-65); a node '
-                             'that signs rf.anchor.v6 cannot rotate back to them: prepare new '
-                             'next keys with --replace')
-        commitment = staged['next_key_digest']
-    elif commitment is not None and staged is not None and staged['next_key_digest'] != commitment:
-        raise ValueError(f'{NEXT_KEY_NAME} names other keys than the next keys committed at '
-                         f'anchor {since}; a key period cannot change its commitment')
+    state = _rotation.commitment_state(anchors, at)
+    pending = state['pending']
+    restate: dict[str, Any] | None = None
+    if pending is not None:
+        commitment = pending['next_key_digest']
+        restate = {'replaced_at': pending['replaced_at'], 'replaces': pending['replaces'],
+                   'effective_at': pending['effective_at']}
+    else:
+        commitment, since = state['commitment'], state['since']
+        staged = _read_next_key()
+        if commitment is None and staged is not None:
+            if slh_signer is not None and _record_suite(staged) is not _keys.SUITE_V6:
+                raise ValueError(f'{NEXT_KEY_NAME} names suite v5 keys (Ed25519 + ML-DSA-65); a '
+                                 'node that signs rf.anchor.v6 cannot rotate back to them: prepare '
+                                 'new next keys with --replace')
+            commitment = staged['next_key_digest']
+        elif commitment is not None and staged is not None and staged['next_key_digest'] != commitment \
+                and state['replaced_at'] is None:  # after a kit replacement, the old record is stale
+            raise ValueError(f'{NEXT_KEY_NAME} names other keys than the next keys committed at '
+                             f'anchor {since}; a key period cannot change its commitment')
     if commitment is None:
-        return None
+        return None, None
     if pq_signer is None:
         raise ValueError('next-key commitments (rf.anchor.v5 and v6) need post-quantum signing')
     if commitment == _rotation.next_key_digest(key_id, pq_signer[1],
                                                slh_signer[1] if slh_signer else None):
         raise ValueError('the prepared next keys are the current keys')
-    return commitment
+    return commitment, restate
 
 
 def create_anchor() -> dict[str, Any]:
-    private, public, key_id = load_or_create_keypair()
+    private, _, key_id = load_or_create_keypair()
     init_db()
-
     with _anchor_lock():
-        # Verify, take the head and build the Merkle leaves from ONE snapshot, so an
-        # entry written (or forged) after verification can never be signed unverified.
-        rows = _ledger_snapshot()
-        ok, reason = _check_chain_rows(rows)
-        if not ok:
-            raise ValueError(f'ledger verification failed: {reason}')
-        row = (rows[-1][0], rows[-1][5]) if rows else None
+        return _append_anchor(private, key_id, _read_anchors())
 
-        anchors = _read_anchors()
-        created_at = _utc_now()
-        _check_extends_newest_anchor(rows, anchors, created_at)
-        pq_signer = _select_pq_signer(anchors)
-        slh_signer = _select_slh_signer(pq_signer)
-        _check_node_keys_sign_newest(anchors, key_id, pq_signer, slh_signer)
-        commitment = _next_commitment(anchors, key_id, pq_signer, slh_signer)
-        previous_anchor_hash = (
-            anchors[-1]['anchor_hash'] if anchors else '0' * 64
-        )
 
-        last_id = int(row[0]) if row else 0
-        head_hash = str(row[1]) if row else '0' * 64
+def _append_anchor(private: Any, key_id: str, anchors: list[dict[str, Any]],
+                   replacement: tuple[str, dt.timedelta] | None = None) -> dict[str, Any]:
+    """Sign and append the next anchor after `anchors`; the caller holds the anchor lock.
 
-        sequence = len(anchors) + 1
+    `replacement` = (next_key_digest, wait) makes it the anchor of a kit replacement: it
+    commits to `next_key_digest`, which replaces the commitment in force once `wait` has
+    passed (replace_lost_kit). An anchor that restates a pending replacement, or makes
+    one, is checked against the key-period rules before it is written.
+    """
+    # Verify, take the head and build the Merkle leaves from ONE snapshot, so an
+    # entry written (or forged) after verification can never be signed unverified.
+    rows = _ledger_snapshot()
+    ok, reason = _check_chain_rows(rows)
+    if not ok:
+        raise ValueError(f'ledger verification failed: {reason}')
+    row = (rows[-1][0], rows[-1][5]) if rows else None
 
-        core = {
-            'schema': ANCHOR_SCHEMA_V2,
-            'seq': sequence,
-            'created_at': created_at,
-            'ledger_count': last_id,
-            'ledger_head': head_hash,
-            'prev_anchor_hash': previous_anchor_hash,
-            'key_id': key_id,
-        }
-        if pq_signer is not None:
-            core['schema'] = ANCHOR_SCHEMA_V5 if commitment else ANCHOR_SCHEMA_V4
-            core['pq_key_id'] = pq_signer[1]
-            core['merkle_root'] = _merkle.merkle_root(str(item[5]) for item in rows)
-            if commitment:
-                core['next_key_digest'] = commitment
-            if slh_signer is not None:
-                # Suite v6: every v6 anchor carries next_key_digest, null until a commitment.
-                core['schema'] = ANCHOR_SCHEMA_V6
-                core['next_key_digest'] = commitment
-                core['slh_key_id'] = slh_signer[1]
+    created_at = _utc_now()
+    _check_extends_newest_anchor(rows, anchors, created_at)
+    pq_signer = _select_pq_signer(anchors)
+    slh_signer = _select_slh_signer(pq_signer)
+    _check_node_keys_sign_newest(anchors, key_id, pq_signer, slh_signer)
+    commitment, kit_replacement = _next_commitment(anchors, key_id, pq_signer, slh_signer,
+                                                   created_at)
+    previous_anchor_hash = (
+        anchors[-1]['anchor_hash'] if anchors else '0' * 64
+    )
 
-        anchor_hash = _canonical_anchor_hash(core)
-        signed = anchor_hash.encode('ascii')
-        signature = private.sign(signed)
+    last_id = int(row[0]) if row else 0
+    head_hash = str(row[1]) if row else '0' * 64
 
-        anchor = {
-            **core,
-            'anchor_hash': anchor_hash,
-            'signature': base64.b64encode(signature).decode('ascii'),
-        }
-        if pq_signer is not None:
-            pq_signature = pq_signer[0].sign(signed, PQ_CONTEXTS[core['schema']])
-            anchor['pq_signature'] = base64.b64encode(pq_signature).decode('ascii')
+    sequence = len(anchors) + 1
+    if replacement is not None:
+        replaced = _rotation.commitment_state(anchors, created_at)['commitment']
+        if kit_replacement is not None or replaced is None or commitment != replaced:
+            raise ValueError('a kit replacement needs next keys committed by an anchor and no '
+                             'other replacement pending')
+        new_digest, wait = replacement
+        effective = _rotation.parse_time(created_at)
+        if effective is None:
+            raise ValueError(f'the system clock gave a malformed time ({created_at})')
+        kit_replacement = {'replaced_at': sequence, 'replaces': replaced,
+                           'effective_at': _rotation.format_time(effective + wait)}
+        commitment = new_digest
+
+    core = {
+        'schema': ANCHOR_SCHEMA_V2,
+        'seq': sequence,
+        'created_at': created_at,
+        'ledger_count': last_id,
+        'ledger_head': head_hash,
+        'prev_anchor_hash': previous_anchor_hash,
+        'key_id': key_id,
+    }
+    if pq_signer is not None:
+        core['schema'] = ANCHOR_SCHEMA_V5 if commitment else ANCHOR_SCHEMA_V4
+        core['pq_key_id'] = pq_signer[1]
+        core['merkle_root'] = _merkle.merkle_root(str(item[5]) for item in rows)
+        if commitment:
+            core['next_key_digest'] = commitment
         if slh_signer is not None:
-            # Hedged SLH-DSA, verified before it is returned (or by the signer command's caller).
-            slh_signature = slh_signer[0].sign(signed, SLH_CONTEXT)
-            anchor['slh_signature'] = base64.b64encode(slh_signature).decode('ascii')
+            # Suite v6: every v6 anchor carries next_key_digest, null until a commitment.
+            core['schema'] = ANCHOR_SCHEMA_V6
+            core['next_key_digest'] = commitment
+            core['slh_key_id'] = slh_signer[1]
+        if kit_replacement is not None:
+            core[_rotation.KIT_REPLACEMENT] = kit_replacement
 
-        _append_anchor_line(anchor)
+    anchor_hash = _canonical_anchor_hash(core)
+    signed = anchor_hash.encode('ascii')
+    signature = private.sign(signed)
 
-        return anchor
+    anchor = {
+        **core,
+        'anchor_hash': anchor_hash,
+        'signature': base64.b64encode(signature).decode('ascii'),
+    }
+    if pq_signer is not None:
+        pq_signature = pq_signer[0].sign(signed, PQ_CONTEXTS[core['schema']])
+        anchor['pq_signature'] = base64.b64encode(pq_signature).decode('ascii')
+    if slh_signer is not None:
+        # Hedged SLH-DSA, verified before it is returned (or by the signer command's caller).
+        slh_signature = slh_signer[0].sign(signed, SLH_CONTEXT)
+        anchor['slh_signature'] = base64.b64encode(slh_signature).decode('ascii')
+    if kit_replacement is not None:
+        # Never write an anchor the key-period rules (and so every verifier) would refuse.
+        periods = _rotation.KeyPeriods.for_log(anchors, key_id, core['pq_key_id'],
+                                               core.get('slh_key_id'))
+        for index, item in enumerate(anchors + [anchor], 1):
+            periods.anchor(item, index)
+            periods.signed(item.get('schema') in HYBRID_SCHEMAS)
+
+    _append_anchor_line(anchor)
+
+    return anchor
 
 
 def verify_anchors() -> tuple[bool, str]:
@@ -1165,7 +1197,10 @@ def _anchor_fields(anchor: dict[str, Any]) -> tuple[tuple[str, ...], set[str]]:
     if schema in COMMITTING_SCHEMAS:
         v6 = schema == ANCHOR_SCHEMA_V6
         rotating = 'rotation' in anchor
-        return ((ANCHOR_CORE_V6 if v6 else ANCHOR_CORE_V5) + (('rotation',) if rotating else ()),
+        # A kit replacement is checked by the key-period rules (rf_rotation.kit_replacement_of).
+        replacing = _rotation.KIT_REPLACEMENT in anchor
+        return ((ANCHOR_CORE_V6 if v6 else ANCHOR_CORE_V5) + (('rotation',) if rotating else ())
+                + ((_rotation.KIT_REPLACEMENT,) if replacing else ()),
                 {'anchor_hash', 'signature', 'pq_signature'} | ({'slh_signature'} if v6 else set())
                 | set(_rotation.rotation_signature_fields(anchor)))
     if schema == ANCHOR_SCHEMA_V4:
@@ -1746,10 +1781,15 @@ def prepare_next_keys(kit_dir: str | Path, replace: bool = False,
                          '(Ed25519 + ML-DSA-65)')
     with _anchor_lock():
         anchors = _read_anchors()
-        commitment, since = _commitment_in_force(anchors)
-        if commitment is not None:
-            raise ValueError(f'the next keys were committed at anchor {since}; rotate to them '
-                             '(tools/rf_rotate_keys.py rotate) instead of preparing others')
+        state = _rotation.commitment_state(anchors, _utc_now())
+        if state['pending'] is not None:
+            raise ValueError(f'the kit replacement made at anchor {state["pending"]["replaced_at"]} '
+                             f'is pending until {state["pending"]["effective_at"]}; its kit is the '
+                             'next one, so there is nothing to prepare')
+        if state['commitment'] is not None:
+            raise ValueError(f'the next keys were committed at anchor {state["since"]}; rotate to '
+                             'them (tools/rf_rotate_keys.py rotate) instead of preparing others. If '
+                             'their kit is lost, replace it: tools/rf_rotate_keys.py replace-lost-kit')
         staged = _read_next_key()
         if staged is not None and not replace:
             raise ValueError(f'next keys {staged["key_id"]} are already prepared; no anchor has '
@@ -1757,6 +1797,70 @@ def prepare_next_keys(kit_dir: str | Path, replace: bool = False,
         record = _generate_kit(kit_dir, device_roles, forbidden=_used_key_ids(anchors), suite=target)
         _write_text_atomic(next_key_path(), _canonical_json(record) + '\n', 0o600)
     return {'status': 'prepared', 'kit': str(_kit_directory(kit_dir)), 'suite': target.name, **record}
+
+
+def replace_lost_kit(new_kit_dir: str | Path, device_roles: Any = (), suite: str | None = None,
+                     wait_days: int = _rotation.KIT_REPLACEMENT_MIN_DAYS) -> dict[str, Any]:
+    """Replace a lost next-key kit with a new kit in `new_kit_dir`, after a public wait.
+
+    For when the kit the key period committed to is lost, so no rotation can follow. The
+    keys in force sign an anchor that carries a kit replacement: the commitment it
+    replaces and when it takes effect, `wait_days` (14 to 366) from now. That anchor
+    commits to the new kit, and every anchor until then restates the replacement, so
+    the record shows it all the time. Until then the lost kit, if found, can still rotate
+    the keys, which voids the replacement, and a rotation to the new kit is refused; from
+    then on the new kit is the committed one. Whoever steals the node's keys could make
+    a replacement too, so the daily record check alarms on any it was not told about
+    (RF_KIT_REPLACEMENTS), and the owner then rotates with the original kit in time.
+
+    `suite`: the new kit's suite, the node's own by default (a suite v5 node may choose
+    v6; the rotation to the new kit then moves its ledger to rf.anchor.v6). Keys of the
+    roles in `device_roles` stay in a device (see _generate_kit). Move the new kit off
+    the node once it is written.
+    """
+    _secure_directory()
+    low, high = _rotation.KIT_REPLACEMENT_MIN_DAYS, _rotation.KIT_REPLACEMENT_MAX_DAYS
+    if isinstance(wait_days, bool) or not isinstance(wait_days, int) or not low <= wait_days <= high:
+        raise ValueError(f'the waiting period must be {low} to {high} days')
+    current = node_suite()
+    target = _suite_named(suite, current)
+    if current is _keys.SUITE_V6 and target is _keys.SUITE_V5:
+        raise ValueError('the node signs rf.anchor.v6, which never rotates back to suite v5 keys '
+                         '(Ed25519 + ML-DSA-65)')
+    private, _, key_id = load_or_create_keypair()
+    init_db()
+    with _anchor_lock():
+        anchors = _read_anchors()
+        if not anchors:
+            raise ValueError('the ledger has no anchors yet, so no next keys are committed')
+        ok, reason = _verify_anchor_records(anchors, key_id)
+        if not ok:
+            raise ValueError(f'refusing to replace the next keys of a ledger that does not verify: '
+                             f'{reason}')
+        state = _rotation.commitment_state(anchors, _utc_now())
+        pending = state['pending']
+        if pending is not None:
+            raise ValueError(f'the kit replacement made at anchor {pending["replaced_at"]} is pending '
+                             f'until {pending["effective_at"]}; one replacement can be pending at a time')
+        if state['commitment'] is None:
+            raise ValueError('no anchor has committed to next keys yet, so there is no kit to replace: '
+                             'prepare next keys instead (tools/rf_rotate_keys.py prepare, with '
+                             '--replace if some are prepared)')
+        record = _generate_kit(new_kit_dir, device_roles, forbidden=_used_key_ids(anchors), suite=target)
+        try:
+            anchor = _append_anchor(private, key_id, anchors,
+                                    (record['next_key_digest'], dt.timedelta(days=wait_days)))
+        except BaseException:
+            _discard_kit(new_kit_dir, record)
+            raise
+        next_key_path().unlink(missing_ok=True)  # names the lost kit; the log holds both commitments
+    made = anchor[_rotation.KIT_REPLACEMENT]
+    return {'status': 'replacement pending', 'seq': anchor['seq'], 'anchor_hash': anchor['anchor_hash'],
+            'replaces': made['replaces'], 'next_key_digest': record['next_key_digest'],
+            'effective_at': made['effective_at'], 'new_kit': str(_kit_directory(new_kit_dir)),
+            'new_kit_suite': target.name, 'new_key_id': record['key_id'],
+            'new_pq_key_id': record['pq_key_id'], 'new_slh_key_id': record.get('slh_key_id'),
+            'new_kit_custody': record['custody']}
 
 
 def _b64(raw: bytes) -> str:
@@ -1823,10 +1927,15 @@ def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
         for index, anchor in enumerate(anchors, 1):
             periods.anchor(anchor, index)
             periods.signed(anchor.get('schema') in HYBRID_SCHEMAS)
+        created_at = _utc_now()
+        periods.settle(created_at, len(anchors) + 1)  # a kit replacement whose wait has passed
         if newest.get('schema') not in HYBRID_SCHEMAS:
             raise ValueError('the newest anchor has no post-quantum signature; create a hybrid anchor first')
         if any(key_id in periods.used for key_id in kit_ids if key_id):
             raise ValueError('the kit holds a key this ledger has used before')
+        if periods.pending is not None and kit['next_key_digest'] == periods.pending['digest']:
+            raise ValueError(f'the kit is the replacement made at anchor {periods.pending["replaced_at"]}; '
+                             f'it can be used from {periods.pending["effective_at"]}')
         if periods.commitment is not None and kit['next_key_digest'] != periods.commitment:
             raise ValueError(f'the kit is not the key pair committed at anchor {periods.committed_at}; '
                              'rotate to the committed kit')
@@ -1854,7 +1963,6 @@ def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
         ok, reason = _check_chain_rows(rows)
         if not ok:
             raise ValueError(f'ledger verification failed: {reason}')
-        created_at = _utc_now()
         _check_extends_newest_anchor(rows, anchors, created_at)
         following = _generate_kit(new_kit_dir, new_device_roles,
                                   forbidden=set(periods.used) | {i for i in kit_ids if i},
@@ -1897,6 +2005,7 @@ def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
                 if current_slh is not None:
                     anchor[_rotation.ROTATION_SLH_SIGNATURE] = _b64(
                         current_slh.sign(signed, _rotation.ROTATION_CONTEXT))
+            voided = periods.pending['replaced_at'] if periods.pending is not None else None
             periods.anchor(anchor, core['seq'])  # self-check against the rotation rules
         except BaseException:
             _discard_kit(new_kit_dir, following)
@@ -1912,7 +2021,9 @@ def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
             'next_key_digest': following['next_key_digest'], 'new_kit': str(_kit_directory(new_kit_dir)),
             'new_kit_suite': following_suite.name,
             'custody': kit['custody'], 'new_kit_custody': following['custody'],
-            'notes': _custody_notes(kit, current_suite)}
+            'notes': _custody_notes(kit, current_suite) + ([
+                f'the kit replacement made at anchor {voided} is void: this rotation used the kit '
+                'committed before it'] if voided is not None else [])}
 
 
 def _remove_bridge(bridge: Path, kit: dict[str, Any]) -> None:
@@ -1968,7 +2079,8 @@ def upgrade_keys(kit_dir: str | Path | None, new_kit_dir: str | Path,
     if node_suite() is _keys.SUITE_V6:
         raise ValueError('the node already signs rf.anchor.v6 with suite v6 keys; rotate them '
                          'with tools/rf_rotate_keys.py rotate')
-    commitment, since = _commitment_in_force(anchors)
+    state = _rotation.commitment_state(anchors, _utc_now())
+    commitment, since, pending = state['commitment'], state['since'], state['pending']
     if bridge_kit is not None and commitment != bridge_kit['next_key_digest']:
         # Left by a first step interrupted before its anchor: nothing commits to it.
         _remove_bridge(bridge, bridge_kit)
@@ -1984,6 +2096,10 @@ def upgrade_keys(kit_dir: str | Path | None, new_kit_dir: str | Path,
             if kit_dir is None:
                 raise ValueError(f'the next keys were committed at anchor {since}: give their kit (--kit)')
             kit = _read_kit(kit_dir)
+            if pending is not None and kit['next_key_digest'] == pending['next_key_digest']:
+                raise ValueError(f'{kit["path"]} is the replacement kit made at anchor '
+                                 f'{pending["replaced_at"]}; it can be used from '
+                                 f'{pending["effective_at"]}')
             if kit['next_key_digest'] != commitment:
                 raise ValueError(f'{kit["path"]} is not the kit committed at anchor {since}')
             if kit['suite'] is _keys.SUITE_V6:
@@ -2009,7 +2125,8 @@ def key_status() -> dict[str, Any]:
     """Public key-rotation status: keys in force, the commitment, rotations so far."""
     anchors = _read_anchors()
     _, node_key_id, node_pq, node_slh = _node_public_ids()
-    commitment, since = _commitment_in_force(anchors)
+    state = _rotation.commitment_state(anchors, _utc_now())
+    commitment, since = state['commitment'], state['since']
     staged = _read_next_key()
     rotations = []
     for index, anchor in enumerate(anchors, 1):
@@ -2030,7 +2147,9 @@ def key_status() -> dict[str, Any]:
             'prepared_next_suite': _record_suite(staged).name if staged else None,
             'prepared_next_custody': staged.get('custody') if staged else None,
             'rotations': rotations, 'install_pending': pending,
-            'upgrade_in_progress': (DATA_DIR / BRIDGE_KIT_NAME / KIT_MANIFEST_NAME).exists()}
+            'upgrade_in_progress': (DATA_DIR / BRIDGE_KIT_NAME / KIT_MANIFEST_NAME).exists(),
+            # A replacement of a lost kit waiting for its effective_at, and every one so far.
+            'kit_replacement_pending': state['pending'], 'kit_replacements': state['replacements']}
 
 
 def repair_anchor_log() -> dict[str, Any]:

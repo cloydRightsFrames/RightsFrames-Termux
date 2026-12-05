@@ -37,6 +37,14 @@ that:
            all). A witness cosigns only extensions of what it cosigned before, so
            the node cannot show anyone a different history with their cosignatures
            (docs/WITNESSING.md)
+  kits     replacements of a lost next-key kit the proofs show: a key period's keys
+           may commit to a new kit in place of the one committed in advance, which
+           takes effect only after a public wait of at least 14 days, while the old
+           kit can still rotate past it. Whoever steals the node's keys could make
+           one, so with --known-kit-replacements SEQS (or none) any replacement not
+           named fails the check: the owner then has until it takes effect to rotate
+           with the original kit. Also warns when an independent time-stamp confirms
+           a replacement for less of its waiting period than its signed time claims
   fresh    (with --max-age-hours H) the newest signed anchor is at most H hours old,
            and so is the newest independent time-stamp of an anchor: the node is
            still publishing, and an authority still confirms it. This is an alarm
@@ -62,7 +70,7 @@ sets up Python and runs this.
     python tools/rf_buyer_check.py [--since COMMIT] [--skip-demo] [--skip-github]
         [--no-fetch] [--repo DIR] [--remote NAME] [--branch NAME] [--tsa-roots PEM]
         [--witness VKEY ...] [--witness-quorum N] [--max-age-hours H] [--pq-only]
-        [--out-dir DIR] [--json]
+        [--known-kit-replacements SEQS|none] [--out-dir DIR] [--json]
 
 Verdict: VERIFIED, FAILED (a check failed: the record does not verify or, with
 --max-age-hours, is out of date), or NOTHING TO VERIFY YET (no check failed, but no
@@ -88,7 +96,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-TOOL_VERSION = '1.4.0'
+TOOL_VERSION = '1.5.0'
 REPORT_SCHEMA = 'rf.buyer-check.v1'
 ROOT = Path(__file__).resolve().parents[1]
 PINS_NAME = 'node-pins.jsonl'
@@ -104,6 +112,12 @@ PLAIN_ARGUMENT = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/:+=-]*\Z')
 ON_TIME = dt.timedelta(hours=1)
 # How far the node's clock may run ahead of a time-stamping authority's.
 CLOCK_SKEW = dt.timedelta(minutes=5)
+# A kit replacement's shortest waiting period (rf_rotation), and how much less of it an
+# independent time-stamp may confirm before the check warns: a day, the time between
+# two daily runs, so the first time-stamped anchor after the replacement can be a day late.
+KIT_REPLACEMENT_MIN = dt.timedelta(days=14)
+KIT_WAIT_SLACK = dt.timedelta(days=1)
+KNOWN_KITS = re.compile(r'^(none|[1-9][0-9]{0,8}([ ,]+[1-9][0-9]{0,8})*)\Z')
 # The largest --max-age-hours (about eleven years); a timedelta cannot hold any amount.
 MAX_AGE_LIMIT = 100_000
 HEX64 = re.compile(r'^[0-9a-f]{64}\Z')
@@ -370,8 +384,9 @@ def check_pins(blob: bytes, report: Report) -> list[dict[str, Any]]:
 
 
 def check_proofs(git: Git, verifier, proofs: dict[str, str], pins: list[dict[str, Any]],
-                 report: Report) -> dict[tuple[int, int], dict[str, Any]]:
-    """Verify every published proof pinned to both of its anchors."""
+                 report: Report, now: dt.datetime | None = None) -> dict[tuple[int, int], dict[str, Any]]:
+    """Verify every published proof pinned to both of its anchors; `now` is the time kit
+    replacements' waiting periods are held to (default: this computer's clock)."""
     by_seq = {p['seq']: p for p in pins}
     verified: dict[tuple[int, int], dict[str, Any]] = {}
     problems: list[str] = []
@@ -390,7 +405,8 @@ def check_proofs(git: Git, verifier, proofs: dict[str, str], pins: list[dict[str
             path.write_bytes(blobs[proofs[name]])
             try:
                 result = verifier.verify_consistency(
-                    str(path), pin_anchors=[(a, by_seq[a]['anchor_hash']), (b, by_seq[b]['anchor_hash'])])
+                    str(path), pin_anchors=[(a, by_seq[a]['anchor_hash']), (b, by_seq[b]['anchor_hash'])],
+                    now=None if now is None else int(now.timestamp()))
                 if (result['first_anchor_seq'], result['second_anchor_seq']) != (a, b):
                     raise verifier.VerificationError(
                         f"proves anchors {result['first_anchor_seq']} to {result['second_anchor_seq']}")
@@ -417,7 +433,8 @@ def check_proofs(git: Git, verifier, proofs: dict[str, str], pins: list[dict[str
                 'first_created_at': first['created_at'], 'second_created_at': second['created_at'],
                 'first_tree_size': result['first_tree_size'],
                 'second_tree_size': result['second_tree_size'],
-                'appended_entries': result['appended_entries']}
+                'appended_entries': result['appended_entries'],
+                'kit_replacements': result.get('kit_replacements', [])}
     if problems:
         report.add('proofs', 'fail', problems[0], problems[1:])
     elif not proofs:
@@ -651,6 +668,79 @@ def check_timestamps(git: Git, ts_verifier, roots, tokens: dict[str, str], pins:
                f'{len(on_time)} anchor time(s) independently confirmed')
     report.add('timestamps', 'warn' if warnings else 'pass', summary, warnings + details)
     return stamped
+
+
+def _known_kits(text: str) -> set[int]:
+    """--known-kit-replacements: 'none', or anchor numbers separated by commas or spaces."""
+    return set() if text.strip() == 'none' else {int(item) for item in re.split(r'[ ,]+', text.strip())}
+
+
+def check_kit_replacements(verified: dict[tuple[int, int], dict[str, Any]],
+                           stamped: dict[int, dict[str, Any]], known: set[int] | None,
+                           record: dict[str, Any], report: Report) -> None:
+    """The replacements of a lost next-key kit that the verified proofs show.
+
+    A replacement lets the keys in force commit to a new kit in place of the one
+    committed in advance, after a public wait (rf_rotation). The proofs hold it to
+    its rules; this says what it means. With `known`, any replacement not in it fails:
+    if the owner did not make it, whoever did holds the node's keys, and the owner can
+    rotate with the original kit until it takes effect. Without, a pending one warns.
+    Independent time-stamps bound when it existed: one confirmed for much less of its
+    waiting period than its signed time claims may be backdated, which warns.
+    """
+    merged: dict[int, dict[str, Any]] = {}
+    for _, info in sorted(verified.items()):
+        for entry in info.get('kit_replacements', []):
+            seen = merged.setdefault(entry['seq'], dict(entry))
+            if entry['status'] != 'pending':
+                seen.update(entry)  # a later proof shows how it ended
+    if not merged:
+        if known is not None:
+            extra = (f'; --known-kit-replacements names anchor(s) {_span(sorted(known))}, which no '
+                     'verified proof shows' if known else '')
+            report.add('kits', 'pass', 'no lost-kit replacement: every rotation is controlled by the '
+                       f'next keys committed in advance{extra}')
+        return
+    stamps = sorted((seq, entry['time']) for seq, entry in stamped.items())
+    problems, warnings, lines = [], [], []
+    for seq, entry in sorted(merged.items()):
+        effective = _time(entry['effective_at'])
+        if entry['status'] == 'pending':
+            state = (f'pending until {_utc_text(effective)}; until then the kit committed before it '
+                     'can still rotate the keys, which voids it')
+        elif entry['status'] == 'effective':
+            state = f'in effect since {_utc_text(effective)}' + (
+                f', its keys installed by the rotation at anchor #{entry["used_at"]}'
+                if 'used_at' in entry else '')
+        else:
+            state = f'void: the rotation at anchor #{entry["voided_at"]} used the kit committed before it'
+        line = f'anchor #{seq} replaced the committed next keys (a lost kit): {state}'
+        confirmed = min((when for stamp_seq, when in stamps if stamp_seq >= seq), default=None)
+        if confirmed is not None and effective - confirmed < KIT_REPLACEMENT_MIN - KIT_WAIT_SLACK:
+            gap = (f'only {_duration(effective - confirmed)} before it took effect' if confirmed < effective
+                   else 'only after it took effect')
+            warnings.append(f'an independent time-stamp confirms the replacement at anchor #{seq} existed '
+                            f'by {_utc_text(confirmed)}, {gap}: its signed time, and so its waiting '
+                            'period, may be backdated')
+        if known is not None and seq not in known:
+            problems.append(f'{line}. It is not in --known-kit-replacements: if the owner did not make '
+                            'it, whoever did holds the node\'s keys'
+                            + (f', and the owner can rotate with the original kit until '
+                               f'{_utc_text(effective)}' if entry['status'] == 'pending' else ''))
+        else:
+            lines.append(line)
+    record['kit_replacements'] = [merged[seq] for seq in sorted(merged)]
+    pending = [seq for seq, entry in merged.items() if entry['status'] == 'pending']
+    summary = (f'{len(merged)} lost-kit replacement(s) at anchor(s) {_span(sorted(merged))}'
+               + (f', {len(pending)} pending' if pending else ''))
+    if problems:
+        report.add('kits', 'fail', problems[0], problems[1:] + warnings + lines)
+    elif warnings or (known is None and pending):
+        report.add('kits', 'warn', summary, warnings + lines)
+    elif known is None:
+        report.add('kits', 'info', summary, lines)
+    else:
+        report.add('kits', 'pass', f'{summary}, each named in --known-kit-replacements', lines)
 
 
 def check_fresh(verified: dict[tuple[int, int], dict[str, Any]], stamped: dict[int, dict[str, Any]],
@@ -1157,6 +1247,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--pq-only', action='store_true',
                         help='count only post-quantum evidence: time-stamps and witness cosignatures, '
                         'which rest on classical signatures, are shown but can only fail the check')
+    parser.add_argument('--known-kit-replacements', metavar='SEQS|none',
+                        help='the lost-kit replacements you know the owner made, as anchor numbers '
+                        '(comma-separated), or none: any other replacement fails the check')
     parser.add_argument('--now', help=argparse.SUPPRESS)  # tests: the time to judge freshness at
     parser.add_argument('--out-dir', help='report directory (default: <repo>/.rf-buyer-check)')
     parser.add_argument('--json', action='store_true', help='print the JSON report instead of a summary')
@@ -1172,6 +1265,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.max_age_hours is not None and not (math.isfinite(args.max_age_hours)
                                                and 0 < args.max_age_hours <= MAX_AGE_LIMIT):
         parser.error(f'--max-age-hours takes a number of hours above 0 and at most {MAX_AGE_LIMIT}')
+    known_kits = None
+    if args.known_kit_replacements is not None:
+        if not KNOWN_KITS.match(args.known_kit_replacements.strip()):
+            parser.error('--known-kit-replacements takes anchor numbers separated by commas, or none')
+        known_kits = _known_kits(args.known_kit_replacements)
     now = dt.datetime.now(dt.timezone.utc)
     if args.now is not None:
         try:
@@ -1200,11 +1298,12 @@ def main(argv: list[str] | None = None) -> int:
         tip = fetch(git, args.remote, args.branch, report, args.no_fetch)
         history = check_history(git, tip, args.since, report)
         pins = check_pins(history['pins_blob'], report)
-        verified = check_proofs(git, verifier, history['proofs'], pins, report)
+        verified = check_proofs(git, verifier, history['proofs'], pins, report, now)
         record = check_chain(pins, verified, report)
         stamped = check_timestamps(git, ts_verifier, tsa_roots, history['timestamps'], pins, record, report)
         check_witnesses(git, witness, history['checkpoints'], pins, trusted, args.witness_quorum,
                         record, report)
+        check_kit_replacements(verified, stamped, known_kits, record, report)
         check_fresh(verified, stamped, args.max_age_hours, now, record, report)
         if not args.skip_github and not args.no_fetch:
             check_github(git, args.remote, args.branch, report)
@@ -1233,6 +1332,8 @@ def main(argv: list[str] | None = None) -> int:
             rerun += ['-MaxAgeHours', f'{args.max_age_hours:g}']
         if args.pq_only:
             rerun.append('-PqOnly')
+        if known_kits is not None:
+            rerun += ['-KnownKitReplacements', ','.join(map(str, sorted(known_kits))) or 'none']
     else:
         for key in plain:
             rerun += ['--witness', key]
@@ -1242,6 +1343,8 @@ def main(argv: list[str] | None = None) -> int:
             rerun += ['--max-age-hours', f'{args.max_age_hours:g}']
         if args.pq_only:
             rerun.append('--pq-only')
+        if known_kits is not None:
+            rerun += ['--known-kit-replacements', ','.join(map(str, sorted(known_kits))) or 'none']
     data = {
         'schema': REPORT_SCHEMA, 'tool_version': TOOL_VERSION,
         'generated_at': _utc_text(now),

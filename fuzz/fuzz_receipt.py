@@ -56,13 +56,15 @@ def _realign(doc: Any, _rng: random.Random) -> None:
 
 
 def _genuine_ledger(doc: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The genuine ledger (plain, or upgraded to rf.anchor.v6) whose anchor the receipt shows."""
+    """The genuine ledger (plain, upgraded to rf.anchor.v6, or with a replaced kit) whose
+    anchor the receipt shows."""
     anchor = doc.get('anchor') if isinstance(doc, dict) else None
     seq = anchor.get('seq') if isinstance(anchor, dict) else None
-    anchors = WORLD.upgraded_anchors
-    if isinstance(seq, int) and not isinstance(seq, bool) and 1 <= seq <= len(anchors) \
-            and _harness.exact(anchor) == _harness.exact(anchors[seq - 1]):
-        return anchors, WORLD.upgraded_entries
+    for anchors, entries in ((WORLD.upgraded_anchors, WORLD.upgraded_entries),
+                             (WORLD.replaced_anchors, WORLD.replaced_entries)):
+        if isinstance(seq, int) and not isinstance(seq, bool) and 1 <= seq <= len(anchors) \
+                and _harness.exact(anchor) == _harness.exact(anchors[seq - 1]):
+            return anchors, entries
     return WORLD.anchors, WORLD.entries  # anchor_at reports any other anchor as a forgery
 
 
@@ -87,5 +89,6 @@ def test_one_input(data: bytes) -> None:
 
 
 if __name__ == '__main__':
-    _harness.run(test_one_input, [_harness.dumps(receipt) for receipt in WORLD.receipts + WORLD.upgraded_receipts],
+    _harness.run(test_one_input, [_harness.dumps(receipt) for receipt in
+                                  WORLD.receipts + WORLD.upgraded_receipts + WORLD.replaced_receipts],
                  _harness.JsonMutator(fixups=(_rehash_entry, _rehash_anchor, _realign)))

@@ -8,7 +8,9 @@
 #                                 record that the last successful run verified (nothing
 #                                 on a first run)
 #   record-check.sh check         runs the buyer check: --since that commit, with an age
-#                                 limit, and with the witnesses named in WITNESS_KEYS
+#                                 limit, with the witnesses named in WITNESS_KEYS, and
+#                                 failing on any lost-kit replacement not named in
+#                                 KIT_REPLACEMENTS
 #   record-check.sh branch-rules  fails unless GitHub refuses deleting the branch and
 #                                 force-pushing to it
 #
@@ -23,6 +25,9 @@
 #   WITNESS_KEYS       verifier keys of the witnesses to require, separated by spaces or
 #                      new lines; take them from the witness operators, never the node
 #   WITNESS_QUORUM     how many of those witnesses must have cosigned (default: all)
+#   KIT_REPLACEMENTS   the anchors of the lost-kit replacements the owner made, separated
+#                      by commas (default: none). Any other replacement fails the check:
+#                      if the owner did not make it, the node's keys are stolen.
 #   PYTHON             the Python to run the check with (default python)
 # GitHub Actions sets GITHUB_REPOSITORY, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY and
 # RUNNER_TEMP; the workflow sets GH_TOKEN and DEFAULT_BRANCH.
@@ -132,6 +137,7 @@ check() {
   read -r -d '' -a keys <<<"${WITNESS_KEYS:-}" || true
   for key in "${keys[@]}"; do args+=(--witness "$key"); done
   if [[ -n ${WITNESS_QUORUM:-} ]]; then args+=(--witness-quorum "$WITNESS_QUORUM"); fi
+  args+=(--known-kit-replacements "${KIT_REPLACEMENTS:-none}")
   mkdir -p "$OUT_DIR"
   "$PYTHON" "$TOOL" "${args[@]}" >"$OUT_DIR/summary.txt" 2>&1 || rc=$?
   cat "$OUT_DIR/summary.txt"

@@ -62,7 +62,8 @@ Each step keeps working without the maintainer or GitHub.
    checks the node's record, not the fork's copy, and GitHub emails you when it
    fails, goes stale, or GitHub stops refusing a rewrite of the branch. Your runs keep
    their own reports, so your `--since` chain does not depend on the maintainer's
-   account.
+   account. It also fails when the record replaces a lost next-key kit: see
+   [If the next-key kit is lost](#if-the-next-key-kit-is-lost).
 
 4. **Run a witness, or have your auditor run one.** `verifier/rf_witness.py` keeps
    the newest checkpoint of the node's anchor log that it cosigned, on your machine.
@@ -80,7 +81,7 @@ Losing the phone that runs the node must not lose the record.
 |---|---|---|
 | Sealed signing keys and data directory | The node, plus a backup off the phone | Rebuilding the node on a new device |
 | Key passphrase | Off the phone, in two places | Opening the sealed keys and checkpoint key |
-| Next-key kit (`rf_rotate_keys.py prepare --kit`) | Off the phone, in two places, then deleted from it | Rotating to new keys if the current ones are lost or stolen (`rotate --recovery`), without them |
+| Next-key kit (`rf_rotate_keys.py prepare --kit`) | Off the phone, in two places, then deleted from it | Rotating to new keys if the current ones are lost or stolen (`rotate --recovery`), without them. If the kit itself is lost, see below |
 | Checkpoint key (`checkpoint_key.pem`, sealed) | The node, plus a copy next to the key kit | Continuing to submit to witnesses without asking each one to accept a new key |
 | `rf-node-pins` branch | GitHub, every clone, every buyer's mirror | The published record itself |
 | Repository | GitHub; source in every clone | Running the node and the verifier anywhere |
@@ -89,6 +90,41 @@ After losing the node, the maintainer restores the data directory on a new devic
 and continues. If the keys may have been exposed, the maintainer rotates with the
 kit (`rotate --recovery` when the old keys are unusable). Buyers' pins, the
 time-stamps and the witnesses then show which history is genuine.
+
+## If the next-key kit is lost
+
+The kit is what lets the owner rotate past stolen keys, so losing it must not go
+unnoticed, and replacing it must not be something a thief can do quietly. While the
+keys in force are still the owner's, the node replaces the kit in public:
+
+```
+python tools/rf_rotate_keys.py --data-dir ~/rightsframes-data replace-lost-kit --new-kit ~/rf-kit-2
+```
+
+- The keys in force sign an anchor that commits to the new kit in place of the lost
+  one. It takes effect only after a wait: 14 days, or longer with `--wait-days` (up to
+  366). Every anchor until then restates it, so it cannot be dropped or changed.
+- Until it takes effect, the lost kit still controls rotation. If the kit turns up,
+  or if someone else made the replacement, rotating with the lost kit voids it. After
+  the wait, the new kit rotates (or, from suite v5 with `--suite v6`, upgrades) the
+  keys as usual.
+- Every check reports it. The verifier warns about a pending replacement in bundles
+  and consistency proofs, and says when it took effect or was voided. The buyer check
+  shows it in its `kits` row, fails with `--known-kit-replacements` on any replacement
+  not named, and warns when an independent time-stamp shows the replacement was made
+  later than its signed time claims, as a replacement backdated to cut its wait
+  would be.
+- The owner then sets the repository variable `RF_KIT_REPLACEMENTS` to the
+  replacement's anchor number (several are separated by commas), so the daily record
+  check knows the owner made it. Without that, the check fails on any replacement.
+
+A buyer whose own record check fails this way asks the maintainer, outside GitHub,
+whether they made the replacement, and if so adds its number to their fork's
+`RF_KIT_REPLACEMENTS`. If the maintainer did not make it, the node's keys are stolen:
+anchors from that one on should not be relied on until the maintainer has rotated past
+it with the lost kit. If the kit and the keys are both lost, nothing in the record
+tells the owner's replacement from a thief's; only the owner's word, given outside
+the node's systems, does.
 
 ## Not in place yet
 
