@@ -39,7 +39,8 @@ and holds temporary keys in memory; tests unauthorized access, authorized
 recording, replay rejection, changed-event rejection, revocation, ledger
 integrity, signed anchor creation and an inclusion-receipt endpoint. It then
 destroys the temporary ledger and key material. Full PASS requires a compatible
-ML-DSA-65 runtime for `rf.anchor.v4` and receipts.
+ML-DSA runtime (`cryptography` with ML-DSA-65 and ML-DSA-87) for hybrid anchors and
+receipts.
 
 ## Deployment (not automatic)
 

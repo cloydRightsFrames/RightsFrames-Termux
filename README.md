@@ -7,8 +7,11 @@
 
 A tamper-evident governance ledger. Every event is cryptographically
 hash-chained, independently anchored against truncation, and signed against
-forgery with a hybrid of Ed25519 and the post-quantum ML-DSA-65 (NIST FIPS 204)
-— verifiable by any third party with Python and the `cryptography` package. The independent verifier
+forgery with Ed25519 plus two post-quantum signatures from different families:
+ML-DSA-87 (lattice-based, NIST FIPS 204) and SLH-DSA-SHA2-256s (hash-based, FIPS 205),
+so a forger needs a quantum computer AND a break of both families. Nodes made before
+signature suite v6 sign Ed25519 + ML-DSA-65 and move over with a signed key rotation.
+Verifiable by any third party with Python and the `cryptography` package. The independent verifier
 imports nothing from RightsFrames itself. No trust in the operator required
 once an anchor hash is held outside the operator's infrastructure. Each day's
 anchor is also time-stamped by independent RFC 3161 authorities (DigiCert,
@@ -24,18 +27,21 @@ with `verifier/rf_verify.py` in a separate isolated process, then forges it
 five ways — each attacker recomputes every hash and manifest field it can
 without the private key. Every forgery is rejected; a fully rewritten history
 under an attacker key is reported only as `internal_only` until checked
-against the operator's pinned anchor, where it fails. Two post-quantum attacks
+against the operator's pinned anchor, where it fails. Four post-quantum attacks
 follow: a forger holding the operator's Ed25519 key (as a quantum computer
-could recover it) re-signs rewritten history, and a downgrade strips the
-ML-DSA-65 signatures; both are rejected without any anchor pin. Four
-single-entry receipt checks close the run: an honest receipt verifies, and an
-edited entry, a quantum-forged receipt and an attacker ledger's receipt are
-rejected. Three key-rotation checks follow: a node that committed to its next
+could recover it) re-signs rewritten history; a forger who also holds the
+ML-DSA-87 key (as if lattice cryptography fell) does the same, and only the
+SLH-DSA signatures stop it; and two downgrades strip the post-quantum signatures.
+All four are rejected without any anchor pin. Five single-entry receipt checks
+follow: an honest receipt verifies, and an edited entry, two quantum-forged
+receipts (re-signed with Ed25519, then with Ed25519 and ML-DSA-87) and an
+attacker ledger's receipt are rejected. Three key-rotation checks close the run: a node that committed to its next
 keys rotates to them and verifies against a pin of its first key, and a thief
 holding the stolen keys who rotates the ledger to keys of their own is rejected,
 whether the forged rotation is planned or a recovery. Exit status 0 means every
-expectation held. See [docs/EVALUATION.md](docs/EVALUATION.md) for the
-threat model, verification paths, and known limitations.
+expectation held (20 of them; `RF_SIGNATURE_SUITE=v5` runs the 17 of suite v5). See
+[docs/EVALUATION.md](docs/EVALUATION.md) for the threat model, verification paths, and
+known limitations.
 
 ## Check the Live Record (one command)
 
@@ -54,13 +60,21 @@ repository:
 The check confirms that the branch was only ever appended to: one root, no merges, the
 pins only grew, and no proof was changed or removed. It verifies every proof with
 `verifier/rf_verify.py`, pinned to both of the proof's anchors (Ed25519 + ML-DSA-65,
-RFC 9162 consistency). It verifies every time-stamp token with
+then Ed25519 + ML-DSA-87 + SLH-DSA once the node moves to suite v6; RFC 9162
+consistency). It verifies every time-stamp token with
 `verifier/rf_timestamp.py` against pinned authority roots (`verifier/tsa-roots.pem`),
 over the anchor hash it claims, and refuses any token that was changed or removed. It
 then reports the unbroken run, the days its signed anchor times cover, and the days the
 authorities vouch for. It also reads GitHub's public rules for the branch and runs the
 tamper demo. It writes `.rf-buyer-check/rf-buyer-report.html` and `.json`. No ledger
 entry is needed or disclosed.
+
+The report's quantum posture lists which evidence rests on which algorithms: the
+anchor signatures by range of anchors, the SHA-256 hashing every proof rests on, and
+the classical signatures of the time-stamps (the authorities' RSA or ECDSA keys) and of
+witness cosignatures (Ed25519), which a quantum computer could forge. With `--pq-only`
+(`-PqOnly` in PowerShell) only the post-quantum evidence counts: the classical checks
+are still shown, and can still fail the check, but never count as a pass.
 
 The time-stamps close the gap a pure signature chain leaves. Someone holding the node's
 keys could build a self-consistent record in one sitting and date it as if it had grown
@@ -115,7 +129,8 @@ described — with the test scripts included in this repo.
 | Content-hash chain | Editing a past entry | verify_chain() |
 | Anchor chain | Truncating/deleting recent history | verify_anchors() |
 | Ed25519 signatures | Forgery, even with full database access | Signature check against a public key only |
-| ML-DSA-65 co-signature (`rf.anchor.v3`, `rf.anchor.v4`) | Forgery by an attacker who can break or steal Ed25519 | Both signatures must verify; downgrade is rejected |
+| ML-DSA-65 co-signature (`rf.anchor.v3` to `rf.anchor.v5`) | Forgery by an attacker who can break or steal Ed25519 | Both signatures must verify; downgrade is rejected |
+| ML-DSA-87 + SLH-DSA-SHA2-256s co-signatures (`rf.anchor.v6`, signature suite v6) | Forgery even after Ed25519 AND one post-quantum family fall (lattice or hash-based) | All three signatures must verify; a ledger enters suite v6 only by a signed rotation and never leaves it |
 | RFC 9162 Merkle root in every hybrid anchor (`rf.anchor.v4`) | Proving one entry without exposing the others | O(log n) inclusion receipt, `rf_verify.py --receipt` |
 | RFC 9162 consistency proof between two anchors (`rf.consistency.v1`) | History rewritten behind an anchor someone already pinned | O(log n) append-only proof with no entries in it, `rf_verify.py --consistency` |
 | Signed key rotation with pre-committed next keys (`rf.anchor.v5`) | Stolen signing keys used to take over the record; moving the record to new keys or a new owner | Each rotation must install the keys committed in advance and follow from the keys before it; a recovery rotation needs no old key |
@@ -170,15 +185,22 @@ or for a new owner. Auditors keep their old pins.
 
 If the node's keys are stolen, the thief cannot rotate to keys of their own, because
 the committed keys are not theirs. The owner rotates past them with `--recovery`,
-without the stolen keys. Format and rules: [docs/EVIDENCE-BUNDLE-SPEC.md](docs/EVIDENCE-BUNDLE-SPEC.md#key-rotation-rfanchorv5).
+without the stolen keys. Format and rules: [docs/EVIDENCE-BUNDLE-SPEC.md](docs/EVIDENCE-BUNDLE-SPEC.md#key-rotation-rfanchorv5-and-v6).
+
+A node on signature suite v5 (Ed25519 + ML-DSA-65) moves to suite v6 the same way,
+with signed rotations that start from its committed kit, so every pin, receipt and
+proof made before stays valid:
+
+    python tools/rf_rotate_keys.py --data-dir /data upgrade --kit /media/usb/rf-kit-1 --new-kit /media/usb/rf-kit-2
 
 ## Signing Keys in a Device
 
-Either signing key, or both, can stay in an HSM, KMS or other device: set
-`RF_ED25519_SIGNER_COMMAND` or `RF_MLDSA65_SIGNER_COMMAND` to a command that signs
-with it. The node keeps only the public key, and it verifies every signature the
-device returns before writing it. For ML-DSA-65 it also sends the FIPS 204 external
-mu, for devices that sign one. Protocol and limits:
+Any signing key can stay in an HSM, KMS or other device: set
+`RF_ED25519_SIGNER_COMMAND`, `RF_MLDSA87_SIGNER_COMMAND`, `RF_SLHDSA_SIGNER_COMMAND` (or,
+on suite v5, `RF_MLDSA65_SIGNER_COMMAND`) to a command that signs with it. The node
+keeps only the public key, and it verifies every signature the device returns before
+writing it. For ML-DSA it also sends the FIPS 204 external mu, for devices that sign
+one. Protocol and limits:
 [docs/EXTERNAL-SIGNERS.md](docs/EXTERNAL-SIGNERS.md). It has not been tested
 against a real device yet.
 

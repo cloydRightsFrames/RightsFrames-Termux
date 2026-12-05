@@ -384,6 +384,29 @@ def pq_available() -> bool:
     return _pq_module() is not None
 
 
+def mldsa_available(alg: _keys.Algorithm) -> bool:
+    """True when this cryptography build can make `alg` keys (ML-DSA-65 or ML-DSA-87)."""
+    if _pq_module() is None:
+        return False
+    if alg.role not in _PQ_PROBE:
+        try:
+            _keys.generate(alg)
+            _PQ_PROBE[alg.role] = True
+        except Exception:
+            _PQ_PROBE[alg.role] = False
+    return _PQ_PROBE[alg.role]
+
+
+def require_suite(suite: _keys.Suite) -> None:
+    """Fail, before anything is written, when this cryptography build cannot make `suite` keys."""
+    if not mldsa_available(suite.pq):
+        import cryptography
+        hint = ' or keep suite v5 (RF_SIGNATURE_SUITE=v5)' if suite is _keys.SUITE_V6 else ''
+        raise RuntimeError(f'{suite.pq.name} is unavailable in this cryptography build (cryptography '
+                           f'{cryptography.__version__}): install the hash-locked one (python -m pip '
+                           f'install --require-hashes -r core/requirements.txt){hint}')
+
+
 def pq_mode() -> str:
     mode = os.environ.get('RF_PQ_SIGNING', 'auto').strip().lower() or 'auto'
     if mode not in PQ_MODES:
@@ -475,6 +498,8 @@ def _load_or_create_role_key(alg: _keys.Algorithm) -> tuple[Any, str]:
         raise RuntimeError(f'{alg.name} is unavailable in this cryptography build')
     _secure_directory()
     private_path, public_path = role_key_paths(alg.role)
+    if alg is _keys.MLDSA87 and not private_path.exists() and not _signer.configured(alg.role):
+        require_suite(_keys.SUITE_V6)
     if _signer.configured(alg.role):
         signer = _external_signer(alg.role, private_path, public_path)
         return signer, signer.key_id
@@ -1500,6 +1525,7 @@ def _generate_kit(kit_dir: str | Path, device_roles: Any = (),
     """
     if _pq_module() is None:
         raise ValueError('key rotation needs ML-DSA, which this cryptography build lacks')
+    require_suite(suite)
     custody = _custody(device_roles, suite)
     path = _kit_directory(kit_dir)
     path.mkdir(mode=stat.S_IRWXU, parents=True, exist_ok=True)
@@ -1916,6 +1942,7 @@ def upgrade_keys(kit_dir: str | Path | None, new_kit_dir: str | Path,
     an interruption, run the same command again: it continues where it stopped.
     """
     _secure_directory()
+    require_suite(_keys.SUITE_V6)
     bridge = DATA_DIR / BRIDGE_KIT_NAME
     anchors = _read_anchors()
     if not anchors:

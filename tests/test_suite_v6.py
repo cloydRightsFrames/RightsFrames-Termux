@@ -153,6 +153,30 @@ def upgraded(tmp_path_factory):
             'status': status, 'b1': b1, 'b2': b2, 'b5': b5}
 
 
+def test_a_build_without_ml_dsa_87_fails_before_writing_anything(tmp_path, monkeypatch):
+    """A cryptography build with ML-DSA-65 but not ML-DSA-87 (an old phone package)."""
+    _environment(monkeypatch, 'v5')
+    base = _point(monkeypatch, tmp_path / 'data')
+    rf_core.create_anchor()
+    before = sorted(p.name for p in base.iterdir()), (base / 'anchors.jsonl').read_bytes()
+    monkeypatch.setitem(rf_core._PQ_PROBE, 'mldsa87', False)
+    unavailable = r'ML-DSA-87 is unavailable in this cryptography build \(cryptography [0-9.]+\): install'
+    with pytest.raises(RuntimeError, match=unavailable):
+        rf_core.upgrade_keys(None, tmp_path / 'kit')
+    with pytest.raises(RuntimeError, match=unavailable):
+        rf_core.prepare_next_keys(tmp_path / 'kit', suite='v6')
+    assert (sorted(p.name for p in base.iterdir()), (base / 'anchors.jsonl').read_bytes()) == before
+    assert not (tmp_path / 'kit').exists()
+    assert rf_core.mldsa_available(rf_keys.MLDSA65) and not rf_core.mldsa_available(rf_keys.MLDSA87)
+
+    monkeypatch.delenv('RF_SIGNATURE_SUITE')  # a new node makes suite v6 keys by default
+    fresh = _point(monkeypatch, tmp_path / 'fresh')
+    with pytest.raises(ValueError, match=r'post-quantum anchor signing unavailable: ML-DSA-87 .*'
+                                         r'or keep suite v5 \(RF_SIGNATURE_SUITE=v5\)'):
+        rf_core.create_anchor()
+    assert not (fresh / 'anchors.jsonl').exists() or not (fresh / 'anchors.jsonl').read_bytes()
+
+
 # ------------------------------------------------------------------ a new suite v6 node
 
 

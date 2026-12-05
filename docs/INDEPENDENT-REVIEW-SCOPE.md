@@ -21,16 +21,16 @@ deployments, hosting, or the Android/Termux node.
 
 ## 2. In scope
 
-About 8,200 lines of Python, pinned to one commit of
+About 10,400 lines of Python, pinned to one commit of
 `github.com/cloydRightsFrames/RightsFrames-Termux` named in the engagement letter. The
 review can be split in two phases (section 8): phase 1 is claims 1 to 13, phase 2
-claims 14 to 18.
+claims 14 to 19.
 
 | Component | Path | Lines | Review focus | Phase |
 |---|---|---|---|---|
-| Independent verifier | `verifier/rf_verify.py` | ~1,370 | Every check; fail-closed behaviour; parser strictness; trust-level logic | 1 |
+| Independent verifier | `verifier/rf_verify.py` | ~1,660 | Every check; fail-closed behaviour; parser strictness; trust-level logic | 1 |
 | Time-stamp verifier | `verifier/rf_timestamp.py`, `verifier/tsa-roots.pem` | ~550 | DER strictness, CMS signed-attribute handling, RFC 3161 section 2.3 certificate rules, chain building to pinned roots | 1 |
-| Ledger core | `core/rf_core.py` | ~1,730 | Entry hashing, anchor creation and verification, downgrade rules, snapshot use, crash consistency, key loading | 1 |
+| Ledger core | `core/rf_core.py` | ~2,070 | Entry hashing, anchor creation and verification, downgrade rules, snapshot use, crash consistency, key loading | 1 |
 | Merkle tree, consistency proofs | `core/rf_merkle.py`, `core/rf_consistency.py` | ~460 | RFC 9162 conformance (tree head, inclusion and consistency paths) | 1 |
 | Inclusion receipts | `core/rf_receipt.py`, `tools/rf_export_receipt.py` | ~250 | That a receipt proves exactly what the verifier reports | 1 |
 | Sealed keys | `core/rf_keyseal.py` | ~280 | KDF and AEAD use, header binding, parameter bounds, failure modes | 1 |
@@ -39,10 +39,11 @@ claims 14 to 18.
 | Key rotation | `core/rf_rotation.py`, `tools/rf_rotate_keys.py` | ~350 | Next-key commitments, planned and recovery rotations, key epochs in the verifier | 2 |
 | External signers | `core/rf_signer.py`, `tools/rf_pkcs11_signer.py` | ~460 | That the node writes nothing a device signed until it has verified the signature; the signer protocol | 2 |
 | Witnessing | `core/rf_checkpoint.py`, `verifier/rf_witness.py` | ~1,410 | C2SP signed notes, checkpoints and cosignatures; the reference witness's state and its consistency checks; the checkpoint verifier | 2 |
-| Published-record check | `tools/rf_buyer_check.py` | ~1,120 | History, pins, proofs, time-stamps, witness checkpoints and freshness of the `rf-node-pins` branch | 2 |
+| Published-record check | `tools/rf_buyer_check.py` | ~1,270 | History, pins, proofs, time-stamps, witness checkpoints and freshness of the `rf-node-pins` branch; the quantum posture and `--pq-only` | 2 |
+| Signature suite v6 | `verifier/rf_slhdsa.py`, `core/rf_keys.py` | ~910 | SLH-DSA (FIPS 205) against the standard and NIST's vectors; key roles, files and ids of both suites; the suite transition rules in the verifier | 2 |
 
-Formats: [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md) (`rf.evidence.v1/v2/v3`,
-`rf.anchor.v2/v3/v4/v5`, `rf.receipt.v1`, `rf.consistency.v1`), the external signer
+Formats: [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md) (`rf.evidence.v1/v2/v3/v4`,
+`rf.anchor.v2/v3/v4/v5/v6`, `rf.receipt.v1`, `rf.consistency.v1`), the external signer
 protocol in [EXTERNAL-SIGNERS.md](EXTERNAL-SIGNERS.md), and the C2SP specifications
 the witnessing follows (c2sp.org/signed-note, tlog-checkpoint, tlog-cosignature,
 tlog-witness; see [WITNESSING.md](WITNESSING.md)). A reviewer may treat the
@@ -104,13 +105,14 @@ Each claim is falsifiable. A finding is any input that violates one.
     only if both of its anchors verify, a `--pin-anchor` names one of them, and the
     RFC 9162 consistency path shows that the second anchor's ledger extends the
     first's: the first `tree_size` entries are unchanged.
-15. **Key rotation.** A `rf.anchor.v5` rotation verifies only if it installs exactly
+15. **Key rotation.** A `rf.anchor.v5` or `v6` rotation verifies only if it installs exactly
     the next keys that the preceding anchors committed to, is signed by the new keys,
     and, unless it is a recovery rotation, by the keys it replaces. Holding the
     current private keys is not enough to rotate to keys of the attacker's choosing,
     and every anchor after a rotation must verify under the new keys.
 16. **External signers.** With a key held in a device (`RF_ED25519_SIGNER_COMMAND`,
-    `RF_MLDSA65_SIGNER_COMMAND`, `RF_CHECKPOINT_SIGNER_COMMAND`), every signature the
+    `RF_MLDSA65_SIGNER_COMMAND`, `RF_MLDSA87_SIGNER_COMMAND`, `RF_SLHDSA_SIGNER_COMMAND`,
+    `RF_CHECKPOINT_SIGNER_COMMAND`), every signature the
     device returns is verified under the node's public key for that role before it is
     used. A device that returns arbitrary bytes, another key's signature, or nothing
     makes the operation fail without writing an anchor, a rotation or a checkpoint. A
@@ -128,7 +130,15 @@ Each claim is falsifiable. A finding is any input that violates one.
     published proof, time-stamp and checkpoint verifies against the pins and the
     branch was only appended to, and with `--since` only if the earlier commit is
     still in its history. No rewrite of a published file, reordering of pins or
-    forged checkpoint passes.
+    forged checkpoint passes. With `--pq-only`, no check of classical evidence counts
+    as a pass, and every failure still fails.
+19. **Signature suite v6.** A `rf.anchor.v6` anchor verifies only if its Ed25519,
+    ML-DSA-87 and SLH-DSA-SHA2-256s signatures all verify over the anchor hash, the
+    post-quantum ones under the context string `rf.anchor.v6`; holding any two of the
+    three private keys is not enough to produce one. After a v6 anchor, every anchor
+    must be v6; after a v3 to v5 anchor, the first v6 anchor must be a key rotation
+    signed by the keys in force. `verifier/rf_slhdsa.py` accepts exactly the
+    signatures FIPS 205 accepts for its public key, message and context.
 
 ## 4. Attacker model
 
@@ -138,7 +148,8 @@ claim says otherwise:
 - read and write every file in the operator's data directory (`ledger.db`,
   `anchors.jsonl`, public keys, sealed private keys) **but not** a pinned anchor hash
   held elsewhere;
-- hold the Ed25519 private key (claim 4), or both private keys (claim 3);
+- hold the Ed25519 private key (claim 4), any two of the three keys of signature
+  suite v6 (claim 19), or all of the private keys (claim 3);
 - craft arbitrary bundle ZIPs and receipt JSON, including malformed, oversized,
   duplicate-key and non-canonical inputs, and arbitrary time-stamp tokens built from
   genuine ones (claim 13) without any authority's private key;
@@ -164,12 +175,13 @@ collusion of every witness a party relies on.
 - PKCS#11 modules, HSMs and KMS services themselves, and the public witnesses'
   servers.
 - Truthfulness of what is logged: the ledger proves integrity, not accuracy.
-- Correctness of Ed25519, ML-DSA-65, SHA-256, Argon2id, scrypt and AES-GCM themselves.
+- Correctness of Ed25519, ML-DSA-65, ML-DSA-87, SHA-256, Argon2id, scrypt and AES-GCM
+  themselves (SLH-DSA is in scope: `verifier/rf_slhdsa.py` implements it).
 
 ## 6. What the reviewer receives
 
 - The pinned commit, and this document.
-- `python tools/rf_demo.py`: builds a ledger and mounts 14 attacks against the
+- `python tools/rf_demo.py`: builds a ledger and mounts 17 attacks against the
   verifier in under a minute.
 - The test suite (`python -m pytest -q`), including the adversarial tests in
   `tests/test_post_quantum.py`, `tests/test_merkle_receipts.py`,
@@ -202,8 +214,8 @@ Setup:
 
 ## 8. Effort and reviewer profile
 
-The author's estimate is 8 to 12 reviewer-days for phase 1 (claims 1 to 13), 4 to 6
-for phase 2 (claims 14 to 18), and 1 to 2 days for the re-test; the reviewer should
+The author's estimate is 8 to 12 reviewer-days for phase 1 (claims 1 to 13), 6 to 9
+for phase 2 (claims 14 to 19), and 1 to 2 days for the re-test; the reviewer should
 give their own estimate. Phase 1 alone covers what an auditor relies on for an
 evidence bundle without key rotations or a witnessed checkpoint. The reviewer should
 have prior published work on applied cryptography or transparency-log
