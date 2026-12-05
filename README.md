@@ -1,13 +1,14 @@
 # rf-node-pins
 
 Written only by `termux/rf-daily.sh` on the RightsFrames Termux node. Every day the
-node signs a new ledger anchor (Ed25519 + ML-DSA-65), pins it here, and publishes the
-proof that the ledger it signs is the previous day's ledger with entries appended.
+node signs a new ledger anchor (Ed25519 + ML-DSA-65, or with signature suite v6
+Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s), pins it here, and publishes the proof that
+the ledger it signs is the previous day's ledger with entries appended.
 
 - `node-pins.jsonl`: one line per daily anchor (seq, anchor_hash, ledger_count,
   key_id, times). Lines are only ever appended.
 - `proofs/AAAAAAAA-BBBBBBBB.json`: an rf.consistency.v1 append-only proof from pinned
-  anchor A to pinned anchor B: two signed anchors and two public keys, no ledger
+  anchor A to pinned anchor B: two signed anchors and their public keys, no ledger
   entry. A published proof is never changed or removed.
 - `timestamps/SSSSSSSS-HOST.tst`: an RFC 3161 time-stamp token from the time-stamping
   authority at HOST (DigiCert, Sectigo) over the anchor hash of pin S. It shows, without
