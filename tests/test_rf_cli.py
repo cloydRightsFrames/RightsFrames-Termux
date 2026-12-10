@@ -140,7 +140,7 @@ def test_dashboard_on_an_empty_phone_names_the_next_command(tmp_path):
     assert 'never attested' in proc.stdout
     assert 'tailscale' in proc.stdout
     # Not installed as a command yet: the next command is spelled as the path.
-    assert f'→ next: bash {ROOT / "termux" / "rf.sh"} doctor' in proc.stdout
+    assert f'\u2192 next: bash {ROOT / "termux" / "rf.sh"} doctor' in proc.stdout
 
 
 # ---------------------------------------------------------------- rf up ---
@@ -160,7 +160,7 @@ def test_rf_up_runs_the_whole_day_in_one_command(node):
     assert node.status()['result'] in ('ok', 'attention')
     assert 'node.attestation' in node.entry_types()
     # The run ends with the dashboard, which reads what the run just did.
-    assert '── RightsFrames node ──' in proc.stdout
+    assert '\u2500\u2500 RightsFrames node \u2500\u2500' in proc.stdout
     assert 'all on GitHub' in proc.stdout
     assert 'already at' in proc.stdout  # rf-sync found the checkout current
     log = (node.home / '.rightsframes' / 'rf' / 'rf-up.log').read_text()
@@ -180,7 +180,7 @@ def test_a_second_rf_up_verifies_without_anchoring_again_until_forced(node):
     assert node.steps()['anchor'] == 'skip'
     assert 'attest' in node.steps(), 'without an anchor, rf up still checks the node'
     assert 'not due: anchor #' in again.stdout
-    assert '── RightsFrames node ──' not in again.stdout  # --quiet
+    assert '\u2500\u2500 RightsFrames node \u2500\u2500' not in again.stdout  # --quiet
 
     forced = node.rf('up', '--anchor', '--quiet')
     assert forced.returncode in (0, 4), forced.out
@@ -223,7 +223,7 @@ def test_an_update_to_rf_itself_takes_over_the_rest_of_the_run(node):
     assert 'updated itself' in proc.stdout
     # The new version finished the run: its version is in the summary and the dashboard.
     assert node.last_up()['version'].startswith('9.'), node.last_up()
-    assert proc.stdout.count('▸ 1 sync') == 2  # announced by the old rf, resumed by the new
+    assert proc.stdout.count('\u25b8 1 sync') == 2  # announced by the old rf, resumed by the new
     assert node.steps()['sync'] == 'ok'
     assert 'rf updated itself' in [s for s in node.last_up()['steps'] if s['name'] == 'sync'][0]['detail']
 
@@ -375,7 +375,7 @@ def test_install_never_replaces_an_rf_command_that_is_not_this_one(node):
 
     # Started by its own name, rf spells every suggestion with it.
     dash = subprocess.run([BASH, str(rfn)], env=node.env, text=True, capture_output=True, timeout=300)
-    assert '→ next: rfn ' in dash.stdout, dash.stdout
+    assert '\u2192 next: rfn ' in dash.stdout, dash.stdout
     usage = subprocess.run([BASH, str(rfn), 'help'], env=node.env, text=True, capture_output=True, timeout=60)
     assert '  rfn up ' in usage.stdout and '  rf up ' not in usage.stdout
     doctor = subprocess.run([BASH, str(rfn), 'doctor'], env=node.env, text=True, capture_output=True, timeout=300)
@@ -505,11 +505,11 @@ def test_an_expired_key_with_tailscaled_running_is_named_and_the_renewal_suggest
 
 
 @pytest.mark.parametrize('hours, status, words', [
-    (20, '✖', 'expires in 20h'), (24 * 5, '▲', 'expires in 5d'), (24 * 60, '●', 'expires in 60d')])
+    (20, '\u2716', 'expires in 20h'), (24 * 5, '\u25b2', 'expires in 5d'), (24 * 60, '\u25cf', 'expires in 60d')])
 def test_the_key_expiry_is_counted_down(node, tailnet, hours, status, words):
     tailnet.state('Running', timedelta(hours=hours, minutes=30))
     line = [ln for ln in node.rf('tailscale').stdout.splitlines()
-            if ln.lstrip()[:1] in '●▲✖' and ' tailscale ' in ln][0]
+            if ln.lstrip()[:1] in '\u25cf\u25b2\u2716' and ' tailscale ' in ln][0]
     assert status in line and words in line and 'a17 100.64.0.7' in line, line
 
 
