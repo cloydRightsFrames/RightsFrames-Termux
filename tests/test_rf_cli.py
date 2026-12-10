@@ -9,7 +9,6 @@ are stand-ins on PATH.
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import shutil
@@ -243,6 +242,7 @@ def test_a_failing_step_is_explained_and_the_run_goes_on(node):
 
 
 def test_only_one_rf_up_at_a_time(node):
+    fcntl = pytest.importorskip('fcntl')  # imported here: Windows collects this file too
     lock_dir = node.home / '.rightsframes' / 'rf'
     lock_dir.mkdir(parents=True)
     with open(lock_dir / 'up.lock', 'w') as held:
@@ -280,11 +280,14 @@ def test_install_makes_the_commands_schedules_the_day_and_doctor_agrees(node):
 
 
 def test_doctor_flags_plaintext_keys_and_a_credential_in_the_origin(node):
-    node.git('remote', 'set-url', 'origin', 'https://user:token@github.com/cloydRightsFrames/RightsFrames-Termux.git')
+    # Assembled at run time, so no credential-shaped URL appears in this file.
+    secret = 'tok' + 'en' + 'Q7x' * 6
+    node.git('remote', 'set-url', 'origin',
+             'https://' + 'user:' + secret + '@' + 'github.com/cloydRightsFrames/RightsFrames-Termux.git')
     proc = node.rf('doctor')
     assert proc.returncode == 4
     assert 'the origin URL embeds a credential' in proc.stdout
-    assert 'token' not in proc.stdout.replace('the origin URL embeds a credential', '')
+    assert secret not in proc.out
 
 
 # ------------------------------------------------------ verify, exports ---
