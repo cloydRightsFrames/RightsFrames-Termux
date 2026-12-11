@@ -35,7 +35,7 @@ from pathlib import Path
 
 REGISTER = '.github/contributor-rights.json'
 SCHEMA = 'rf.contributor-rights.v1'
-KINDS = {'owner', 'ai-tool', 'automation', 'platform'}
+KINDS = {'owner', 'contributor', 'ai-tool', 'automation', 'platform'}
 REPO = re.compile(r'^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}\Z')
 LOGIN = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?\Z')
 TRAILER = re.compile(r'^co-authored-by:\s*(.*?)\s*<[^<>]*>\s*$', re.IGNORECASE)
