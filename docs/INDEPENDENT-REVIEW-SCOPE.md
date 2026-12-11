@@ -33,6 +33,7 @@ claims 14 to 19.
 | Ledger core | `core/rf_core.py` | ~2,070 | Entry hashing, anchor creation and verification, downgrade rules, snapshot use, crash consistency, key loading | 1 |
 | Merkle tree, consistency proofs | `core/rf_merkle.py`, `core/rf_consistency.py` | ~460 | RFC 9162 conformance (tree head, inclusion and consistency paths) | 1 |
 | Inclusion receipts | `core/rf_receipt.py`, `tools/rf_export_receipt.py` | ~250 | That a receipt proves exactly what the verifier reports | 1 |
+| COSE Receipts (RFC 9942) | `verifier/rf_cose.py`, `core/rf_cose.py`, `tools/rf_cose_roots.py` | ~870 | Deterministic CBOR strictness; that a receipt proves exactly what it claims (root, tree size, leaf, anchor); root signatures only for verified anchors of the current key period | 1 |
 | Sealed keys | `core/rf_keyseal.py` | ~280 | KDF and AEAD use, header binding, parameter bounds, failure modes | 1 |
 | Exporter | `tools/rf_export_evidence.py` | ~220 | Snapshot ordering of anchors versus ledger; the witnessed checkpoint it adds | 1 |
 | Auth store (secondary) | `core/rf_auth.py` | ~290 | Token hashing, transaction atomicity of credential changes and audit entries | 1 |

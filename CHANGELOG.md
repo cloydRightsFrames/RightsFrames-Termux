@@ -7,6 +7,18 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **COSE Receipts (RFC 9942)** beside the JSON receipts and proofs.
+  - `rf_export_receipt.py --cose-dir` and `rf_export_consistency.py --cose-dir` write the
+    same proofs as COSE_Sign1 receipts. The detached payload is the RFC 9162 root, the
+    proof sits in the unprotected header (vdp), and vds is 1.
+  - The node signs each anchored root once, with ML-DSA-65 or ML-DSA-87 (COSE -49/-50)
+    and Ed25519 (-19), using `tools/rf_cose_roots.py sign`. rf-daily 1.3.4 runs it after
+    each anchor; `RF_COSE_ROOTS=off` turns it off. The exporters stay read-only.
+  - Roots are signed only after the anchor log verifies and the root is recomputed. Every
+    signature and receipt is checked by the independent `verifier/rf_cose.py`, which has
+    its own strict deterministic CBOR decoder.
+  - The tree size is bound in the protected header, because RFC 9942 does not sign the
+    size inside the proof.
 - **One command for the Termux node: `rf`** (`termux/rf.sh`, README "Termux Node: One
   Command"). `rf up` runs the whole day in one command: rf-sync, then rf-daily (attest,
   anchor, pin, append-only proof, RFC 3161 time-stamps, witnesses, push), then a summary
