@@ -124,8 +124,9 @@ Each claim is falsifiable. A finding is any input that violates one.
 17. **Witnessed checkpoints.** `verify_rightsframes_checkpoint` accepts a checkpoint
     only if it is a well-formed C2SP signed note for the node's origin, signed by the
     checkpoint key, whose root is the RFC 6962 root of the anchor hashes 1 to N it is
-    checked against, and cosigned (`cosignature/v1`) by the required number of the
-    named witnesses. The reference witness (`verifier/rf_witness.py`) never cosigns,
+    checked against, and cosigned (ML-DSA-44 `subtree/v1` or Ed25519 `cosignature/v1`)
+    by the required number of the named witnesses, each counted once whatever keys it
+    has, and with `--witness-pq-only` by ML-DSA-44 alone. The reference witness (`verifier/rf_witness.py`) never cosigns,
     for one origin, a checkpoint that a valid consistency proof does not show extends
     the one it cosigned before, whatever requests it receives, and refuses to serve a
     log whose stored state fails its own cosignature.

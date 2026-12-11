@@ -21,7 +21,10 @@ RightsFrames node, including those of the public witness network (witness-networ
   checkpoint   c2sp.org/tlog-checkpoint (origin, number of anchors, base64 root, no
                extension lines) as a c2sp.org/signed-note signed by the checkpoint key
                (Ed25519, signature type 0x01, key name = origin)
-  cosignature  c2sp.org/tlog-cosignature cosignature/v1 (Ed25519, signature type 0x04)
+  cosignature  c2sp.org/tlog-cosignature: ML-DSA-44 (signature type 0x06, post-quantum,
+               FIPS 204 over the CosignedSubtree structure "subtree/v1") or Ed25519
+               cosignature/v1 (type 0x04). A witness may have one key of each under its
+               name: it is asked once, returns a cosignature per key, and counts once
 
 The checkpoint key is its own Ed25519 key and does not rotate with the anchor keys:
 witnesses are configured with one key per origin and do not follow key changes. Buyers
@@ -32,7 +35,8 @@ checkpoint of an anchor log that does not verify.
 
 Files in the data directory:
   checkpoint_key.pem, checkpoint_key.pub.pem   the checkpoint key
-  witnesses.conf             the witnesses to ask and the quorum (tools/rf_checkpoint.py)
+  witnesses.conf             the witnesses to ask and the quorum (tools/rf_checkpoint.py);
+                             a witness with two keys has two lines with one name and URL
   witnessed_checkpoint.txt   the newest checkpoint that reached the quorum, with its
                              cosignatures (tools/rf_export_evidence.py embeds it)
   witness_state.json         the tree size each witness last cosigned
@@ -72,6 +76,13 @@ STATE_NAME = 'witness_state.json'
 STATE_SCHEMA = 'rf.witness-state.v1'
 ALG_ED25519 = 0x01
 ALG_COSIGNATURE_V1 = 0x04
+ALG_MLDSA44 = 0x06
+COSIGNER_ALGORITHMS = (ALG_COSIGNATURE_V1, ALG_MLDSA44)
+ALGORITHM_NAMES = {ALG_ED25519: 'Ed25519', ALG_COSIGNATURE_V1: 'Ed25519', ALG_MLDSA44: 'ML-DSA-44'}
+PUBLIC_KEY_BYTES = {ALG_ED25519: 32, ALG_COSIGNATURE_V1: 32, ALG_MLDSA44: 1312}
+MLDSA44_COSIGNATURE_BYTES = 8 + 2420
+SUBTREE_LABEL = b'subtree/v1\n\x00'
+EMPTY_ROOT = hashlib.sha256(b'').digest()
 EM_DASH = '—'
 MAX_NOTE_BYTES = 65536
 MAX_SIGNATURES = 64
@@ -136,8 +147,19 @@ def vkey(name: str, algorithm: int, public_raw: bytes) -> str:
     return f'{name}+{key_hash(name, algorithm, public_raw).hex()}+{_b64(bytes([algorithm]) + public_raw)}'
 
 
+def _mldsa() -> Any:
+    try:
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+        mldsa.MLDSA44PublicKey  # noqa: B018 - probe the class
+    except (ImportError, AttributeError):
+        raise ValueError('ML-DSA-44 witness keys need a cryptography build with ML-DSA; '
+                         'upgrade cryptography') from None
+    return mldsa
+
+
 def parse_vkey(text: Any, algorithms: Sequence[int] = (ALG_ED25519, ALG_COSIGNATURE_V1)) -> dict[str, Any]:
-    """Parse and check an Ed25519 verifier key (type 0x01 note key or 0x04 cosigner key)."""
+    """Parse and check a verifier key: an Ed25519 note key (0x01), an Ed25519 cosignature/v1
+    key (0x04) or an ML-DSA-44 cosignature key (0x06), of one of `algorithms`."""
     if not isinstance(text, str):
         raise ValueError('a verifier key must be text')
     name, plus1, rest = text.partition('+')
@@ -148,14 +170,16 @@ def parse_vkey(text: Any, algorithms: Sequence[int] = (ALG_ED25519, ALG_COSIGNAT
         raw = _unb64(key_b64)
     except ValueError as exc:
         raise ValueError('malformed verifier key: the key is not canonical base64') from exc
-    if len(raw) != 33 or raw[0] not in algorithms:
-        raise ValueError('unsupported verifier key type (expected Ed25519, type '
-                         + ' or '.join(f'0x{alg:02x}' for alg in algorithms) + ')')
+    if not raw or raw[0] not in algorithms or len(raw) != 1 + PUBLIC_KEY_BYTES.get(raw[0], -1):
+        raise ValueError('unsupported verifier key type (expected '
+                         + ' or '.join(f'{ALGORITHM_NAMES[alg]}, type 0x{alg:02x}' for alg in algorithms) + ')')
     digest = key_hash(name, raw[0], raw[1:])
     if digest.hex() != hash_hex.lower():
         raise ValueError('verifier key hash does not match its name and key')
+    public = (_mldsa().MLDSA44PublicKey.from_public_bytes(raw[1:]) if raw[0] == ALG_MLDSA44
+              else Ed25519PublicKey.from_public_bytes(raw[1:]))
     return {'name': name, 'algorithm': raw[0], 'public_raw': raw[1:], 'key_hash': digest,
-            'public': Ed25519PublicKey.from_public_bytes(raw[1:]), 'vkey': text}
+            'public': public, 'vkey': text, 'algorithm_name': ALGORITHM_NAMES[raw[0]]}
 
 
 def checkpoint_text(origin: str, size: int, root: bytes) -> bytes:
@@ -228,13 +252,29 @@ def cosignature_message(text: bytes, timestamp: int) -> bytes:
     return b'cosignature/v1\ntime %d\n' % timestamp + text
 
 
+def cosigned_subtree(cosigner: str, timestamp: int, text: bytes) -> bytes:
+    """What an ML-DSA-44 cosigner signs for a checkpoint (c2sp.org/tlog-cosignature): the
+    CosignedSubtree "subtree/v1\\n\\0" || name<1..255> || u64 time || origin<1..255> ||
+    u64 0 || u64 size || root. RightsFrames checkpoints have no extension lines."""
+    origin, size, root = parse_checkpoint_text(text)
+    name_raw, origin_raw = cosigner.encode('utf-8'), origin.encode('utf-8')
+    if not 1 <= len(name_raw) <= 255 or not 0 <= timestamp < 1 << 64 or (size == 0 and root != EMPTY_ROOT):
+        raise ValueError('cannot build the cosigned structure')
+    return (SUBTREE_LABEL + bytes([len(name_raw)]) + name_raw + timestamp.to_bytes(8, 'big')
+            + bytes([len(origin_raw)]) + origin_raw + (0).to_bytes(8, 'big') + size.to_bytes(8, 'big') + root)
+
+
 def verify_cosignature(text: bytes, witness: dict[str, Any], signature: bytes) -> int:
-    """Check one cosignature/v1 signature by `witness`; returns its timestamp or raises ValueError."""
-    if len(signature) != COSIGNATURE_BYTES:
+    """Check one checkpoint cosignature by `witness` (an Ed25519 0x04 or ML-DSA-44 0x06 key);
+    returns its timestamp or raises ValueError."""
+    mldsa44 = witness['algorithm'] == ALG_MLDSA44
+    if len(signature) != (MLDSA44_COSIGNATURE_BYTES if mldsa44 else COSIGNATURE_BYTES):
         raise ValueError('cosignature has the wrong length')
     timestamp = int.from_bytes(signature[:8], 'big')
+    message = (cosigned_subtree(witness['name'], timestamp, text) if mldsa44
+               else cosignature_message(text, timestamp))
     try:
-        witness['public'].verify(signature[8:], cosignature_message(text, timestamp))
+        witness['public'].verify(signature[8:], message)  # ML-DSA-44: FIPS 204, empty context
     except InvalidSignature as exc:
         raise ValueError('cosignature does not verify') from exc
     return timestamp
@@ -408,14 +448,38 @@ def _check_url(url: Any) -> str:
 
 def _witness_entry(vkey_text: str, url: str) -> dict[str, Any]:
     try:
-        witness = parse_vkey(vkey_text, (ALG_COSIGNATURE_V1,))
+        witness = parse_vkey(vkey_text, COSIGNER_ALGORITHMS)
     except ValueError as exc:
         raise WitnessConfigError(f'witness key: {exc}') from exc
     return {**witness, 'url': _check_url(url)}
 
 
+def _check_entry(witnesses: list[dict[str, Any]], entry: dict[str, Any], where: str) -> None:
+    """One name may have one key of each type, all at one URL (a witness with two keys)."""
+    for item in witnesses:
+        if item['name'] != entry['name']:
+            continue
+        if item['algorithm'] == entry['algorithm']:
+            raise WitnessConfigError(f'{where}witness {entry["name"]} is already configured with an '
+                                     f'{ALGORITHM_NAMES[entry["algorithm"]]} key')
+        if item['url'] != entry['url']:
+            raise WitnessConfigError(f'{where}witness {entry["name"]} has its keys at two URLs '
+                                     f'({item["url"]}, {entry["url"]}); one witness has one URL')
+
+
+def witness_names(witnesses: Sequence[dict[str, Any]]) -> list[str]:
+    """The distinct witness names, in configuration order: each counts once toward the quorum."""
+    return list(dict.fromkeys(item['name'] for item in witnesses))
+
+
+def witness_groups(witnesses: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The configured keys grouped by witness name, in configuration order."""
+    return [[item for item in witnesses if item['name'] == name] for name in witness_names(witnesses)]
+
+
 def read_witness_config() -> dict[str, Any]:
-    """witnesses.conf: 'witness <vkey> <url>' lines, an optional 'quorum N' line, # comments."""
+    """witnesses.conf: 'witness <vkey> <url>' lines, an optional 'quorum N' line, # comments.
+    A witness with an Ed25519 and an ML-DSA-44 key has two lines with its name and URL."""
     path = _core.DATA_DIR / WITNESSES_NAME
     witnesses: list[dict[str, Any]] = []
     quorum: int | None = None
@@ -427,14 +491,13 @@ def read_witness_config() -> dict[str, Any]:
             continue
         if words[0] == 'witness' and len(words) == 3:
             entry = _witness_entry(words[1], words[2])
-            if any(item['name'] == entry['name'] for item in witnesses):
-                raise WitnessConfigError(f'{WITNESSES_NAME} line {number}: witness {entry["name"]} is listed twice')
+            _check_entry(witnesses, entry, f'{WITNESSES_NAME} line {number}: ')
             witnesses.append(entry)
         elif words[0] == 'quorum' and len(words) == 2 and _DECIMAL.match(words[1]) and quorum is None:
             quorum = int(words[1])
         else:
             raise WitnessConfigError(f'{WITNESSES_NAME} line {number} is not understood')
-    if len(witnesses) > MAX_WITNESSES:
+    if len(witness_names(witnesses)) > MAX_WITNESSES:
         raise WitnessConfigError(f'at most {MAX_WITNESSES} witnesses')
     quorum = 1 if quorum is None else quorum
     if quorum < 1:
@@ -448,12 +511,15 @@ def _write_witness_config(witnesses: list[dict[str, Any]], quorum: int) -> None:
         (_core.DATA_DIR / WITNESSES_NAME).unlink(missing_ok=True)
         return
     lines = ['# RightsFrames witnesses (python tools/rf_checkpoint.py add-witness / quorum).',
-             '# witness <verifier key> <submission URL prefix>', f'quorum {quorum}']
+             '# witness <verifier key> <submission URL prefix>; a witness with an Ed25519 and an',
+             '# ML-DSA-44 key has one line for each, with the same name and URL.', f'quorum {quorum}']
     lines += [f'witness {item["vkey"]} {item["url"]}' for item in witnesses]
     _core._atomic_write(_core.DATA_DIR / WITNESSES_NAME, ('\n'.join(lines) + '\n').encode('utf-8'), 0o600)
 
 
 def add_witness(vkey_text: str, url: str) -> dict[str, Any]:
+    """Add a witness key. A second key for a witness already configured (its ML-DSA-44 key
+    beside its Ed25519 one) is added to it, at the same URL, and the witness still counts once."""
     _core._secure_directory()
     config = read_witness_config()
     if not any(path.exists() for path in _paths()):
@@ -462,31 +528,32 @@ def add_witness(vkey_text: str, url: str) -> dict[str, Any]:
                                  'sealed), then add witnesses once they list its log verifier key '
                                  '(docs/WITNESSING.md)')
     entry = _witness_entry(vkey_text, url)
-    if any(item['name'] == entry['name'] for item in config['witnesses']):
-        raise WitnessConfigError(f'witness {entry["name"]} is already configured')
-    if len(config['witnesses']) >= MAX_WITNESSES:
+    _check_entry(config['witnesses'], entry, '')
+    names = witness_names(config['witnesses'])
+    if entry['name'] not in names and len(names) >= MAX_WITNESSES:
         raise WitnessConfigError(f'at most {MAX_WITNESSES} witnesses')
     _write_witness_config(config['witnesses'] + [entry], config['quorum'])
     return read_witness_config()
 
 
 def remove_witness(name: str) -> dict[str, Any]:
+    """Remove a witness, with every key it has."""
     config = read_witness_config()
     kept = [item for item in config['witnesses'] if item['name'] != name]
     if len(kept) == len(config['witnesses']):
         raise WitnessConfigError(f'no witness named {name} is configured')
-    _write_witness_config(kept, min(config['quorum'], max(len(kept), 1)))
+    _write_witness_config(kept, min(config['quorum'], max(len(witness_names(kept)), 1)))
     return read_witness_config()
 
 
 def set_quorum(quorum: int) -> dict[str, Any]:
     config = read_witness_config()
-    if not config['witnesses']:
+    count = len(witness_names(config['witnesses']))
+    if not count:
         raise WitnessConfigError('no witnesses configured: add one first '
                                  '(python tools/rf_checkpoint.py add-witness)')
-    if not isinstance(quorum, int) or quorum < 1 or quorum > max(len(config['witnesses']), 1):
-        raise WitnessConfigError(f'quorum must be between 1 and the number of witnesses '
-                                 f'({len(config["witnesses"])})')
+    if not isinstance(quorum, int) or quorum < 1 or quorum > count:
+        raise WitnessConfigError(f'quorum must be between 1 and the number of witnesses ({count})')
     _write_witness_config(config['witnesses'], quorum)
     return read_witness_config()
 
@@ -542,7 +609,10 @@ def add_checkpoint_body(old: int, proof: Sequence[str], note: bytes) -> bytes:
     return ('\n'.join(lines) + '\n\n').encode('ascii') + note
 
 
-def _accept(witness: dict[str, Any], info: dict[str, Any], data: bytes) -> dict[str, Any]:
+def _accept(witness: dict[str, Any] | list[dict[str, Any]], info: dict[str, Any], data: bytes) -> dict[str, Any]:
+    """The cosignatures in a witness's response by the keys this node configured for it.
+    Every one of them must verify; at least one must be there."""
+    keys = witness if isinstance(witness, list) else [witness]
     if len(data) > MAX_RESPONSE_BYTES:
         return {'status': 'invalid', 'error': 'the witness response is too large'}
     try:
@@ -552,16 +622,23 @@ def _accept(witness: dict[str, Any], info: dict[str, Any], data: bytes) -> dict[
         signatures = parse_signature_lines(data)
     except ValueError as exc:
         return {'status': 'invalid', 'error': f'the witness response is malformed ({exc})'}
+    wanted = {(key['name'], key['key_hash']): key for key in keys}
+    lines, stamps, algorithms = [], [], []
     for name, digest, signature in signatures:
-        if name != witness['name'] or digest != witness['key_hash']:
+        key = wanted.get((name, digest))
+        if key is None:
             continue  # another key of the witness, or one this node does not trust
         try:
-            timestamp = verify_cosignature(info['text'], witness, signature)
+            stamps.append(verify_cosignature(info['text'], key, signature))
         except ValueError as exc:
-            return {'status': 'invalid', 'error': f'the witness returned a bad cosignature ({exc})'}
-        return {'status': 'cosigned', 'timestamp': timestamp,
-                'line': signature_line(name, digest, signature)}
-    return {'status': 'invalid', 'error': 'the witness response holds no cosignature by its configured key'}
+            return {'status': 'invalid', 'error': f'the witness returned a bad '
+                                                  f'{ALGORITHM_NAMES[key["algorithm"]]} cosignature ({exc})'}
+        lines.append(signature_line(name, digest, signature))
+        algorithms.append(ALGORITHM_NAMES[key['algorithm']])
+    if not lines:
+        return {'status': 'invalid', 'error': 'the witness response holds no cosignature by its configured key'}
+    return {'status': 'cosigned', 'timestamp': max(stamps), 'line': b''.join(lines),
+            'algorithms': sorted(set(algorithms))}
 
 
 def _parse_size(data: bytes) -> int | None:
@@ -571,12 +648,14 @@ def _parse_size(data: bytes) -> int | None:
     return int(text[:-1])
 
 
-def ask_witness(witness: dict[str, Any], note: bytes, info: dict[str, Any], old: int,
+def ask_witness(witness: dict[str, Any] | list[dict[str, Any]], note: bytes, info: dict[str, Any], old: int,
                 post: Callable[[str, bytes, float], tuple[int, bytes]] = http_post,
                 timeout: float = HTTP_TIMEOUT_SECONDS) -> dict[str, Any]:
-    """Submit one checkpoint to one witness, following its 409 to the size it last cosigned."""
-    url = witness['url'].rstrip('/') + '/add-checkpoint'
-    outcome: dict[str, Any] = {'name': witness['name'], 'url': witness['url']}
+    """Submit one checkpoint to one witness (one key, or the keys it has under one name and
+    URL), following its 409 to the size it last cosigned."""
+    keys = witness if isinstance(witness, list) else [witness]
+    url = keys[0]['url'].rstrip('/') + '/add-checkpoint'
+    outcome: dict[str, Any] = {'name': keys[0]['name'], 'url': keys[0]['url']}
     for _ in range(3):
         if old > info['size']:
             return {**outcome, 'status': 'conflict', 'witness_size': old,
@@ -596,7 +675,7 @@ def ask_witness(witness: dict[str, Any], note: bytes, info: dict[str, Any], old:
             old, outcome['witness_size'] = size, size
             continue
         if code == 200:
-            return {**outcome, **_accept(witness, info, data)}
+            return {**outcome, **_accept(keys, info, data)}
         detail = REFUSALS.get(code, f'the witness answered HTTP {code}')
         return {**outcome, 'status': 'refused', 'http_status': code, 'error': detail}
     return {**outcome, 'status': 'refused', 'error': 'the witness kept changing its tree size'}
@@ -624,22 +703,24 @@ def submit(post: Callable[[str, bytes, float], tuple[int, bytes]] = http_post,
                                      'python tools/rf_checkpoint.py add-witness')
         raise WitnessConfigError(f'{WITNESSES_NAME} lists no witness: add one (python tools/rf_checkpoint.py '
                                  f'add-witness), or delete {path} to turn witnessing off')
-    if quorum > len(witnesses):
-        raise WitnessConfigError(f'quorum {quorum} but only {len(witnesses)} witness(es) configured')
+    groups = witness_groups(witnesses)
+    if quorum > len(groups):
+        raise WitnessConfigError(f'quorum {quorum} but only {len(groups)} witness(es) configured')
     note, info = sign_checkpoint()
     state = _read_state()
     never_witnessed = not (_core.DATA_DIR / WITNESSED_NAME).exists()
     lines: list[bytes] = []
     results: list[dict[str, Any]] = []
     unlisted = 0
-    for witness in witnesses:
-        old = state.get(witness['vkey'], {}).get('size', 0)
-        result = ask_witness(witness, note, info, old, post, timeout)
+    for group in groups:
+        state_key = group[0]['vkey']  # one witness, one tree size, whichever keys it has
+        old = state.get(state_key, {}).get('size', 0)
+        result = ask_witness(group, note, info, old, post, timeout)
         if result['status'] == 'cosigned':
             lines.append(result.pop('line'))
-            state[witness['vkey']] = {'size': info['size'], 'timestamp': result['timestamp']}
+            state[state_key] = {'size': info['size'], 'timestamp': result['timestamp']}
         elif 'witness_size' in result:
-            state[witness['vkey']] = {'size': result['witness_size']}
+            state[state_key] = {'size': result['witness_size']}
         elif result.get('http_status') == 404 and not old:
             unlisted += 1
         results.append(result)
@@ -672,7 +753,8 @@ def witnessed() -> dict[str, Any] | None:
         if witness is None:
             continue
         try:
-            cosigners.append({'name': name, 'timestamp': verify_cosignature(text, witness, signature)})
+            cosigners.append({'name': name, 'timestamp': verify_cosignature(text, witness, signature),
+                              'algorithm': ALGORITHM_NAMES[witness['algorithm']]})
         except ValueError:
             continue
     return {'origin': origin, 'size': size, 'root': _b64(root), 'cosigners': cosigners,
@@ -697,9 +779,10 @@ def status() -> dict[str, Any]:
     state = _read_state()
     if config['witnesses']:
         report['quorum'] = config['quorum']
-    report['witnesses'] = [{'name': item['name'], 'url': item['url'],
-                            'cosigned_size': state.get(item['vkey'], {}).get('size')}
-                           for item in config['witnesses']]
+    report['witnesses'] = [{'name': group[0]['name'], 'url': group[0]['url'],
+                            'algorithms': [ALGORITHM_NAMES[item['algorithm']] for item in group],
+                            'cosigned_size': state.get(group[0]['vkey'], {}).get('size')}
+                           for group in witness_groups(config['witnesses'])]
     stored = witnessed()
     if stored is not None:
         report['witnessed'] = {key: stored[key] for key in ('size', 'root', 'cosigners')}

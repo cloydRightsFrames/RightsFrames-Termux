@@ -28,17 +28,36 @@ RightsFrames node. That includes the public witness network at witness-network.o
   rotate with the anchor keys, because every witness is configured with it.
 - **A checkpoint** is a C2SP signed note (c2sp.org/signed-note, c2sp.org/tlog-checkpoint):
   the origin, the number of anchors, and the tree's root hash, signed by the checkpoint
-  key. Witnesses add cosignatures (c2sp.org/tlog-cosignature, `cosignature/v1`, Ed25519).
+  key. Witnesses add cosignatures (c2sp.org/tlog-cosignature):
+  - **ML-DSA-44** (signature type 0x06): post-quantum, and recommended by C2SP for new
+    deployments. It is FIPS 204 with an empty context over the `CosignedSubtree` structure
+    (`subtree/v1`), which also commits to the witness's name.
+  - **Ed25519 `cosignature/v1`** (type 0x04).
+
+  A witness may hold one key of each type. It then returns one cosignature per key, and
+  still counts as one witness toward the quorum. Clients that understand only Ed25519
+  keep working, and post-quantum checks count the ML-DSA-44 cosignature.
 - **Submission** follows c2sp.org/tlog-witness. The node POSTs each new checkpoint to
   every witness's `add-checkpoint` endpoint, with the consistency proof from the size
   that witness last cosigned. When a witness reports another size (HTTP 409), the node
   retries from that size.
 
 The node never signs a checkpoint over an anchor log that does not verify, and checks
-every cosignature it gets back. Its own code and the independent verifier are checked
-against each other and against test vectors written with the Go reference
-implementations (`golang.org/x/mod/sumdb/note`, `github.com/transparency-dev/formats`,
-`github.com/transparency-dev/merkle`) in `tests/data/c2sp/`.
+every cosignature it gets back, of either type. Its own code and the independent
+verifier are checked against each other and against test vectors written with the Go
+reference implementations (`golang.org/x/mod/sumdb/note`,
+`github.com/transparency-dev/formats`, `github.com/transparency-dev/merkle`) in
+`tests/data/c2sp/`.
+
+ML-DSA-44 cosignatures are checked in these ways:
+- a byte-for-byte test of the `CosignedSubtree` encoding, written out from the
+  specification;
+- the node and the verifier, which are separate implementations, must agree;
+- the signatures themselves come from pyca/cryptography (OpenSSL);
+- the code follows the Go reference, `filippo.io/torchwood`, in three rules:
+  - it uses the empty FIPS 204 context;
+  - it refuses checkpoints with extension lines;
+  - it requires the empty hash for an empty tree.
 
 ## Set it up on the node (Termux)
 
@@ -142,14 +161,27 @@ python verifier/rf_witness.py add-log --dir /srv/rf-witness --vkey 'LOG VERIFIER
 python verifier/rf_witness.py serve --dir /srv/rf-witness --listen 127.0.0.1:8080 --prefix /rightsframes
 ```
 
-`init` prints the witness's verifier key; give it and the public URL to the node
-operator. Serve it behind an HTTPS reverse proxy: the node accepts plain HTTP only on
+`init` makes an ML-DSA-44 key and an Ed25519 key, and prints one verifier key per line.
+`--algorithm mldsa44` or `--algorithm ed25519` makes only that one. Give the keys and the
+public URL to the node operator.
+
+To give an existing Ed25519 witness a post-quantum key, run:
+
+```
+python verifier/rf_witness.py add-key --dir /srv/rf-witness --algorithm mldsa44
+```
+
+Then restart it. A log may also sign its own checkpoints with an ML-DSA-44 key (type
+0x06, key name = the origin); `add-log` accepts that key too. Serve it behind an HTTPS reverse proxy: the node accepts plain HTTP only on
 loopback. To seal the witness key at rest, set `RF_WITNESS_PASSPHRASE_FILE` to a file
 holding a passphrase of at least 16 characters before `init` and `serve`.
 
 The reference witness:
 
-- cosigns only checkpoints signed by a log key it trusts, for an origin it knows;
+- cosigns only checkpoints signed by a log key it trusts (Ed25519 or ML-DSA-44), for an
+  origin it knows;
+- cosigns with every key it has. ML-DSA-44 does not sign extension lines, so on a checkpoint
+  that has them it cosigns with Ed25519 only, and an ML-DSA-44-only witness refuses it;
 - cosigns only a checkpoint that a valid consistency proof shows extends the one it
   cosigned before, and keeps every inconsistent request as evidence in `evidence/`;
 - re-verifies its own cosignature on its stored state and refuses to serve a log
@@ -169,6 +201,11 @@ key. Check it against the witnesses you trust:
 python verifier/rf_verify.py bundle.zip --witness VKEY --witness VKEY2 --witness-quorum 1 --require-witnessed-head
 ```
 
+Name a witness once for each key you trust. A witness named with both its keys counts
+once. `--witness-pq-only` counts only ML-DSA-44 cosignatures toward the quorum, so the
+check holds even against a quantum computer that can forge Ed25519. A bad cosignature of
+either type still fails the bundle.
+
 The verifier recomputes the checkpoint's root from the bundle's anchors, checks the
 checkpoint key's signature and every cosignature by the witnesses you named, and
 reports trust level `witnessed`. `--require-witnessed-head` fails unless the checkpoint
@@ -181,7 +218,9 @@ check, because the node cannot choose which checkpoint you see.
 published checkpoint against the `.leaves` files and the pins, and requires the newest
 one to be cosigned by the witnesses you named (all of them, or `--witness-quorum N`).
 On Windows: `tools\rf-buyer-check.ps1 -Witness VKEY1,VKEY2`. Without `--witness`, the
-check lists the cosigners but relies on none of them.
+check lists the cosigners but relies on none of them. With `--pq-only`, the witness check
+counts only when the witnesses you named reach the quorum with ML-DSA-44 cosignatures. The
+quantum-posture table then lists them as post-quantum evidence.
 
 Take witness verifier keys from the witness operators, never from the node or this
 repository. For the public network, each witness's key is on its operator's about page,
@@ -201,6 +240,9 @@ to a witness the node runs.
   be.
 - **Changing the checkpoint key is manual.** Witnesses are configured with the key and
   do not follow changes on their own. A new key means asking every witness again.
+- **Not every witness has a post-quantum key yet.** A node can add a witness's ML-DSA-44
+  key next to its Ed25519 key at any time (`add-witness` with the second key, same URL).
+  Until enough of your witnesses have one, `--pq-only` does not count witness evidence.
 - **The public witness network is experimental.** It has testing and staging lists; a
   production list does not exist yet.
 - **The checkpoint key is defense in depth.** A buyer's assurance rests on the
