@@ -848,8 +848,10 @@ cmd_up() {
 
 # ---------------------------------------------------------------- doctor ---
 read -r -d '' PY_DOCTOR <<'PY' || true
-import importlib.metadata as md, re, sys
+import importlib.metadata as md, os, re, sys
 lock = sys.argv[1]
+home = os.environ.get('HOME', '')
+shown_lock = '~/' + lock[len(home) + 1:] if home and lock.startswith(home + '/') else lock
 
 
 def out(status, label, detail, fix=''):
@@ -880,11 +882,13 @@ for name, version in sorted(wanted.items()):
         continue
     if have != version:
         other.append(f'{name} {have} (locked {version})')
-fix = 'python -m pip install --require-hashes -r core/requirements.txt'
+fix = f'python -m pip install --require-hashes -r {shown_lock}'
 if missing:
     out('fail', 'packages', f'not installed: {", ".join(missing)}', fix)
 elif other:
-    out('warn', 'packages', f'differ from the lock: {", ".join(other[:3])}', fix)
+    out('warn', 'packages', f'differ from the lock: {", ".join(other[:3])}'
+        f'{f" and {len(other) - 3} more" if len(other) > 3 else ""} (installing the lock also'
+        ' changes them for every other app on this Python)', fix)
 else:
     out('ok', 'packages', f'all {len(wanted)} match core/requirements.txt')
 
@@ -1166,10 +1170,9 @@ COMPLETION
 # whether the node is still logged in: an expired node key leaves tailscaled up and
 # the tailnet unreachable. Rows: status, label, detail, fix (the report adds detail).
 read -r -d '' PY_TAILSCALE <<'PY' || true
-import json, subprocess, sys, time
+import json, re, subprocess, sys, time
 from datetime import datetime, timezone
 mode, cli, socket, pids = sys.argv[1:5]
-DEFAULT = '/var/run/tailscale/tailscaled.sock'
 now = time.time()
 
 
@@ -1209,6 +1212,11 @@ if not cli:
     sys.exit(0)
 where = socket or 'the default socket'
 data, err = ask(True)
+wrapped = False
+if data is None and socket and 'provided multiple times' in err:
+    # The tailscale on PATH is a wrapper that passes --socket itself.
+    wrapped = True
+    data, err = ask(False)
 if data is None:
     if pids:
         out('fail', 'tailscale', f'tailscaled runs (pid {pids}) but does not answer on {where}: {err}',
@@ -1256,11 +1264,17 @@ else:
 if mode != 'report':
     sys.exit(0)
 out('info', 'daemon', f'tailscaled pid {pids or "not found"}; socket {where}')
-if socket and socket != DEFAULT:
+if wrapped:
+    out('ok', 'scripts', f'{cli} passes --socket itself, so scripts that call it reach tailscaled')
+elif socket:
     plain, plain_err = ask(False)
     if plain is None:
-        out('warn', 'scripts', f'plain `tailscale status` fails here ({plain_err}): it looks for {DEFAULT}. '
-            f'A script that runs it reports Tailscale down while it runs; give it --socket {socket}', '')
+        tried = re.search(r'dial unix (\S+?):', plain_err)
+        out('warn', 'scripts', 'plain `tailscale status` cannot reach tailscaled'
+            + (f' (it tries {tried.group(1)})' if tried else '')
+            + ', so a script that runs it reports Tailscale down. A wrapper or alias that adds'
+            ' --socket helps only where it comes first in PATH (a script that puts'
+            f' $PREFIX/bin first gets the real tailscale): give scripts --socket {socket}', '')
     else:
         out('ok', 'scripts', 'plain `tailscale status` reaches tailscaled too')
 for warning in data.get('Health') or []:
@@ -1336,7 +1350,10 @@ tailscale_renew() {
   [[ -n $cli ]] || die "the tailscale command is not installed (pkg install tailscale)"
   socket="$(tailscale_socket)"
   local -a ts=("$cli")
-  [[ -z $socket ]] || ts+=(--socket "$socket")
+  # A tailscale that is a wrapper passing --socket itself refuses a second one.
+  local probe=""
+  [[ -z $socket ]] || probe="$("$cli" --socket "$socket" version 2>&1 || true)"
+  if [[ -n $socket && $probe != *'provided multiple times'* ]]; then ts+=(--socket "$socket"); fi
   printf '%s── rf tailscale renew ──%s socket %s\n' "$C_B" "$C_OFF" "${socket:-default}"
   warn "heads-up" "the tailnet can drop for a moment: do not run this over Tailscale SSH"
   note "how" "Tailscale prints a login link: open it on this phone, sign in, and the key is renewed"

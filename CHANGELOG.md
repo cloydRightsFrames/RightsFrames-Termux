@@ -106,6 +106,13 @@ every release is an annotated tag built, reproduced and attested by
 - The API container image includes `verifier/rf_slhdsa.py` and `verifier/rf_witness.py`.
 
 ### Fixed
+- `rf tailscale` no longer says plain `tailscale status` looks in `/var/run`: it names the
+  path that call tried (on Termux, a relative `tailscaled.sock`) and explains that a wrapper
+  or alias adding `--socket` helps only where it comes first in PATH. A `tailscale` that is
+  such a wrapper (it refuses a second `--socket`) is called without one, in the report and
+  in `rf tailscale renew`. `rf doctor` names the lock in its pip fix by full path, so the fix
+  works from any folder, and says that installing the lock changes those packages for every
+  app sharing the Python.
 - `verifier/rf_timestamp.py`: a time-stamp response whose PKIStatus is not one of RFC 3161's
   is rejected as "an unknown PKIStatus". A status of more than 4300 digits raised Python's
   ValueError instead of `TimestampError` (found by the coverage-guided fuzzer).
