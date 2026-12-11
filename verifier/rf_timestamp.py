@@ -237,7 +237,10 @@ def token_from_response(data: bytes) -> bytes:
     status = _fields(items[0], 'PKIStatusInfo', 1, 3)
     code = _int(status[0], 'PKIStatus')
     if code not in (0, 1):
-        _fail(f'the TSA refused the request (PKIStatus {code})')
+        # Only RFC 3161's statuses are shown. A response can carry any integer, and
+        # Python refuses to print one longer than 4300 digits (ValueError).
+        shown = f'PKIStatus {code}' if 2 <= code <= 5 else 'an unknown PKIStatus'
+        _fail(f'the TSA refused the request ({shown})')
     if len(items) != 2:
         _fail('granted response carries no time-stamp token')
     return items[1].raw
