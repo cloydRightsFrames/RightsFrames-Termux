@@ -40,7 +40,7 @@ import argparse
 import hashlib
 import json
 import sys
-from typing import Any
+from typing import Any, NoReturn
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -67,7 +67,7 @@ class ReceiptError(ValueError):
     """The receipt is malformed or does not verify."""
 
 
-def _fail(message: str) -> None:
+def _fail(message: str) -> NoReturn:
     raise ReceiptError(message)
 
 
