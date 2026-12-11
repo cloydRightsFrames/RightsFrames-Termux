@@ -298,6 +298,71 @@ The full production deployment (IDS, threat-intel feeds, automated backup
 verification, self-healing process supervision) runs as a personal
 Android/Termux stack and is not included here.
 
+## Termux Node: One Command (`rf`)
+
+`termux/rf.sh` puts the whole node behind one command. `rf up` runs the day from start
+to finish: it updates the checkout (rf-sync), anchors, pins, proves, time-stamps and
+publishes the day (rf-daily, which records an rf-attest attestation first), and ends
+with a one-screen dashboard and the next command to run, if any. Each step is the
+existing tool, so every safety rule above still holds. Run it as often as you like:
+when today's anchor is already published, `rf up` checks the node read-only instead
+of anchoring again (`--anchor` forces a new one).
+
+    bash ~/RightsFrames-Termux/termux/rf.sh install   # once: rf, rf-sync, rf-attest, rf-daily; daily cron job; tab completion
+    rf doctor                                         # what this phone is missing, and the fix for each
+    rf up                                             # the whole day in one command
+    rf                                                # dashboard: code, ledger, pins, daily run, security, services, Tailscale, phone
+
+```
+── rf up ── 2026-12-10 15:33:10 UTC · rf 1.0.0
+▸ 1 sync update from GitHub main
+  ● sync       already at c1c2155b93
+▸ 3 anchor attest, anchor, pin, prove, time-stamp, publish (the last anchor is 22h old)
+  ● anchor     anchor #212 published
+── rf up: ok in 48s ──
+
+── RightsFrames node ── 2026-12-10 15:34 UTC · rf 1.0.0
+  ● code       c1c2155b93 on main, up to date with GitHub (fetched just now)
+  ● ledger     1284 entries; anchor #212 just now (Ed25519 + ML-DSA-87 + SLH-DSA); keys sealed; verified just now
+  ● pins       212 pins, newest #212 just now; all on GitHub
+  ● daily      ok just now: anchor #212 published; cron 03:17
+  ● security   24 pass, 0 warn, 0 fail (just now)
+  ● services   6/6 healthy (watchdog just now)
+  ● tailscale  running as a17 100.64.0.7; key expiry disabled
+  ● phone      battery 84%, plugged ac
+  → all good
+```
+
+`rf up --dry-run` shows what would happen and changes nothing. `--heal` also runs
+rf-pinnacle to repair and supervise the service stack, and `--full` ends with the public
+buyer check of the published record, exactly as anyone outside runs it. If the update
+changes `rf` itself, the new version runs the remaining steps. GitHub being unreachable
+does not stop the day: it is anchored and pinned on the phone and pushed by the next run.
+
+If the phone already has an `rf` of its own (a launcher script, or an alias or function in
+a shell start-up file), `rf install` leaves it alone and installs this one as `rfn`
+(`--name NAME` picks another name), and every command it suggests uses that name.
+
+`rf tailscale` asks the running tailscaled, on the socket it actually listens on, whether
+the node is logged in and when its node key expires; the dashboard and `rf doctor` show
+the same line. A tailscaled process can run for days after its key expired while the
+tailnet is unreachable, and on Android a userspace tailscaled has its own socket, so a
+script that runs plain `tailscale status` reports Tailscale down while it runs: the report
+says which of the two it is. `rf tailscale renew` runs `tailscale up --force-reauth` on
+that socket, keeping the node's other settings, and Tailscale prints the login link. For
+an always-on node, turning key expiry off in the Tailscale admin console (Machines, then
+the node's menu, Disable key expiry) avoids renewals altogether.
+
+Every other tool is a subcommand with the node's settings, the same defaults cron uses:
+`rf verify` (ledger, anchor log and pins, read-only; or `rf verify FILE` for a bundle,
+receipt or proof), `rf receipt ENTRY_ID`, `rf proof FROM_SEQ`, `rf evidence`, `rf demo`,
+`rf check`, `rf rotate`, `rf seal`, `rf witness`, `rf repair`, `rf logs`, and the node
+scripts themselves as `rf sync`, `rf attest`, `rf daily` and `rf pinnacle`.
+
+Exit codes of `rf up`: 0 all good, 4 needs attention, 5 anchored and pinned on the phone
+but not pushed, 1 usage or setup error. `rf` and `rf doctor` exit 4 on a failure
+(`--strict`: on a warning too). Log: `~/.rightsframes/rf/rf-up.log`.
+
 ## Termux Node: Self-Healing Installer
 
 `termux/rf-pinnacle.sh` hardens the Android/Termux node in one idempotent run:
