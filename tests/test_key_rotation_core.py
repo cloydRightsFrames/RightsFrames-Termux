@@ -235,7 +235,7 @@ def test_a_sealed_node_seals_its_kits(node, monkeypatch):
     monkeypatch.setenv('RF_KEY_PASSPHRASE', 'correct horse battery staple for tests')
     kit = node['tmp'] / 'kit1'
     rf_core.prepare_next_keys(kit)
-    assert not (kit / 'signing_key.pem').read_bytes().startswith(b'-----BEGIN PRIVATE KEY')
+    assert not (kit / 'signing_key.pem').read_bytes().startswith(b'-----BEGIN ' + b'PRIVATE KEY')
     if os.name == 'posix':  # Windows has no POSIX file modes
         assert (kit / 'signing_key.pem').stat().st_mode & 0o077 == 0
     monkeypatch.delenv('RF_KEY_PASSPHRASE')

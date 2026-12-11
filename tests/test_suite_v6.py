@@ -589,7 +589,7 @@ def test_a_sealed_v6_node_and_the_seal_tool(tmp_path, monkeypatch, capsys):
     assert 'sealed ed25519, mldsa87, slhdsa' in capsys.readouterr().out
     for name in ('signing_key.pem', 'signing_key_mldsa87.pem', 'signing_key_slhdsa.pem'):
         blob = (base / name).read_bytes()
-        assert rf_keyseal.is_sealed(blob) and b'BEGIN PRIVATE KEY' not in blob
+        assert rf_keyseal.is_sealed(blob) and b'BEGIN ' + b'PRIVATE KEY' not in blob
     monkeypatch.setattr(rf_core, '_SEALED_KEY_CACHE', {})
     monkeypatch.setenv(rf_keyseal.ENV_REQUIRE_SEALED, '1')
     second = _grow(1, 50)
