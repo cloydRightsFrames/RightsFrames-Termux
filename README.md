@@ -521,9 +521,10 @@ made before time-stamping began carry only a later token. Everything is hashed w
 SHA-256, which CNSA 2.0 does not accept; [docs/DESIGN-SUITE-V7.md](docs/DESIGN-SUITE-V7.md)
 says when and how a SHA-384 suite would be built. No third-party security
 audit has been performed yet; [docs/INDEPENDENT-REVIEW-SCOPE.md](docs/INDEPENDENT-REVIEW-SCOPE.md)
-is the statement of work for one. Changes to `main` need two approvals, but
-today those come from the maintainer's second account and one collaborator,
-so they are not an independent code review.
+is the statement of work for one. Changes to `main` need two approvals:
+one comes from the maintainer and the other from a family member who reviews
+through an account the maintainer holds (`JessicaGypsy`), so neither is an
+independent code review.
 
 ## License
 
