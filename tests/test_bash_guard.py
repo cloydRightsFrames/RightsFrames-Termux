@@ -84,7 +84,7 @@ def test_every_bash_script_starts_with_the_guard():
     scripts = _bash_scripts()
     if scripts is None:
         pytest.skip('not a git checkout')
-    assert {'termux/rf-daily.sh', 'termux/rf-attest.sh', 'termux/rf-sync.sh',
+    assert {'termux/rf.sh', 'termux/rf-daily.sh', 'termux/rf-attest.sh', 'termux/rf-sync.sh',
             'termux/rf-pinnacle.sh', 'tools/verify_release_external.sh'} <= set(scripts)
     for name in scripts:
         lines = (ROOT / name).read_text(encoding='utf-8').splitlines()
@@ -97,7 +97,7 @@ def test_every_bash_script_starts_with_the_guard():
 
 @runs_scripts
 @pytest.mark.parametrize('shell', OTHER_SHELLS, ids=' '.join)
-@pytest.mark.parametrize('script', ['termux/rf-daily.sh', 'termux/rf-attest.sh',
+@pytest.mark.parametrize('script', ['termux/rf.sh', 'termux/rf-daily.sh', 'termux/rf-attest.sh',
                                     'termux/rf-sync.sh'])
 def test_another_shell_runs_the_script_with_bash(tmp_path, shell, script):
     result = subprocess.run([*shell, str(ROOT / script), '--version'], cwd=tmp_path,
