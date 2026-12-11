@@ -522,8 +522,8 @@ SHA-256, which CNSA 2.0 does not accept; [docs/DESIGN-SUITE-V7.md](docs/DESIGN-S
 says when and how a SHA-384 suite would be built. No third-party security
 audit has been performed yet; [docs/INDEPENDENT-REVIEW-SCOPE.md](docs/INDEPENDENT-REVIEW-SCOPE.md)
 is the statement of work for one. Changes to `main` need two approvals, but
-today those come from the maintainer's second account and one collaborator,
-so they are not an independent code review.
+the second comes from one of two reviewers who are close to the maintainer,
+so neither is an independent code review.
 
 ## License
 
