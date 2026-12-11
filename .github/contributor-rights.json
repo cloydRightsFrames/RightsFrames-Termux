@@ -9,14 +9,14 @@
       "basis": "The owner's primary GitHub account."
     },
     "charlieloydrightsframes2027": {
-      "kind": "owner",
+      "kind": "contributor",
       "holder": "Charlie Loyd",
-      "basis": "A GitHub account of the owner; see legal/OWNERSHIP-DECLARATION.md."
+      "basis": "Used by a reviewer who is not the owner, to review, approve and merge at the owner's request. The reviewer signed a written, witnessed confirmation and assignment to the owner of any rights in the Project on 2026-12-11; the owner holds the original. The owner's Claude Code sessions also work through this account; what they make is the owner's. See docs/IP-OWNERSHIP.md."
     },
     "JessicaGypsy": {
-      "kind": "owner",
+      "kind": "contributor",
       "holder": "Charlie Loyd",
-      "basis": "A GitHub account of the owner (confirmed by the owner on 2026-12-04); see legal/OWNERSHIP-DECLARATION.md."
+      "basis": "Used by a reviewer who is not the owner, to review, approve and merge at the owner's request. The reviewer signed a written, witnessed confirmation and assignment to the owner of any rights in the Project on 2026-12-11; the owner holds the original. Commits under this account were made by the owner's Claude Code sessions (#134 to #137) or are merges. See docs/IP-OWNERSHIP.md."
     },
     "claude": {
       "kind": "ai-tool",
