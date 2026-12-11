@@ -449,11 +449,17 @@ class Tailnet:
 printf '%s\\n' "$*" >> {self.calls}
 sock=""
 if [ "$1" = --socket ]; then sock=$2; shift 2; fi
-if [ "$sock" != "{self.socket}" ]; then
-  echo "failed to connect to local tailscaled; it doesn't appear to be running" >&2; exit 1
+if [ -n "$sock" ] && [ -f {self.dir / 'wrapper'} ]; then
+  echo "invalid value \"$sock\" for flag -socket: flag provided multiple times" >&2; exit 2
+fi
+if [ "$sock" != "{self.socket}" ] && [ ! -f {self.dir / 'wrapper'} ]; then
+  echo "failed to connect to local tailscaled (which appears to be running as tailscaled, pid 1). Got error: \
+Failed to connect to local Tailscale daemon for /localapi/v0/status; not running? \
+Error: dial unix tailscaled.sock: connect: no such file or directory" >&2; exit 1
 fi
 case "$1" in
   status) cat {self.dir / 'status.json'} ;;
+  version) echo 1.96.0 ;;
   up)
     if [ -f {self.dir / 'flags-needed'} ] && ! printf '%s' "$*" | grep -q -- --accept-routes; then
       cat {self.dir / 'needs-flags.txt'} >&2; exit 1
@@ -498,8 +504,10 @@ def test_an_expired_key_with_tailscaled_running_is_named_and_the_renewal_suggest
     assert report.returncode == 4
     assert f'socket {tailnet.socket}' in report.stdout, 'the socket comes from the daemon\'s command line'
     # Why a launcher that runs plain `tailscale status` reports Tailscale down.
-    assert 'plain `tailscale status` fails here' in report.stdout
-    assert f'give it --socket {tailnet.socket}' in report.stdout
+    assert 'plain `tailscale status` cannot reach tailscaled (it tries tailscaled.sock)' in report.stdout
+    assert f'give scripts --socket {tailnet.socket}' in report.stdout
+    assert 'helps only where it comes first in PATH' in report.stdout
+    assert '/var/run' not in report.stdout
     assert 'Disable key expiry' in report.stdout
     assert 'tailscale renew' in report.stdout
 
@@ -545,3 +553,31 @@ def test_renew_never_runs_a_suggested_command_that_is_not_plain_flags(node, tail
     assert 'run the command Tailscale printed above' in proc.stdout
     assert len([c for c in tailnet.calls.read_text().splitlines() if ' up ' in f' {c} ']) == 1
     assert not list(node.tmp.rglob('PWNED'))
+
+
+def test_a_tailscale_wrapper_that_passes_the_socket_itself(node, tailnet):
+    # On PATH, tailscale is a wrapper adding --socket: a second --socket is refused
+    # ("flag provided multiple times"), so rf calls it without one.
+    (tailnet.dir / 'wrapper').touch()
+    tailnet.state('NeedsLogin', timedelta(hours=-1))
+    tailnet.state('Running', timedelta(days=180), path='renewed.json')
+    report = node.rf('tailscale')
+    assert 'the node key has expired' in report.stdout, report.out
+    assert 'passes --socket itself' in report.stdout
+    renew = node.rf('tailscale', 'renew')
+    assert renew.returncode == 0, renew.out
+    ups = [c for c in tailnet.calls.read_text().splitlines() if ' up ' in f' {c} ']
+    assert ups == ['up --force-reauth'], ups
+
+
+def test_doctor_names_the_lock_by_its_full_path(node):
+    lock = node.repo / 'core' / 'requirements.txt'
+    text = lock.read_text()
+    name = 'cryptography'
+    start = text.index(name + '==')
+    version = text[start + len(name) + 2:].split()[0]
+    lock.write_text(text.replace(f'{name}=={version}', f'{name}==0.0.1', 1))
+    proc = node.rf('doctor')
+    assert f'{name} ' in proc.stdout and '(locked 0.0.1)' in proc.stdout, proc.stdout
+    assert 'every other app on this Python' in proc.stdout
+    assert f'fix: python -m pip install --require-hashes -r {lock}' in proc.stdout
