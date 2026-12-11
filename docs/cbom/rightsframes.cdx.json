@@ -1,0 +1,1649 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "name": "rf_cbom",
+          "version": "1.0.0"
+        }
+      ]
+    },
+    "component": {
+      "type": "application",
+      "bom-ref": "rightsframes",
+      "name": "RightsFrames-Termux",
+      "description": "Tamper-evident ledger, its independent verifier and the published-record tools."
+    },
+    "properties": [
+      {
+        "name": "rightsframes:cbom:scope",
+        "value": "Tracked Python, shell and PowerShell files outside tests/, fuzz/, .github/"
+      },
+      {
+        "name": "rightsframes:cbom:out-of-scope",
+        "value": "git object hashing (SHA-1 with collision detection, or SHA-256 repositories) only carries and stores the published record; integrity rests on the record's own SHA-256 chain, signatures and time-stamps. TLS for git and HTTPS is negotiated by the platform's OpenSSL and is listed in the release SBOM, not here. Signatures inside third-party RFC 3161 tokens are listed because RightsFrames verifies them."
+      },
+      {
+        "name": "rightsframes:cbom:regenerate",
+        "value": "python3 tools/rf_cbom.py generate"
+      },
+      {
+        "name": "rightsframes:cbom:policy-source",
+        "value": "NIST IR 8547, Transition to Post-Quantum Cryptography Standards (final, 2026-10-27): every quantum-vulnerable signature and key-establishment algorithm is deprecated after 2030 and disallowed after 2035, at every key size"
+      },
+      {
+        "name": "rightsframes:cbom:policy-source",
+        "value": "NSA CNSA 2.0 (2022-09, FAQ updated 2024-12): ML-KEM-1024, ML-DSA-87, LMS/XMSS for software and firmware signing, AES-256, SHA-384/SHA-512; exclusive use by 2030 for software and firmware signing and by 2033 for most other systems; national security systems quantum-resistant by 2035"
+      },
+      {
+        "name": "rightsframes:cbom:policy-source",
+        "value": "NIST: SHA-1 retired by 2030-12-31"
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "application",
+      "bom-ref": "provider/coreutils",
+      "name": "sha256sum (coreutils)",
+      "description": "Command-line hashing in shell scripts."
+    },
+    {
+      "type": "operating-system",
+      "bom-ref": "provider/os-csprng",
+      "name": "Operating-system CSPRNG",
+      "description": "The kernel random generator (getrandom/urandom) behind Python's secrets and os.urandom."
+    },
+    {
+      "type": "application",
+      "bom-ref": "provider/powershell",
+      "name": "PowerShell Get-FileHash",
+      "description": "File hashing in PowerShell scripts (.NET)."
+    },
+    {
+      "type": "library",
+      "bom-ref": "provider/pyca-cryptography",
+      "name": "cryptography",
+      "description": "pyca/cryptography (OpenSSL backend). The exact version is pinned with hashes in core/requirements.txt and listed in the release SBOM.",
+      "purl": "pkg:pypi/cryptography"
+    },
+    {
+      "type": "library",
+      "bom-ref": "provider/python-hashlib",
+      "name": "CPython hashlib/hmac/uuid",
+      "description": "The Python standard library's hash, HMAC, PBKDF2 and UUID functions (OpenSSL or HACL* backends)."
+    },
+    {
+      "type": "library",
+      "bom-ref": "provider/rf-slhdsa",
+      "name": "rf_slhdsa",
+      "description": "verifier/rf_slhdsa.py: pure-Python FIPS 205 SLH-DSA, every parameter set, checked against NIST ACVP vectors (tests/data/slh-dsa)."
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/aes-256-gcm",
+      "name": "AES-256-GCM",
+      "description": "Encrypts sealed private keys, with the role and KDF header as associated data (core/rf_keyseal.py).",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "ae",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "encrypt",
+            "decrypt"
+          ],
+          "parameterSetIdentifier": "256",
+          "mode": "gcm",
+          "classicalSecurityLevel": 256,
+          "nistQuantumSecurityLevel": 5
+        },
+        "oid": "2.16.840.1.101.3.4.1.46"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "core/rf_keyseal.py",
+            "symbol": "AESGCM"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "FIPS 197, NIST SP 800-38D"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "protect"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "Encrypts sealed private keys, with the role and KDF header as associated data (core/rf_keyseal.py)."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "approved (SP 800-38D); no transition"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "approved (AES-256)"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/argon2id",
+      "name": "Argon2id",
+      "description": "Derives the key that seals private signing keys from the passphrase (t=3, p=4, m=64 MiB) when the OpenSSL build provides it.",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kdf",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "keyderive"
+          ]
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "core/rf_keyseal.py",
+            "symbol": "cryptography.hazmat.primitives.kdf.argon2.Argon2id"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "RFC 9106"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "protect"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "Derives the key that seals private signing keys from the passphrase (t=3, p=4, m=64 MiB) when the OpenSSL build provides it."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "not NIST-approved (RFC 9106; memory-hard password hashing)"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "not applicable: local key protection"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ecdsa",
+      "name": "ECDSA P-256/P-384/P-521 (SHA-256/384/512)",
+      "description": "Verifies RFC 3161 time-stamp tokens and TSA certificate chains signed with ECDSA.",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "verify"
+          ],
+          "curve": "P-256, P-384, P-521",
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "verifier/rf_timestamp.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ec.ECDSA"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "FIPS 186-5, SEC 1"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "verify-only"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "Verifies RFC 3161 time-stamp tokens and TSA certificate chains signed with ECDSA."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "NIST IR 8547: quantum-vulnerable; deprecated after 2030, disallowed after 2035"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "2030"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "2035"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "not approved (quantum-vulnerable)"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "rightsframes:cbom:note",
+          "value": "Accepted OIDs 1.2.840.10045.4.3.2, .3, .4 (verifier/rf_timestamp.py)."
+        },
+        {
+          "name": "rightsframes:cbom:note",
+          "value": "Verification of signatures made before disallowance remains legacy use."
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ed25519",
+      "name": "Ed25519",
+      "description": "Classical half of the hybrid anchor signatures (suites v4 to v6); C2SP checkpoint and witness cosignatures (signed-note type 0x01, cosignature type 0x04); agent-gate authorization tokens and evidence-pack signatures; and verification of Ed25519-signed RFC 3161 tokens.",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "curve": "Curve25519",
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 0
+        },
+        "oid": "1.3.101.112"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "core/evidence/signing.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey"
+          },
+          {
+            "location": "core/evidence/signing.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
+            "location": "core/key_management.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey"
+          },
+          {
+            "location": "core/key_management.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
+            "location": "core/rf_agent_gate.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
+            "location": "core/rf_agent_service.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
+            "location": "core/rf_checkpoint.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey"
+          },
+          {
+            "location": "core/rf_checkpoint.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
+            "location": "core/rf_core.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey"
+          },
+          {
+            "location": "core/rf_core.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
+            "location": "core/rf_keys.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey"
+          },
+          {
+            "location": "core/rf_keys.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
+            "location": "core/rf_signer.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
+            "location": "core/signing.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey"
+          },
+          {
+            "location": "core/signing.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
+            "location": "tools/rf_agent_acceptance.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey"
+          },
+          {
+            "location": "tools/rf_agent_sign.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey"
+          },
+          {
+            "location": "tools/rf_export_evidence.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
+            "location": "tools/rf_pkcs11_signer.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
+            "location": "verifier/rf_timestamp.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
+            "location": "verifier/rf_verify.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
+            "location": "verifier/rf_witness.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey"
+          },
+          {
+            "location": "verifier/rf_witness.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "FIPS 186-5 (EdDSA), RFC 8032"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "sign-verify"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "Classical half of the hybrid anchor signatures (suites v4 to v6); C2SP checkpoint and witness cosignatures (signed-note type 0x01, cosignature type 0x04); agent-gate authorization tokens and evidence-pack signatures; and verification of Ed25519-signed RFC 3161 tokens."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "NIST IR 8547: quantum-vulnerable; deprecated after 2030, disallowed after 2035"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "2030"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "2035"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "not approved (quantum-vulnerable)"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "rightsframes:cbom:note",
+          "value": "Kept alongside ML-DSA and SLH-DSA, never alone; the record verifies by its post-quantum signatures alone with rf_buyer_check --pq-only."
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/hmac",
+      "name": "HMAC-SHA-256 / HMAC-SHA-512",
+      "description": "PRF_msg of SLH-DSA-SHA2 (FIPS 205 section 11.2).",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "mac",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "tag"
+          ]
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "verifier/rf_slhdsa.py",
+            "symbol": "hmac.new"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "FIPS 198-1, RFC 2104"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "internal"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "PRF_msg of SLH-DSA-SHA2 (FIPS 205 section 11.2)."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "approved (FIPS 198-1); no transition"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "not applicable: used inside SLH-DSA as FIPS 205 specifies"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ml-dsa-65",
+      "name": "ML-DSA-65",
+      "description": "Post-quantum signature of suite v5 anchors (rf.anchor.v5), inclusion receipts and consistency proofs.",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "65",
+          "classicalSecurityLevel": 192,
+          "nistQuantumSecurityLevel": 3
+        },
+        "oid": "2.16.840.1.101.3.4.3.18"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "core/rf_core.py",
+            "symbol": "MLDSA65PrivateKey"
+          },
+          {
+            "location": "core/rf_keys.py",
+            "symbol": "MLDSA65PrivateKey"
+          },
+          {
+            "location": "core/rf_keys.py",
+            "symbol": "MLDSA65PublicKey"
+          },
+          {
+            "location": "tools/rf_export_evidence.py",
+            "symbol": "MLDSA65PublicKey"
+          },
+          {
+            "location": "verifier/rf_verify.py",
+            "symbol": "MLDSA65PublicKey"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "FIPS 204"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "sign-verify"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "Post-quantum signature of suite v5 anchors (rf.anchor.v5), inclusion receipts and consistency proofs."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "approved (FIPS 204); no transition"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "not approved: CNSA 2.0 requires ML-DSA-87"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "false"
+        },
+        {
+          "name": "rightsframes:cbom:note",
+          "value": "National-security buyers need suite v6 (ML-DSA-87)."
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ml-dsa-87",
+      "name": "ML-DSA-87",
+      "description": "Post-quantum lattice signature of suite v6 anchors (rf.anchor.v6).",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "87",
+          "classicalSecurityLevel": 256,
+          "nistQuantumSecurityLevel": 5
+        },
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "core/rf_keys.py",
+            "symbol": "MLDSA87PrivateKey"
+          },
+          {
+            "location": "core/rf_keys.py",
+            "symbol": "MLDSA87PublicKey"
+          },
+          {
+            "location": "tools/rf_export_evidence.py",
+            "symbol": "MLDSA87PublicKey"
+          },
+          {
+            "location": "verifier/rf_verify.py",
+            "symbol": "MLDSA87PublicKey"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "FIPS 204"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "sign-verify"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "Post-quantum lattice signature of suite v6 anchors (rf.anchor.v6)."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "approved (FIPS 204); no transition"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "approved"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/os-csprng",
+      "name": "OS CSPRNG (getrandom)",
+      "description": "Key generation seeds, AES-GCM nonces, KDF salts, API secrets, request nonces and RFC 3161 nonces, through Python secrets and os.urandom.",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "drbg",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "generate"
+          ]
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "core/rf_agent_gate.py",
+            "symbol": "secrets.token_hex"
+          },
+          {
+            "location": "core/rf_auth.py",
+            "symbol": "secrets.token_hex"
+          },
+          {
+            "location": "core/rf_auth.py",
+            "symbol": "secrets.token_urlsafe"
+          },
+          {
+            "location": "core/rf_keyseal.py",
+            "symbol": "secrets.token_bytes"
+          },
+          {
+            "location": "core/rf_signer.py",
+            "symbol": "os.urandom"
+          },
+          {
+            "location": "tools/rf_pkcs11_signer.py",
+            "symbol": "os.urandom"
+          },
+          {
+            "location": "tools/rf_timestamp_anchor.py",
+            "symbol": "secrets.randbits"
+          },
+          {
+            "location": "verifier/rf_slhdsa.py",
+            "symbol": "os.urandom"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "Platform (NIST SP 800-90A/B/C in FIPS-mode platforms)"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "randomness"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "Key generation seeds, AES-GCM nonces, KDF salts, API secrets, request nonces and RFC 3161 nonces, through Python secrets and os.urandom."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "platform-dependent"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "not applicable: platform random source"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/pbkdf2-hmac-sha256",
+      "name": "PBKDF2-HMAC-SHA-256",
+      "description": "Hashes API credentials at rest (310,000 iterations, 16-byte random salt, constant-time comparison) in core/rf_auth.py.",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kdf",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "keyderive"
+          ]
+        },
+        "oid": "1.2.840.113549.1.5.12"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "core/rf_auth.py",
+            "symbol": "hashlib.pbkdf2_hmac('sha256')"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "NIST SP 800-132, RFC 8018"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "protect"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "Hashes API credentials at rest (310,000 iterations, 16-byte random salt, constant-time comparison) in core/rf_auth.py."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "approved (SP 800-132); no transition"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "not applicable: credential storage"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/rsassa-pkcs1-v1_5",
+      "name": "RSASSA-PKCS1-v1_5 (SHA-256/384/512)",
+      "description": "Verifies RFC 3161 time-stamp tokens and TSA certificate chains signed by the public time-stamping authorities (RSA keys of 2048 bits or more).",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "verify"
+          ],
+          "padding": "pkcs1v15",
+          "classicalSecurityLevel": 112,
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "verifier/rf_timestamp.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.padding.PKCS1v15"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "FIPS 186-5, RFC 8017"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "verify-only"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "Verifies RFC 3161 time-stamp tokens and TSA certificate chains signed by the public time-stamping authorities (RSA keys of 2048 bits or more)."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "NIST IR 8547: quantum-vulnerable; deprecated after 2030, disallowed after 2035"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "2030"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "2035"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "not approved (quantum-vulnerable)"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "true"
+        },
+        {
+          "name": "rightsframes:cbom:note",
+          "value": "Accepted OIDs 1.2.840.113549.1.1.11, .12, .13, and 1.2.840.113549.1.1.1 with the signer digest (verifier/rf_timestamp.py)."
+        },
+        {
+          "name": "rightsframes:cbom:note",
+          "value": "Verification of signatures made before disallowance remains legacy use."
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/scrypt",
+      "name": "scrypt",
+      "description": "Fallback key derivation for sealed private keys when Argon2id is unavailable.",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kdf",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "keyderive"
+          ]
+        },
+        "oid": "1.3.6.1.4.1.11591.4.11"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "core/rf_keyseal.py",
+            "symbol": "cryptography.hazmat.primitives.kdf.scrypt.Scrypt"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "RFC 7914"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "protect"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "Fallback key derivation for sealed private keys when Argon2id is unavailable."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "not NIST-approved (RFC 7914)"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "not applicable: local key protection"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/sha-1",
+      "name": "SHA-1",
+      "description": "Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py). No signature, commitment or integrity check uses SHA-1.",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ]
+        },
+        "oid": "1.3.14.3.2.26"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "tools/rf_release_sbom.py",
+            "symbol": "uuid.uuid5"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "FIPS 180-4, RFC 9562 (UUIDv5)"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "non-security"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py). No signature, commitment or integrity check uses SHA-1."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "retiring: NIST retires SHA-1 by 2030-12-31"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "2030"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "not approved"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "false"
+        },
+        {
+          "name": "rightsframes:cbom:note",
+          "value": "Replace the UUIDv5 serial with one derived from SHA-256 before 2031."
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/sha-256",
+      "name": "SHA-256",
+      "description": "Entry hashes and the hash chain, RFC 9162 Merkle trees, anchor and key ids, RFC 3161 message imprints, C2SP checkpoint key ids, file and release digests, and SLH-DSA-SHA2 (F, PRF).",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 2
+        },
+        "oid": "2.16.840.1.101.3.4.2.1"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "core/audit.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "core/config_validator.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "core/evidence/envelope.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "core/manifest.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "core/merkle.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "core/rf_agent_gate.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "core/rf_agent_sdk.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "core/rf_api_v1.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "core/rf_checkpoint.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "core/rf_core.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "core/rf_keys.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "core/rf_merkle.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "core/rf_signer.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "enterprise/control_plane/audit.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "enterprise/control_plane/cli.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "enterprise/control_plane/provenance.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "provenance/adversarial_verify.sh",
+            "symbol": "sha256sum"
+          },
+          {
+            "location": "provenance/reproducibility_verify.sh",
+            "symbol": "sha256sum"
+          },
+          {
+            "location": "provenance/rf_automation.sh",
+            "symbol": "sha256sum"
+          },
+          {
+            "location": "provenance/verify_release.sh",
+            "symbol": "sha256sum"
+          },
+          {
+            "location": "termux/rf-daily.sh",
+            "symbol": "sha256sum"
+          },
+          {
+            "location": "tools/provenance/cross_env_verify.ps1",
+            "symbol": "Get-FileHash -Algorithm SHA256"
+          },
+          {
+            "location": "tools/provenance/cross_env_verify.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf-buyer-check.ps1",
+            "symbol": "Get-FileHash -Algorithm SHA256"
+          },
+          {
+            "location": "tools/rf-lynis-assurance.sh",
+            "symbol": "sha256sum"
+          },
+          {
+            "location": "tools/rf-lynis-production-hardening.sh",
+            "symbol": "sha256sum"
+          },
+          {
+            "location": "tools/rf_agent_acceptance.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_agent_sign.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_apex_enterprise_suite.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_apex_gate.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_apex_nextgen_upgrade.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_demo.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_enterprise_source_provenance_verifier.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_export_evidence.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_independent_evidence_audit.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_owasp_evidence.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_pkcs11_signer.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_provenance_hardening_engine.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_release_artifact_verifier.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_source_l4_external_verifier.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/verify_release_external.sh",
+            "symbol": "sha256sum"
+          },
+          {
+            "location": "verifier/rf_slhdsa.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "verifier/rf_timestamp.py",
+            "symbol": "cryptography.hazmat.primitives.hashes.SHA256"
+          },
+          {
+            "location": "verifier/rf_timestamp.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "verifier/rf_verify.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "verifier/rf_witness.py",
+            "symbol": "hashlib.sha256"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "FIPS 180-4"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "integrity"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "Entry hashes and the hash chain, RFC 9162 Merkle trees, anchor and key ids, RFC 3161 message imprints, C2SP checkpoint key ids, file and release digests, and SLH-DSA-SHA2 (F, PRF)."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "approved (FIPS 180-4); no transition"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "not approved: CNSA 2.0 requires SHA-384 or SHA-512"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "false"
+        },
+        {
+          "name": "rightsframes:cbom:note",
+          "value": "Buyers who need CNSA 2.0 need a SHA-384 suite (planned as suite v7)."
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/sha-384",
+      "name": "SHA-384",
+      "description": "Message imprints and signatures inside third-party RFC 3161 tokens.",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "classicalSecurityLevel": 192,
+          "nistQuantumSecurityLevel": 4
+        },
+        "oid": "2.16.840.1.101.3.4.2.2"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "verifier/rf_timestamp.py",
+            "symbol": "cryptography.hazmat.primitives.hashes.SHA384"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "FIPS 180-4"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "verify-only"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "Message imprints and signatures inside third-party RFC 3161 tokens."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "approved (FIPS 180-4); no transition"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "approved"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/sha-512",
+      "name": "SHA-512",
+      "description": "SLH-DSA-SHA2 at categories 3 and 5 (H, T, H_msg via MGF1) and message imprints inside third-party RFC 3161 tokens.",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "classicalSecurityLevel": 256,
+          "nistQuantumSecurityLevel": 5
+        },
+        "oid": "2.16.840.1.101.3.4.2.3"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "verifier/rf_slhdsa.py",
+            "symbol": "hashlib.sha512"
+          },
+          {
+            "location": "verifier/rf_timestamp.py",
+            "symbol": "cryptography.hazmat.primitives.hashes.SHA512"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "FIPS 180-4"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "internal"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "SLH-DSA-SHA2 at categories 3 and 5 (H, T, H_msg via MGF1) and message imprints inside third-party RFC 3161 tokens."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "approved (FIPS 180-4); no transition"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "approved"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/shake256",
+      "name": "SHAKE256",
+      "description": "ML-DSA message representative (tr and mu, FIPS 204) when an external signer signs, and the SLH-DSA-SHAKE parameter sets of rf_slhdsa.",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "xof",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "classicalSecurityLevel": 256,
+          "nistQuantumSecurityLevel": 5
+        },
+        "oid": "2.16.840.1.101.3.4.2.12"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "core/rf_signer.py",
+            "symbol": "hashlib.shake_256"
+          },
+          {
+            "location": "verifier/rf_slhdsa.py",
+            "symbol": "hashlib.shake_256"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "FIPS 202"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "internal"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "ML-DSA message representative (tr and mu, FIPS 204) when an external signer signs, and the SLH-DSA-SHAKE parameter sets of rf_slhdsa."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "approved (FIPS 202); no transition"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "not applicable: used inside ML-DSA as FIPS 204 specifies"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/slh-dsa-sha2-256s",
+      "name": "SLH-DSA-SHA2-256s",
+      "description": "Post-quantum hash-based signature of suite v6 anchors, so the record does not rest on lattices alone.",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "SHA2-256s",
+          "classicalSecurityLevel": 256,
+          "nistQuantumSecurityLevel": 5
+        },
+        "oid": "2.16.840.1.101.3.4.3.24"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "core/rf_keys.py",
+            "symbol": "SLHDSAPrivateKey"
+          },
+          {
+            "location": "core/rf_keys.py",
+            "symbol": "SLHDSAPublicKey"
+          },
+          {
+            "location": "core/rf_keys.py",
+            "symbol": "rf_slhdsa"
+          },
+          {
+            "location": "tools/rf_export_evidence.py",
+            "symbol": "rf_slhdsa"
+          },
+          {
+            "location": "verifier/rf_slhdsa.py",
+            "symbol": "implementation"
+          },
+          {
+            "location": "verifier/rf_verify.py",
+            "symbol": "SLHDSAPublicKey"
+          },
+          {
+            "location": "verifier/rf_verify.py",
+            "symbol": "rf_slhdsa"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "FIPS 205"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "sign-verify"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "Post-quantum hash-based signature of suite v6 anchors, so the record does not rest on lattices alone."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "approved (FIPS 205); no transition"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "not approved: CNSA 2.0 lists LMS/XMSS for hash-based signing, not SLH-DSA"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "false"
+        },
+        {
+          "name": "rightsframes:cbom:note",
+          "value": "rf_slhdsa implements every FIPS 205 parameter set for the ACVP tests; RightsFrames keys, signs and verifies only SHA2-256s (core/rf_keys.py, verifier/rf_verify.py)."
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "rightsframes",
+      "dependsOn": [
+        "provider/coreutils",
+        "provider/os-csprng",
+        "provider/powershell",
+        "provider/pyca-cryptography",
+        "provider/python-hashlib",
+        "provider/rf-slhdsa"
+      ]
+    },
+    {
+      "ref": "provider/coreutils",
+      "provides": [
+        "crypto/algorithm/sha-256"
+      ]
+    },
+    {
+      "ref": "provider/os-csprng",
+      "provides": [
+        "crypto/algorithm/os-csprng"
+      ]
+    },
+    {
+      "ref": "provider/powershell",
+      "provides": [
+        "crypto/algorithm/sha-256"
+      ]
+    },
+    {
+      "ref": "provider/pyca-cryptography",
+      "provides": [
+        "crypto/algorithm/aes-256-gcm",
+        "crypto/algorithm/argon2id",
+        "crypto/algorithm/ecdsa",
+        "crypto/algorithm/ed25519",
+        "crypto/algorithm/ml-dsa-65",
+        "crypto/algorithm/ml-dsa-87",
+        "crypto/algorithm/rsassa-pkcs1-v1_5",
+        "crypto/algorithm/scrypt",
+        "crypto/algorithm/sha-256",
+        "crypto/algorithm/sha-384",
+        "crypto/algorithm/sha-512"
+      ]
+    },
+    {
+      "ref": "provider/python-hashlib",
+      "provides": [
+        "crypto/algorithm/hmac",
+        "crypto/algorithm/pbkdf2-hmac-sha256",
+        "crypto/algorithm/sha-1",
+        "crypto/algorithm/sha-256",
+        "crypto/algorithm/sha-512",
+        "crypto/algorithm/shake256"
+      ]
+    },
+    {
+      "ref": "provider/rf-slhdsa",
+      "provides": [
+        "crypto/algorithm/slh-dsa-sha2-256s"
+      ]
+    }
+  ],
+  "serialNumber": "urn:uuid:5928ec8d-759e-8577-a6f7-9512ea214171"
+}
