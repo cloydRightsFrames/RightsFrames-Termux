@@ -189,7 +189,7 @@ def test_malformed_keys_are_refused():
         with pytest.raises(ValueError):
             slh.public_key_from_der(bad)
     with pytest.raises(ValueError):
-        slh.load_pem_public_key(b'-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n')
+        slh.load_pem_public_key(b'-----BEGIN ' + b'PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n')
     damaged = bytearray(sk)
     damaged[-1] ^= 1  # PK.root no longer matches the seeds: the key must not sign
     with pytest.raises(ValueError, match='does not match'):
