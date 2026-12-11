@@ -7,6 +7,15 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **Reviewed gitleaks allowlist** (`.gitleaksignore`, `.gitleaks.toml`). The 47 historical
+  findings (45 on GitHub, 2 on the node's local branches) were each checked at their commit
+  and line: published proof JSON (public keys,
+  hashes, signatures), key file names such as `signing_key_mldsa65.pem`, a sealed-key
+  format marker in a docstring, a type annotation, and test-only dummy values. None is a
+  secret. `.gitleaks.toml` keeps every built-in rule and exempts only the
+  `generic-api-key` rule on `proofs/NNNNNNNN-NNNNNNNN.json`, so the daily proofs stop
+  adding findings while the private-key rule still scans them (gitleaks 8.25+).
+  `tests/test_secret_scan_config.py` keeps both files exact and scoped.
 - **COSE Receipts (RFC 9942)** beside the JSON receipts and proofs.
   - `rf_export_receipt.py --cose-dir` and `rf_export_consistency.py --cose-dir` write the
     same proofs as COSE_Sign1 receipts. The detached payload is the RFC 9162 root, the
