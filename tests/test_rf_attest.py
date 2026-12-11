@@ -187,6 +187,7 @@ def test_credentials_are_reported_by_location_and_never_by_value(node):
     env_file = node.home / 'app' / '.env'
     env_file.parent.mkdir()
     env_file.write_text(f'AWS_ACCESS_KEY_ID={FAKE_AWS}\nDB=postgres://rf:{FAKE_PASSWORD}@127.0.0.1/rf\n')
+    env_file.chmod(0o644)  # the exposed case, whatever the umask (Termux nodes often use 077)
     proc, _, checks = node.attest(ANTHROPIC_API_KEY=FAKE_ANTHROPIC)
     assert proc.returncode == 4
     detail = checks['secrets.files']['detail']
