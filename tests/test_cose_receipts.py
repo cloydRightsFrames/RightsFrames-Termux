@@ -102,11 +102,21 @@ def test_random_structures_encode_alike():
     '62c3',            # text ends early
     '61ff',            # text is not UTF-8
     'a1810102',        # an array as a map key
+    'a1a001',          # a map as a map key
+    'a1c00001',        # a tagged item as a map key
     '',                # nothing
 ])
 def test_the_decoder_accepts_only_deterministic_cbor(hexed):
     with pytest.raises(cose.ReceiptError):
         cose.cbor_decode(bytes.fromhex(hexed))
+
+
+@pytest.mark.parametrize('hexed, key', [
+    ('a10102', 1), ('a12000', -1), ('a1616101', 'a'), ('a14001', b''),
+    ('a1f401', False), ('a1f501', True), ('a1f601', None),
+])
+def test_map_keys_may_be_integers_strings_bytes_or_simple_values(hexed, key):
+    assert list(cose.cbor_decode(bytes.fromhex(hexed))) == [key]
 
 
 def test_deep_nesting_is_refused():
