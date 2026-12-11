@@ -57,3 +57,12 @@ In scope:
 Out of scope: the FastAPI wrapper's own web-framework security (report those
 upstream to FastAPI/Starlette if not specific to this project), and the
 personal Android/Termux deployment described in the README.
+
+## The project website
+
+rightsframes.online is a static page served through Cloudflare. Its
+Content-Security-Policy allows `'unsafe-inline'` in `script-src` for one reason:
+Cloudflare's bot check (JavaScript detections) arrives as an inline script that
+Cloudflare adds to the page, and it cannot be switched off while Bot Fight Mode is
+on. The page's own HTML has no inline scripts. Report anything else you find on the
+site as described above.
