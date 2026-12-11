@@ -7,20 +7,15 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
-- **`rf reclaim`: free storage safely** (`termux/rf-reclaim.sh`). A full phone stops the daily
-  run, and a missed day breaks the record's run of days. It runs as a dry run by default.
-  `--apply` deletes, after one prompt (or with `--yes`), only what rebuilds itself:
-  - unfinished Ollama downloads;
-  - the apt cache and packages apt no longer needs;
-  - the pip, uv, npm, Go and Cargo caches, and tool caches under `~/.cache`;
-  - `__pycache__` folders, old Termux temp files, and ELF core dumps.
-
-  It never touches `~/.rightsframes`, the RightsFrames repository, `~/.bitcoin`, keys,
-  `~/Music`, shared storage, or another operating system's rootfs. It reports those
-  instead. `--git --apply` makes a clone shallow only when it is clean and fully pushed,
-  then verifies it with `git fsck`. `--dupes` reports duplicate files by content.
-  `tests/test_rf_reclaim.py` builds a node in a temporary folder and checks that every
-  protected file survives.
+- **Reviewed gitleaks allowlist** (`.gitleaksignore`, `.gitleaks.toml`). The 47 historical
+  findings (45 on GitHub, 2 on the node's local branches) were each checked at their commit
+  and line: published proof JSON (public keys,
+  hashes, signatures), key file names such as `signing_key_mldsa65.pem`, a sealed-key
+  format marker in a docstring, a type annotation, and test-only dummy values. None is a
+  secret. `.gitleaks.toml` keeps every built-in rule and exempts only the
+  `generic-api-key` rule on `proofs/NNNNNNNN-NNNNNNNN.json`, so the daily proofs stop
+  adding findings while the private-key rule still scans them (gitleaks 8.25+).
+  `tests/test_secret_scan_config.py` keeps both files exact and scoped.
 - **Cryptographic inventory (CBOM)** (`tools/rf_cbom.py`, `docs/cbom/rightsframes.cdx.json`,
   `docs/CRYPTOGRAPHY-INVENTORY.md`). A CycloneDX 1.6 cryptographic bill of materials of
   the 17 algorithms RightsFrames uses, with the files and symbols where each is used, its
@@ -72,6 +67,20 @@ every release is an annotated tag built, reproduced and attested by
     show the same line. `rf tailscale renew` runs `tailscale up --force-reauth` on that
     socket; when Tailscale asks for the node's other settings to be restated, it runs the
     command Tailscale prints, only if that is plain flags.
+- **`rf reclaim`: free storage safely** (`termux/rf-reclaim.sh`). A full phone stops the daily
+  run, and a missed day breaks the record's run of days. It runs as a dry run by default.
+  `--apply` deletes, after one prompt (or with `--yes`), only what rebuilds itself:
+  - unfinished Ollama downloads;
+  - the apt cache and packages apt no longer needs;
+  - the pip, uv, npm, Go and Cargo caches, and tool caches under `~/.cache`;
+  - `__pycache__` folders, old Termux temp files, and ELF core dumps.
+
+  It never touches `~/.rightsframes`, the RightsFrames repository, `~/.bitcoin`, keys,
+  `~/Music`, shared storage, or another operating system's rootfs. It reports those
+  instead. `--git --apply` makes a clone shallow only when it is clean and fully pushed,
+  then verifies it with `git fsck`. `--dupes` reports duplicate files by content.
+  `tests/test_rf_reclaim.py` builds a node in a temporary folder and checks that every
+  protected file survives.
 - **Replacing a lost next-key kit** (`tools/rf_rotate_keys.py replace-lost-kit --new-kit
   NEW`; docs/EVIDENCE-BUNDLE-SPEC.md, docs/CONTINUITY.md). The keys in force sign an
   anchor whose `kit_replacement` commits to a new kit in place of the lost one. It takes
