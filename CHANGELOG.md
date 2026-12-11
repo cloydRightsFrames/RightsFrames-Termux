@@ -27,6 +27,18 @@ every release is an annotated tag built, reproduced and attested by
   `generic-api-key` rule on `proofs/NNNNNNNN-NNNNNNNN.json`, so the daily proofs stop
   adding findings while the private-key rule still scans them (gitleaks 8.25+).
   `tests/test_secret_scan_config.py` keeps both files exact and scoped.
+- **COSE Receipts (RFC 9942)** beside the JSON receipts and proofs.
+  - `rf_export_receipt.py --cose-dir` and `rf_export_consistency.py --cose-dir` write the
+    same proofs as COSE_Sign1 receipts. The detached payload is the RFC 9162 root, the
+    proof sits in the unprotected header (vdp), and vds is 1.
+  - The node signs each anchored root once, with ML-DSA-65 or ML-DSA-87 (COSE -49/-50)
+    and Ed25519 (-19), using `tools/rf_cose_roots.py sign`. rf-daily 1.3.4 runs it after
+    each anchor; `RF_COSE_ROOTS=off` turns it off. The exporters stay read-only.
+  - Roots are signed only after the anchor log verifies and the root is recomputed. Every
+    signature and receipt is checked by the independent `verifier/rf_cose.py`, which has
+    its own strict deterministic CBOR decoder.
+  - The tree size is bound in the protected header, because RFC 9942 does not sign the
+    size inside the proof.
 - **Cryptographic inventory (CBOM)** (`tools/rf_cbom.py`, `docs/cbom/rightsframes.cdx.json`,
   `docs/CRYPTOGRAPHY-INVENTORY.md`). A CycloneDX 1.6 cryptographic bill of materials of
   the 17 algorithms RightsFrames uses, with the files and symbols where each is used, its

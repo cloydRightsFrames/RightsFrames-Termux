@@ -81,7 +81,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-readonly RF_DAILY_VERSION="1.3.3"
+readonly RF_DAILY_VERSION="1.3.4"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly PINS_NAME="node-pins.jsonl"
 # Marks the cron and ~/.bashrc lines this script owns. Other tools also tag lines
@@ -485,6 +485,26 @@ anchor_and_pin() {
   ok "anchor" "#${SEQ:-?} signed over ${LEDGER_COUNT:-?} ledger entries and pinned"
 }
 
+# ---------------------------------------------------------- 5b COSE roots ---
+# The new anchor's Merkle root, signed once for COSE Receipts (RFC 9942): the receipt
+# exporters build any number of receipts from it without a private key. A failure is
+# reported and never stops the run; RF_COSE_ROOTS=off turns the step off.
+cose_roots() {
+  local out rc=0 signed
+  if [[ ${RF_COSE_ROOTS:-on} == off ]]; then
+    note "cose" "off (RF_COSE_ROOTS=off)"
+    return 0
+  fi
+  out="$(cd "$CODE_DIR" && RF_DATA_DIR="$RF_DATA_DIR" "$PYTHON" tools/rf_cose_roots.py sign 2>&1)" || rc=$?
+  printf '%s\n' "$out" | sed 's/^/  cose: /' >>"$LOG_FILE"
+  if ((rc != 0)); then
+    warn "cose" "no COSE root signature this run: $(reason "$out") (see $(tilde "$LOG_FILE"))"
+    return 0
+  fi
+  signed="$(printf '%s\n' "$out" | sed -n 's/^signed: \([0-9][0-9]*\)$/\1/p')"
+  ok "cose" "${signed:-0} new root signature(s) for COSE Receipts (RFC 9942)"
+}
+
 # --------------------------------------------------------------- 6 proofs ---
 # Scratch space for this run's new proofs and time-stamps; finish() removes it.
 make_work_dir() {
@@ -759,6 +779,7 @@ do_run() {
   check_ledger
   run_attest
   anchor_and_pin
+  cose_roots
   export_proofs
   timestamp_anchor
   witness_anchor
