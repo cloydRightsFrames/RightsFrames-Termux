@@ -57,3 +57,9 @@ fc16357397ce9c46ad7551434cff189f87b08c5b:tools/rf_demo.py:generic-api-key:98
 44d26bade25593ae15670c224169b4f142d90dcf:tests/test_api_hardening.py:generic-api-key:93
 9ac497d26a4af3f190a4f328966272c154ea2427:tests/test_owasp_evidence.py:generic-api-key:178
 b436c788424e5779cd6a3de0bd18ae6b866476cc:tests/test_owasp_evidence.py:generic-api-key:180
+
+# Local-only branches on the node, never pushed (node-main-backup-20261112031020,
+# release-warning-hardening-00cfd6e): a SHA-256 digest of a key file, and a UUID namespace
+# derived from the repository and role. Checked on the node with the values masked. (2)
+00cfd6ed62b97503b49e4e84f7378119cc929f51:artifacts/nextgen/crypto_boundary.json:generic-api-key:62
+00cfd6ed62b97503b49e4e84f7378119cc929f51:artifacts/nextgen/release_lock.json:generic-api-key:58
