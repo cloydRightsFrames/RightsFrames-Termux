@@ -78,6 +78,20 @@ every release is an annotated tag built, reproduced and attested by
     show the same line. `rf tailscale renew` runs `tailscale up --force-reauth` on that
     socket; when Tailscale asks for the node's other settings to be restated, it runs the
     command Tailscale prints, only if that is plain flags.
+- **`rf reclaim`: free storage safely** (`termux/rf-reclaim.sh`). A full phone stops the daily
+  run, and a missed day breaks the record's run of days. It runs as a dry run by default.
+  `--apply` deletes, after one prompt (or with `--yes`), only what rebuilds itself:
+  - unfinished Ollama downloads;
+  - the apt cache and packages apt no longer needs;
+  - the pip, uv, npm, Go and Cargo caches, and tool caches under `~/.cache`;
+  - `__pycache__` folders, old Termux temp files, and ELF core dumps.
+
+  It never touches `~/.rightsframes`, the RightsFrames repository, `~/.bitcoin`, keys,
+  `~/Music`, shared storage, or another operating system's rootfs. It reports those
+  instead. `--git --apply` makes a clone shallow only when it is clean and fully pushed,
+  then verifies it with `git fsck`. `--dupes` reports duplicate files by content.
+  `tests/test_rf_reclaim.py` builds a node in a temporary folder and checks that every
+  protected file survives.
 - **Replacing a lost next-key kit** (`tools/rf_rotate_keys.py replace-lost-kit --new-kit
   NEW`; docs/EVIDENCE-BUNDLE-SPEC.md, docs/CONTINUITY.md). The keys in force sign an
   anchor whose `kit_replacement` commits to a new kit in place of the lost one. It takes

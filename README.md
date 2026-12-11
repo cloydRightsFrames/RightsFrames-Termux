@@ -359,6 +359,25 @@ receipt or proof), `rf receipt ENTRY_ID`, `rf proof FROM_SEQ`, `rf evidence`, `r
 `rf check`, `rf rotate`, `rf seal`, `rf witness`, `rf repair`, `rf logs`, and the node
 scripts themselves as `rf sync`, `rf attest`, `rf daily` and `rf pinnacle`.
 
+`rf reclaim` (`termux/rf-reclaim.sh`) frees storage before a full phone stops the daily
+run. It runs as a dry run by default and only reports. `--apply` deletes, after one prompt,
+only what rebuilds itself:
+
+- unfinished Ollama downloads;
+- the apt cache and packages apt marks as no longer needed;
+- the pip, uv, npm, Go and Cargo caches, and tool caches under `~/.cache`;
+- `__pycache__` folders, old Termux temp files, and ELF core dumps.
+
+It never deletes or changes `~/.rightsframes`, this repository, `~/.bitcoin`, `~/.ssh`,
+`~/.gnupg`, `~/Music`, shared storage, or another operating system's rootfs. It reports
+those instead, with the large caches that may hold models you use offline. Add more
+protected folders with `RF_RECLAIM_PROTECT=dir1:dir2`.
+
+- `rf reclaim --git` lists big git clones. `--git --apply` makes a clone shallow only if
+  it is clean, has no stash, has one branch, and every commit is pushed. Its history then
+  stays on the remote, and `git fetch --unshallow` restores it.
+- `rf reclaim --dupes [DIR]` reports duplicate files by content and deletes nothing.
+
 Exit codes of `rf up`: 0 all good, 4 needs attention, 5 anchored and pinned on the phone
 but not pushed, 1 usage or setup error. `rf` and `rf doctor` exit 4 on a failure
 (`--strict`: on a warning too). Log: `~/.rightsframes/rf/rf-up.log`.
