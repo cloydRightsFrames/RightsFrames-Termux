@@ -7,6 +7,29 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **Reviewed gitleaks allowlist** (`.gitleaksignore`, `.gitleaks.toml`). The 47 historical
+  findings (45 on GitHub, 2 on the node's local branches) were each checked at their commit
+  and line: published proof JSON (public keys,
+  hashes, signatures), key file names such as `signing_key_mldsa65.pem`, a sealed-key
+  format marker in a docstring, a type annotation, and test-only dummy values. None is a
+  secret. `.gitleaks.toml` keeps every built-in rule and exempts only the
+  `generic-api-key` rule on `proofs/NNNNNNNN-NNNNNNNN.json`, so the daily proofs stop
+  adding findings while the private-key rule still scans them (gitleaks 8.25+).
+  `tests/test_secret_scan_config.py` keeps both files exact and scoped.
+- **Cryptographic inventory (CBOM)** (`tools/rf_cbom.py`, `docs/cbom/rightsframes.cdx.json`,
+  `docs/CRYPTOGRAPHY-INVENTORY.md`). A CycloneDX 1.6 cryptographic bill of materials of
+  the 17 algorithms RightsFrames uses, with the files and symbols where each is used, its
+  standard, its NIST IR 8547 status and dates (final, October 2026: quantum-vulnerable
+  signatures deprecated after 2030, disallowed after 2035) and its CNSA 2.0 status.
+  - Generated, never hand-edited. A registry holds the standards and dates; a scanner
+    reads the Python syntax tree (imports, attributes and string literals such as
+    `getattr(module, 'MLDSA87PublicKey')`) and shell and PowerShell hashing calls.
+  - `tests/test_cbom.py` fails when code uses an algorithm the inventory does not list,
+    a listed one is no longer used, a location changed, or the committed CBOM is stale.
+  - `rf_cbom.py policy --as-of DATE` fails when an algorithm in use is disallowed on that
+    date. Deprecated algorithms, and verifying old third-party time-stamps, are warnings.
+  - The SBOM job checks the CBOM, validates it against the CycloneDX 1.6 schema and
+    uploads it with each build.
 - **Post-quantum witness cosignatures: ML-DSA-44** (c2sp.org/tlog-cosignature, signature
   type 0x06), alongside Ed25519 `cosignature/v1` (type 0x04). FIPS 204 with an empty
   context, over the `CosignedSubtree` structure that also commits to the witness's name.
@@ -26,20 +49,6 @@ every release is an annotated tag built, reproduced and attested by
     - With `--pq-only`, the witness check counts when the named witnesses reach the quorum
       with ML-DSA-44.
     - The quantum posture then lists witness cosignatures as post-quantum.
-- **Cryptographic inventory (CBOM)** (`tools/rf_cbom.py`, `docs/cbom/rightsframes.cdx.json`,
-  `docs/CRYPTOGRAPHY-INVENTORY.md`). A CycloneDX 1.6 cryptographic bill of materials of
-  the 17 algorithms RightsFrames uses, with the files and symbols where each is used, its
-  standard, its NIST IR 8547 status and dates (final, October 2026: quantum-vulnerable
-  signatures deprecated after 2030, disallowed after 2035) and its CNSA 2.0 status.
-  - Generated, never hand-edited. A registry holds the standards and dates; a scanner
-    reads the Python syntax tree (imports, attributes and string literals such as
-    `getattr(module, 'MLDSA87PublicKey')`) and shell and PowerShell hashing calls.
-  - `tests/test_cbom.py` fails when code uses an algorithm the inventory does not list,
-    a listed one is no longer used, a location changed, or the committed CBOM is stale.
-  - `rf_cbom.py policy --as-of DATE` fails when an algorithm in use is disallowed on that
-    date. Deprecated algorithms, and verifying old third-party time-stamps, are warnings.
-  - The SBOM job checks the CBOM, validates it against the CycloneDX 1.6 schema and
-    uploads it with each build.
 - **One command for the Termux node: `rf`** (`termux/rf.sh`, README "Termux Node: One
   Command"). `rf up` runs the whole day in one command: rf-sync, then rf-daily (attest,
   anchor, pin, append-only proof, RFC 3161 time-stamps, witnesses, push), then a summary
