@@ -188,6 +188,23 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      - name: Check the cryptographic inventory (CBOM) against the code and the CycloneDX 1.6 schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tools/rf_cbom.py check
+          python tools/rf_cbom.py validate
+          python tools/rf_cbom.py policy
+          python tools/rf_cbom.py report --as-of 2031-01-01 | grep -E '^\S.*\[(deprecated|disallowed)' || true
+
+      - name: Upload CBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rightsframes-cbom-${{ github.sha }}
+          path: docs/cbom/rightsframes.cdx.json
+          if-no-files-found: error
+          retention-days: 90
+
   build-a:
     name: Reproducible build A
     needs:
