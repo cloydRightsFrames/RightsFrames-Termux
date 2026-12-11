@@ -132,11 +132,8 @@ the node's systems, does.
   account, the domain or the node. Until there is one, a buyer's protection is the
   list above, not a promise of continued service.
 - One node publishes the record. There is no second, independently operated node.
-- The maintainer holds the sign-in for every account that can approve changes to
-  `main`. The second approval comes from one of two family members, who review
-  through accounts the maintainer signs in to for them (`JessicaGypsy`,
-  `charlieloydrightsframes2027`). So the two-approval rule does not stop the
-  maintainer from merging alone, and neither approval is an independent code review.
+- The two approvals that changes to `main` need come from the maintainer's second
+  account and one collaborator, so they are not an independent code review.
 
 A pilot contract can add what this page cannot: a notice period, a hand-over of the
 node's setup, and the right to run the node software for the customer's own records.
