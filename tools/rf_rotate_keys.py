@@ -15,6 +15,10 @@
            when the commitment in force names suite v6 keys, two when it names suite v5
            keys (--kit, the committed kit, first; then keys made on the node). It ends
            committed to a new suite v6 kit in --new-kit. If interrupted, run it again.
+  check-kit
+           check a kit without using it: its keys open with the key passphrase and match
+           its manifest. Says what the record holds it for: the next keys, a pending
+           replacement (usable from when), the keys in force (a used kit) or nothing.
   replace-lost-kit
            the committed kit is lost: commit to a new kit in --new-kit instead, after a
            public waiting period (14 days by default, --wait-days up to 366). The keys
@@ -29,6 +33,7 @@
         --new-kit /media/usb/rf-kit-2 [--recovery]
     python tools/rf_rotate_keys.py --data-dir /data upgrade --kit /media/usb/rf-kit-1 \
         --new-kit /media/usb/rf-kit-2
+    python tools/rf_rotate_keys.py --data-dir /data check-kit --kit /media/usb/rf-kit-2
     python tools/rf_rotate_keys.py --data-dir /data replace-lost-kit \
         --new-kit /media/usb/rf-kit-2 [--suite v6] [--wait-days 14]
 
@@ -94,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
                          help='new, empty directory for the suite v6 keys committed to at the end')
     upgrade.add_argument('--new-device', action='append', default=[], choices=DEVICE_ROLES,
                          help='this key of the new kit is held in a device; its public key is in --new-kit')
+    check = sub.add_parser('check-kit', help='check a kit without using it, and what the record holds it for')
+    check.add_argument('--kit', required=True, help='the kit directory')
     replace = sub.add_parser('replace-lost-kit',
                              help='the committed kit is lost: commit to a new one after a public wait')
     replace.add_argument('--new-kit', required=True, help='new, empty directory for the replacement kit')
@@ -129,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == 'replace-lost-kit':
             result = rf_core.replace_lost_kit(args.new_kit, device_roles=args.device, suite=args.suite,
                                               wait_days=args.wait_days)
+        elif args.command == 'check-kit':
+            result = rf_core.check_kit(args.kit)
         else:
             result = rf_core.upgrade_keys(args.kit, args.new_kit, new_device_roles=args.new_device)
     except (OSError, ValueError, TypeError, RuntimeError) as exc:  # RuntimeError: a signer failed
@@ -156,6 +165,14 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == 'prepare':
         print(f'rf-rotate-keys: next keys {result["key_id"]} prepared. Move {result["kit"]} off '
               'the node; the next anchor commits to it.', file=sys.stderr)
+    elif args.command == 'check-kit':
+        held = {'next': f'the next keys, committed at anchor {result["committed_at_anchor"]}',
+                'replacement': f'the replacement kit made at anchor {result["committed_at_anchor"]}, '
+                               f'usable from {result["effective_at"]}',
+                'in force': 'the keys the node signs with now (a used kit)',
+                'none': 'nothing in this record'}[result['role']]
+        print(f'rf-rotate-keys: {result["kit"]} opens and matches its manifest; it holds {held}.',
+              file=sys.stderr)
     for note in result.get('notes', []):
         print(f'rf-rotate-keys: {note}', file=sys.stderr)
     return 0 if chain_ok and anchors_ok else 1
