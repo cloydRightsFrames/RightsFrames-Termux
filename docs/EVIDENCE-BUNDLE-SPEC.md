@@ -179,17 +179,24 @@ The node's anchor log is a C2SP transparency log, and witnesses cosign its check
   lines are `— <name> <base64(key hash || signature)>`, with key hash = SHA-256(name || 0x0A || type ||
   public key)[:4]:
   - the node's checkpoint key: name = the origin, type 0x01, Ed25519 over the note text;
-  - each witness: type 0x04, `cosignature/v1` (c2sp.org/tlog-cosignature), whose signature is the
-    8-byte big-endian time T followed by an Ed25519 signature over
-    `cosignature/v1\ntime <T>\n` || note text.
+  - each witness key (c2sp.org/tlog-cosignature), its signature being the 8-byte big-endian time T
+    followed by:
+    - type 0x06, ML-DSA-44: a FIPS 204 signature (empty context, 2420 bytes) over the
+      `CosignedSubtree` structure `"subtree/v1\n\0"` || len(name) || name || T || len(origin) ||
+      origin || 0 || S || root, the integers big-endian 64-bit and each length one byte; or
+    - type 0x04, Ed25519 `cosignature/v1`: an Ed25519 signature over `cosignature/v1\ntime <T>\n` ||
+      note text.
+
+    One witness may sign with one key of each type under its name.
   At most 64 KiB.
 - **`checkpoint_key.pub.pem`.** The checkpoint key, Ed25519 SPKI PEM. `checkpoint_key_id` =
   `ed25519:` + SHA-256(raw public key). Its verifier key is `<origin>+<key hash hex>+<base64(0x01 ||
   public key)>`.
 - **Checks.** The verifier recomputes the root from the bundle's anchors 1..S and, when the bundle
-  carries the checkpoint key (v3, or v4 with a checkpoint), checks that key's signature. With `--witness VKEY` (type 0x04 verifier keys, repeatable) it checks every
-  cosignature by those witnesses, refuses a cosignature dated more than 5 minutes in the future, and
-  requires `--witness-quorum` of them (default: all) to have cosigned; `--witness-max-age HOURS` counts
+  carries the checkpoint key (v3, or v4 with a checkpoint), checks that key's signature. With `--witness VKEY` (type 0x04 or 0x06 verifier keys, repeatable; a witness may be
+  named once per key) it checks every cosignature by those keys, refuses a cosignature dated more than
+  5 minutes in the future, and requires `--witness-quorum` witnesses (default: all named, each counted
+  once) to have cosigned. With `--witness-pq-only`, only ML-DSA-44 cosignatures count; `--witness-max-age HOURS` counts
   only recent ones. A cosignature by a named witness that does not verify fails the bundle.
   `--require-witnessed-head` requires S to equal the number of anchors; otherwise the entries after
   anchor S are reported as not covered by the witnessed checkpoint. `--checkpoint FILE` checks a checkpoint obtained

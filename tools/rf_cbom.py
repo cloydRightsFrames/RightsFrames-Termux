@@ -161,6 +161,16 @@ ALGORITHMS = {a.ref: a for a in (
               oid='1.3.101.112', curve='Curve25519', classical_bits=128, quantum_level=0,
               notes=('Kept alongside ML-DSA and SLH-DSA, never alone; the record verifies by '
                      'its post-quantum signatures alone with rf_buyer_check --pq-only.',)),
+    Algorithm('ml-dsa-44', 'ML-DSA-44', 'signature', ('keygen', 'sign', 'verify'), 'FIPS 204, C2SP tlog-cosignature',
+              'sign-verify',
+              'Post-quantum witness cosignatures (C2SP signed-note type 0x06, over the '
+              'CosignedSubtree structure): the reference witness signs them; the node, the '
+              'verifier and the buyer check verify them; logs may sign checkpoints with it.',
+              'approved (FIPS 204); no transition', 'not approved: CNSA 2.0 requires ML-DSA-87',
+              False, oid='2.16.840.1.101.3.4.3.17', parameter_set='44', classical_bits=128,
+              quantum_level=2,
+              notes=('The parameter set C2SP specifies for witness cosignatures; the anchors '
+                     'themselves use ML-DSA-65 or ML-DSA-87.',)),
     Algorithm('ml-dsa-65', 'ML-DSA-65', 'signature', ('keygen', 'sign', 'verify'), 'FIPS 204', 'sign-verify',
               'Post-quantum signature of suite v5 anchors (rf.anchor.v5), inclusion receipts '
               'and consistency proofs.',
