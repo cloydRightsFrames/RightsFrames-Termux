@@ -1,0 +1,59 @@
+# Reviewed gitleaks findings: every line below was checked by hand at its commit
+# and line on 2026-12-11 and is NOT a secret. Format: commit:file:rule:line.
+# Do not add a fingerprint here without looking at the flagged line first.
+# Real secrets must be rotated and removed, never listed here.
+
+# Published proofs on the rf-node-pins branch: public keys, SHA-256 hashes and signatures only. (11)
+05296c653aacf726a474aecba1cbc9b4f7fe9c68:proofs/00000015-00000016.json:generic-api-key:1
+298a473e9661918803ad08500f762193f54ca17c:proofs/00000006-00000007.json:generic-api-key:1
+53283dd3895d310596b7c9a8fa3f81ba2f0dd9df:proofs/00000016-00000017.json:generic-api-key:1
+6fe99e7aaec28658c9bde2afb3dec4a38ebae600:proofs/00000007-00000008.json:generic-api-key:1
+9f967c576def591db6d0dee20b9976505a28cfa7:proofs/00000013-00000014.json:generic-api-key:1
+a30e6bc3475cde5c810f3cf8e663502f73b36fde:proofs/00000009-00000010.json:generic-api-key:1
+af2fdaa5a298ed08dc58810ba6f0cd0098902e25:proofs/00000005-00000006.json:generic-api-key:1
+cc8355fbd78b0c0170eee918b11f770ab8a6280b:proofs/00000014-00000015.json:generic-api-key:1
+d67bbcb5d4af2957dd62d1cb07e1f5397a014178:proofs/00000010-00000012.json:generic-api-key:1
+e1d6f0e44d91e19248e7899f9404474f9ea548ff:proofs/00000008-00000009.json:generic-api-key:1
+e39eabd904c846f8daf7cab8e1aa4cd8f881320f:proofs/00000012-00000013.json:generic-api-key:1
+
+# Key FILE NAMES in tuples or loops (signing_key*.pem); no key material on the line. (23)
+064ddc1517c25dd1aeed72f860cf86cf63d04f2e:core/rf_keys.py:generic-api-key:51
+064ddc1517c25dd1aeed72f860cf86cf63d04f2e:core/rf_keys.py:generic-api-key:52
+064ddc1517c25dd1aeed72f860cf86cf63d04f2e:termux/rf-attest.sh:generic-api-key:386
+064ddc1517c25dd1aeed72f860cf86cf63d04f2e:tests/test_suite_v6.py:generic-api-key:566
+064ddc1517c25dd1aeed72f860cf86cf63d04f2e:tests/test_suite_v6.py:generic-api-key:611
+070bf0617ea675993e76bc739870b59398c3afe4:tools/rf_seal_keys.py:generic-api-key:46
+0b9b897fa64a1bc16c2d482b34667a7ae958b058:tools/rf_seal_keys.py:generic-api-key:46
+3518c7782311b57b251901a57ce2acff8f444c4e:tests/test_external_signer.py:generic-api-key:82
+3518c7782311b57b251901a57ce2acff8f444c4e:tools/rf_demo.py:generic-api-key:98
+5aac8718c8ded0779ebe49b678ecaf36bbce2b88:tools/rf_seal_keys.py:generic-api-key:45
+6da429fdc0a3ff625ddc593c224b6b037bf37a02:termux/rf.sh:generic-api-key:211
+7bd709e0348496910e458cd432c200ba0dd8ba2d:tools/rf_seal_keys.py:generic-api-key:45
+958e9d01d205fa837b51bbc2d81ed4457420e12c:tests/test_external_signer.py:generic-api-key:81
+9c9f44f17584d2cfb1463897f9c63652f9d2ef18:termux/rf-attest.sh:generic-api-key:370
+b425c3a259c946cf714244ed8976132b7a26550f:termux/rf.sh:generic-api-key:211
+bdd315d2ca17b7650e481f8d1c23c418ac6a3d88:termux/rf-attest.sh:generic-api-key:350
+cf23621fe150788114e97fbde2092cbbe2f705b6:termux/rf.sh:generic-api-key:211
+f3e42bebed2cc5118a74539555ed6e9bbe511c5e:core/rf_keys.py:generic-api-key:51
+f3e42bebed2cc5118a74539555ed6e9bbe511c5e:core/rf_keys.py:generic-api-key:52
+f3e42bebed2cc5118a74539555ed6e9bbe511c5e:termux/rf-attest.sh:generic-api-key:386
+f3e42bebed2cc5118a74539555ed6e9bbe511c5e:tests/test_suite_v6.py:generic-api-key:590
+f3e42bebed2cc5118a74539555ed6e9bbe511c5e:tests/test_suite_v6.py:generic-api-key:635
+fc16357397ce9c46ad7551434cff189f87b08c5b:tools/rf_demo.py:generic-api-key:98
+
+# Docstring naming a public-key file, and an Ed25519PrivateKey type annotation. (4)
+070bf0617ea675993e76bc739870b59398c3afe4:tests/test_witness.py:generic-api-key:120
+070bf0617ea675993e76bc739870b59398c3afe4:tools/rf_rotate_keys.py:generic-api-key:25
+0b9b897fa64a1bc16c2d482b34667a7ae958b058:tests/test_witness.py:generic-api-key:120
+0b9b897fa64a1bc16c2d482b34667a7ae958b058:tools/rf_rotate_keys.py:generic-api-key:25
+
+# File-format marker in the core/rf_keyseal.py docstring; no key body follows it. (2)
+5aac8718c8ded0779ebe49b678ecaf36bbce2b88:core/rf_keyseal.py:private-key:16
+7bd709e0348496910e458cd432c200ba0dd8ba2d:core/rf_keyseal.py:private-key:16
+
+# Dummy values used only by tests (RF_TEST_NVD_12345, legacy-secret-for-tests-...). (5)
+44d26bade25593ae15670c224169b4f142d90dcf:tests/test_api_hardening.py:generic-api-key:107
+44d26bade25593ae15670c224169b4f142d90dcf:tests/test_api_hardening.py:generic-api-key:42
+44d26bade25593ae15670c224169b4f142d90dcf:tests/test_api_hardening.py:generic-api-key:93
+9ac497d26a4af3f190a4f328966272c154ea2427:tests/test_owasp_evidence.py:generic-api-key:178
+b436c788424e5779cd6a3de0bd18ae6b866476cc:tests/test_owasp_evidence.py:generic-api-key:180
