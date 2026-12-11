@@ -194,6 +194,10 @@ class _Decoder:
                 last = encoded
                 if isinstance(key, (list, dict, Tag)):
                     _fail('CBOR map keys must be integers or strings')
+                try:
+                    hash(key)
+                except TypeError:
+                    _fail('CBOR map keys must be hashable')
                 result[key] = self.item(depth + 1)
             return result
         return Tag(value, self.item(depth + 1))  # major 6
