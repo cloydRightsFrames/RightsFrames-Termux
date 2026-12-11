@@ -49,6 +49,9 @@ DOC_END = '<!-- rf-cbom:end -->'
 TOOL_VERSION = '1.0.0'
 SPEC_VERSION = '1.6'
 EXCLUDED_PREFIXES = ('tests/', 'fuzz/', '.github/')
+# This file's own rule table names every algorithm in string literals; its code is still
+# scanned, only its string literals are not read as uses.
+RULE_TABLE = 'tools/rf_cbom.py'
 SKIP_PARTS = {'.git', '__pycache__', 'node_modules', '.venv', 'venv', '.tox', 'build', 'dist'}
 PROPERTY_NS = 'rightsframes:cbom'
 
@@ -438,7 +441,7 @@ class _PythonScan(ast.NodeVisitor):
             self._match_name(qualified.rsplit('.', 1)[-1], node, as_string=False)
 
     def visit_Constant(self, node: ast.Constant) -> None:
-        if isinstance(node.value, str):
+        if isinstance(node.value, str) and self.path != RULE_TABLE:
             self._match_name(node.value, node, as_string=True)
             if re.fullmatch(r'(verifier[./])?rf_slhdsa(\.py)?', node.value):
                 self._add('slh-dsa-sha2-256s', 'rf_slhdsa', node)

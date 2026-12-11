@@ -66,6 +66,13 @@ def test_scanner_detects_each_kind_of_use(path, source, expected):
     assert _algorithms(path, source) == expected
 
 
+def test_the_rule_table_itself_is_not_a_use_but_its_code_is():
+    text = (ROOT / 'tools' / 'rf_cbom.py').read_text(encoding='utf-8')
+    uses = {u.algorithm for u in rf_cbom.scan_source('tools/rf_cbom.py', text)[0]}
+    assert uses == {'sha-256'}
+    assert 'chacha20-poly1305' in {u.algorithm for u in rf_cbom.scan_source('tools/other.py', text)[0]}
+
+
 def test_an_unlisted_algorithm_fails_the_inventory():
     uses, unresolved = rf_cbom.scan(ROOT)
     extra, _ = rf_cbom.scan_source('core/new.py', 'import hashlib\nhashlib.md5(b"")\n')

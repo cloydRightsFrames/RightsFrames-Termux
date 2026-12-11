@@ -1181,6 +1181,10 @@
             "symbol": "hashlib.sha256"
           },
           {
+            "location": "tools/rf_cbom.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
             "location": "tools/rf_demo.py",
             "symbol": "hashlib.sha256"
           },
@@ -1645,5 +1649,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:5928ec8d-759e-8577-a6f7-9512ea214171"
+  "serialNumber": "urn:uuid:ac088bb0-efce-89ec-b202-9f7ca737ddb3"
 }
