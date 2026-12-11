@@ -63,3 +63,13 @@ b436c788424e5779cd6a3de0bd18ae6b866476cc:tests/test_owasp_evidence.py:generic-ap
 # derived from the repository and role. Checked on the node with the values masked. (2)
 00cfd6ed62b97503b49e4e84f7378119cc929f51:artifacts/nextgen/crypto_boundary.json:generic-api-key:62
 00cfd6ed62b97503b49e4e84f7378119cc929f51:artifacts/nextgen/release_lock.json:generic-api-key:58
+
+# Added after #166 merged: key FILE NAMES (signing_key_mldsa65.pem, signing_key_mldsa87.pem,
+# witness_key_mldsa44.pem) in a test assertion and in the rf-kit key table on the
+# ccr-e79d4513-l5w3m9 branch. Checked at each commit and line; no key material. (6)
+6aa7589656ac90a4231c31a6c2576fcc86c5833b:tests/test_witness.py:generic-api-key:1025
+a8163d19ff5679794395b353f1b66204c0191977:tests/test_witness.py:generic-api-key:1025
+0ca3baacbce61e7f1dd9598b7e10f904f9d6f9f6:tools/rf-kit.ps1:generic-api-key:77
+0ca3baacbce61e7f1dd9598b7e10f904f9d6f9f6:tools/rf-kit.ps1:generic-api-key:78
+0ca3baacbce61e7f1dd9598b7e10f904f9d6f9f6:tests/test_rf_kit.py:generic-api-key:495
+0ca3baacbce61e7f1dd9598b7e10f904f9d6f9f6:tests/test_rf_kit.py:generic-api-key:497
