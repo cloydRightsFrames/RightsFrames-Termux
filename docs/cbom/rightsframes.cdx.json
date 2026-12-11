@@ -390,6 +390,10 @@
             "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
           },
           {
+            "location": "verifier/rf_cose.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
             "location": "verifier/rf_timestamp.py",
             "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
           },
@@ -1225,6 +1229,10 @@
             "symbol": "sha256sum"
           },
           {
+            "location": "verifier/rf_cose.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
             "location": "verifier/rf_slhdsa.py",
             "symbol": "hashlib.sha256"
           },
@@ -1649,5 +1657,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:ac088bb0-efce-89ec-b202-9f7ca737ddb3"
+  "serialNumber": "urn:uuid:756df00d-fa0c-806b-8032-e4099edea90d"
 }
