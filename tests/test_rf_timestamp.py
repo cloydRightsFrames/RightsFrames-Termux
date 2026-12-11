@@ -496,6 +496,14 @@ def test_a_refused_response(tsa, status):
         ts.token_from_response(tsa.response(None, status=status))
 
 
+@pytest.mark.parametrize('status', [6, -1, 10 ** 5000], ids=['6', '-1', '10**5000'])
+def test_a_refusal_with_an_unknown_status_is_rejected_without_printing_it(tsa, status):
+    # 10**5000 is what the coverage-guided fuzzer found: printing it raised ValueError
+    # (Python's 4300-digit limit) instead of the verifier's own TimestampError.
+    with pytest.raises(ts.TimestampError, match=r'refused the request \(an unknown PKIStatus\)'):
+        ts.token_from_response(tsa.response(None, status=status))
+
+
 def test_a_granted_response_without_a_token(tsa):
     with pytest.raises(ts.TimestampError, match='carries no time-stamp token'):
         ts.token_from_response(tsa.response(None))
