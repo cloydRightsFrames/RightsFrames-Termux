@@ -7,6 +7,20 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **Cryptographic inventory (CBOM)** (`tools/rf_cbom.py`, `docs/cbom/rightsframes.cdx.json`,
+  `docs/CRYPTOGRAPHY-INVENTORY.md`). A CycloneDX 1.6 cryptographic bill of materials of
+  the 17 algorithms RightsFrames uses, with the files and symbols where each is used, its
+  standard, its NIST IR 8547 status and dates (final, October 2026: quantum-vulnerable
+  signatures deprecated after 2030, disallowed after 2035) and its CNSA 2.0 status.
+  - Generated, never hand-edited. A registry holds the standards and dates; a scanner
+    reads the Python syntax tree (imports, attributes and string literals such as
+    `getattr(module, 'MLDSA87PublicKey')`) and shell and PowerShell hashing calls.
+  - `tests/test_cbom.py` fails when code uses an algorithm the inventory does not list,
+    a listed one is no longer used, a location changed, or the committed CBOM is stale.
+  - `rf_cbom.py policy --as-of DATE` fails when an algorithm in use is disallowed on that
+    date. Deprecated algorithms, and verifying old third-party time-stamps, are warnings.
+  - The SBOM job checks the CBOM, validates it against the CycloneDX 1.6 schema and
+    uploads it with each build.
 - **One command for the Termux node: `rf`** (`termux/rf.sh`, README "Termux Node: One
   Command"). `rf up` runs the whole day in one command: rf-sync, then rf-daily (attest,
   anchor, pin, append-only proof, RFC 3161 time-stamps, witnesses, push), then a summary
