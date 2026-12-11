@@ -7,6 +7,43 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **One command for the Termux node: `rf`** (`termux/rf.sh`, README "Termux Node: One
+  Command"). `rf up` runs the whole day in one command: rf-sync, then rf-daily (attest,
+  anchor, pin, append-only proof, RFC 3161 time-stamps, witnesses, push), then a summary
+  and a one-screen dashboard. Each step is the existing tool with its own safety rules.
+  - Idempotent: when today's daily run already succeeded (`RF_UP_ANCHOR_HOURS`, default
+    20), `rf up` checks the node read-only with rf-attest instead of anchoring again;
+    `--anchor` forces a new anchor, `--no-anchor` skips it.
+  - `--dry-run` changes nothing; `--heal` adds rf-pinnacle; `--full` adds the public buyer
+    check (`--skip-demo --max-age-hours 30`); `--verbose` shows every line of every tool,
+    which otherwise go to `~/.rightsframes/rf/rf-up.log` while only warnings and failures
+    are shown.
+  - An update that changes `rf` itself hands the remaining steps to the new version.
+    GitHub unreachable or a diverged checkout is reported and the day is still anchored;
+    exit 5 means anchored and pinned on the phone but not pushed.
+  - `rf` with no arguments is a read-only dashboard of the code, ledger, pins, daily run,
+    attestation, rf-pinnacle services and battery, read in one Python process with no
+    network, ending with the one command to run next.
+  - `rf doctor` checks Python, the locked runtime packages against
+    `core/requirements.txt`, ML-DSA support, flock, cron, Termux:API, the origin pin,
+    data directory and passphrase permissions, sealed keys, pins, installed commands and
+    the schedule, and prints the fix for each problem.
+  - `rf install` links `rf`, `rf-sync`, `rf-attest` and `rf-daily`, schedules the daily
+    run and installs bash completion; `rf verify`, `rf receipt`, `rf proof`, `rf evidence`
+    and `rf logs` wrap the tools with the node's settings and print the command an auditor
+    runs.
+  - `rf install` never replaces a command that is not its own: an `rf` file in the link
+    directory or on PATH, or an `rf` alias or function in a shell start-up file, is left
+    alone and this one is installed as `rfn` (`--name NAME` to choose). A link left by an
+    older checkout is replaced. Suggested commands use the name rf runs under.
+  - `rf tailscale` reads Tailscale's state from the running daemon on the socket it listens
+    on (`RF_TAILSCALE_SOCKET`, else the `--socket` on tailscaled's command line): logged in
+    or not, node key expiry counted down (a warning inside 14 days, a failure inside one or
+    once expired), health warnings, and whether plain `tailscale status` reaches the daemon,
+    which on Android a script without `--socket` does not. The dashboard and `rf doctor`
+    show the same line. `rf tailscale renew` runs `tailscale up --force-reauth` on that
+    socket; when Tailscale asks for the node's other settings to be restated, it runs the
+    command Tailscale prints, only if that is plain flags.
 - **Replacing a lost next-key kit** (`tools/rf_rotate_keys.py replace-lost-kit --new-kit
   NEW`; docs/EVIDENCE-BUNDLE-SPEC.md, docs/CONTINUITY.md). The keys in force sign an
   anchor whose `kit_replacement` commits to a new kit in place of the lost one. It takes
