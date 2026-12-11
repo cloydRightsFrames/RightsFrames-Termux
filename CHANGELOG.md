@@ -18,8 +18,8 @@ every release is an annotated tag built, reproduced and attested by
     were rejected, and the acceptance rules.
   - Suite v7 (SHA-384, the CNSA 2.0 profile): its triggers, a bridge anchor that moves
     existing history, and the C2SP witnessing constraint.
-- **Reviewed gitleaks allowlist** (`.gitleaksignore`, `.gitleaks.toml`). The 47 historical
-  findings (45 on GitHub, 2 on the node's local branches) were each checked at their commit
+- **Reviewed gitleaks allowlist** (`.gitleaksignore`, `.gitleaks.toml`). The 53 historical
+  findings (51 on GitHub, 2 on the node's local branches) were each checked at their commit
   and line: published proof JSON (public keys,
   hashes, signatures), key file names such as `signing_key_mldsa65.pem`, a sealed-key
   format marker in a docstring, a type annotation, and test-only dummy values. None is a
