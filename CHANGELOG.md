@@ -7,6 +7,17 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **Design notes for the independent review** (`docs/DESIGN-TIMESTAMP-RENEWAL.md`,
+  `docs/DESIGN-TSA-REVOCATION.md`, `docs/DESIGN-SUITE-V7.md`):
+  - Renewing every RFC 3161 token with a post-quantum archive time-stamp (RFC 4998
+    evidence records, ML-DSA tokens per RFC 9882) before 2029. This includes where
+    post-quantum tokens can come from, and ML-DSA-44 witness cosignatures as interim
+    post-quantum time evidence.
+  - The decision to capture OCSP or CRL revocation evidence for TSA certificates when
+    tokens are fetched, and to verify it offline. It gives the reasons online checks
+    were rejected, and the acceptance rules.
+  - Suite v7 (SHA-384, the CNSA 2.0 profile): its triggers, a bridge anchor that moves
+    existing history, and the C2SP witnessing constraint.
 - **One command for the Termux node: `rf`** (`termux/rf.sh`, README "Termux Node: One
   Command"). `rf up` runs the whole day in one command: rf-sync, then rf-daily (attest,
   anchor, pin, append-only proof, RFC 3161 time-stamps, witnesses, push), then a summary

@@ -494,8 +494,13 @@ anchor hashes pinned outside the operator's infrastructure (`pins/`,
 covered by any signature until the next anchor. Anchor times come from the
 node's own clock. RFC 3161 time-stamps bound them from one side only: each shows
 its anchor existed no later than the authority's time, which rests on trusting
-DigiCert and Sectigo; revocation of their certificates is not checked, and pins
-made before time-stamping began carry only a later token. No third-party security
+DigiCert and Sectigo; revocation of their certificates is not checked yet
+([docs/DESIGN-TSA-REVOCATION.md](docs/DESIGN-TSA-REVOCATION.md)), the tokens are
+RSA or ECDSA until they are renewed with a post-quantum time-stamp
+([docs/DESIGN-TIMESTAMP-RENEWAL.md](docs/DESIGN-TIMESTAMP-RENEWAL.md)), and pins
+made before time-stamping began carry only a later token. Everything is hashed with
+SHA-256, which CNSA 2.0 does not accept; [docs/DESIGN-SUITE-V7.md](docs/DESIGN-SUITE-V7.md)
+says when and how a SHA-384 suite would be built. No third-party security
 audit has been performed yet; [docs/INDEPENDENT-REVIEW-SCOPE.md](docs/INDEPENDENT-REVIEW-SCOPE.md)
 is the statement of work for one. Changes to `main` need two approvals, but
 today those come from the maintainer's second account and one collaborator,
