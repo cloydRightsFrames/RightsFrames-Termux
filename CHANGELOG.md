@@ -7,6 +7,14 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **Reviewed gitleaks allowlist** (`.gitleaksignore`, `.gitleaks.toml`). The 45 historical
+  findings were each checked at their commit and line: published proof JSON (public keys,
+  hashes, signatures), key file names such as `signing_key_mldsa65.pem`, a sealed-key
+  format marker in a docstring, a type annotation, and test-only dummy values. None is a
+  secret. `.gitleaks.toml` keeps every built-in rule and exempts only the
+  `generic-api-key` rule on `proofs/NNNNNNNN-NNNNNNNN.json`, so the daily proofs stop
+  adding findings while the private-key rule still scans them (gitleaks 8.25+).
+  `tests/test_secret_scan_config.py` keeps both files exact and scoped.
 - **One command for the Termux node: `rf`** (`termux/rf.sh`, README "Termux Node: One
   Command"). `rf up` runs the whole day in one command: rf-sync, then rf-daily (attest,
   anchor, pin, append-only proof, RFC 3161 time-stamps, witnesses, push), then a summary

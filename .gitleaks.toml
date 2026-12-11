@@ -1,0 +1,21 @@
+# gitleaks configuration for RightsFrames.
+#
+# Keeps every built-in gitleaks rule. The only change is one allowlist, scoped to the
+# generic-api-key rule and to the anchor proofs the node publishes on the rf-node-pins
+# branch (proofs/NNNNNNNN-NNNNNNNN.json). Those files carry public keys, key ids,
+# SHA-256 hashes and signatures by design, which look like API keys to that rule and
+# would otherwise add new findings every day. The private-key rule and all other rules
+# still scan the proof files.
+#
+# One-off reviewed findings are listed by fingerprint in .gitleaksignore.
+# targetRules needs gitleaks 8.25.0 or later; older versions ignore this table.
+
+title = "RightsFrames gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Published anchor proofs: public keys, hashes and signatures only"
+targetRules = ["generic-api-key"]
+paths = ['''^proofs/[0-9]{8}-[0-9]{8}\.json$''']
