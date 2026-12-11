@@ -274,5 +274,6 @@ Strict flags for auditors:
 
 ## License and contact
 
-MIT — see [LICENSE](../LICENSE). Charlie Loyd —
+MIT for the independent verifier and the buyer check, FSL-1.1-ALv2 for everything
+else — see [LICENSING.md](../LICENSING.md). Charlie Loyd —
 charlieloydrightsframes2027@gmail.com
