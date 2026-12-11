@@ -8,17 +8,21 @@ ROOT=Path(__file__).resolve().parents[1]
 def run(*args):
     return subprocess.run(args,cwd=ROOT,text=True,capture_output=True)
 
+def python_sources():
+    """The repository's own Python files: tracked by git, so untracked folders a node keeps
+    beside the checkout (third-party code, tool workspaces, backups) are never scanned."""
+    r=run('git','ls-files','-z','--','*.py')
+    if r.returncode==0 and r.stdout:
+        return [ROOT/f for f in r.stdout.split('\0') if f and (ROOT/f).is_file()]
+    return [p for p in ROOT.rglob('*.py') if '.git' not in p.parts and '__pycache__' not in p.parts]
+
 def test_all_python_sources_compile():
-    for p in ROOT.rglob('*.py'):
-        if '.git' in p.parts or '__pycache__' in p.parts:
-            continue
+    for p in python_sources():
         ast.parse(p.read_text(encoding='utf-8'),filename=str(p))
 
 def test_no_obvious_debug_or_unsafe_process_control():
     bad=(''.join(('os','.kill(')),''.join(('signal','.kill(')),''.join(('subprocess','.Popen(')))
-    for p in ROOT.rglob('*.py'):
-        if '.git' in p.parts or '__pycache__' in p.parts:
-            continue
+    for p in python_sources():
         s=p.read_text(encoding='utf-8')
         for token in bad:
             assert token not in s,f'{token} found in {p}'
