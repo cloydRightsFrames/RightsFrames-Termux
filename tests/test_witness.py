@@ -160,7 +160,8 @@ def test_the_witness_cosigns_only_extensions_of_what_it_cosigned(witness_dir):
     note = log.note(3) + line
     checked = witness_mod.verify_rightsframes_checkpoint(note, log.leaves, log_public_raw=_raw(log.key),
                                                          witnesses=[key], quorum=1, now=NOW)
-    assert checked['cosigners'] == [{'name': 'witness.test/w1', 'timestamp': NOW}]
+    assert checked['cosigners'] == [{'name': 'witness.test/w1', 'timestamp': NOW, 'algorithms': ['Ed25519'],
+                                     'post_quantum': False}]
 
     assert witness.add_checkpoint(log.body(0, 5)) == (409, 'text/x.tlog.size', b'3\n')
     assert witness.add_checkpoint(log.body(3, 6))[0] == 200
@@ -836,7 +837,13 @@ def test_the_command_line_tools_end_to_end(node, witnesses, tmp_path):
     directory = tmp_path / 'cli-witness'
     done = subprocess.run([sys.executable, str(ROOT / 'verifier' / 'rf_witness.py'), 'init', '--dir', str(directory),
                            '--name', 'witness.test/cli'], capture_output=True, text=True, timeout=60, check=True)
-    witness_vkey = done.stdout.strip()
+    # By default a witness has an ML-DSA-44 and an Ed25519 key: one verifier key per line.
+    witness_vkeys = done.stdout.split()
+    assert len(witness_vkeys) == 2
+    types = sorted(base64.b64decode(key.split('+', 2)[2])[0] for key in witness_vkeys)
+    assert types == [0x04, 0x06]
+    pq_vkey = next(key for key in witness_vkeys if base64.b64decode(key.split('+', 2)[2])[0] == 0x06)
+    witness_vkey = next(key for key in witness_vkeys if key != pq_vkey)
     subprocess.run([sys.executable, str(ROOT / 'verifier' / 'rf_witness.py'), 'add-log', '--dir', str(directory),
                     '--vkey', vkey], capture_output=True, text=True, timeout=60, check=True)
     witness = witness_mod.Witness(directory)
@@ -844,7 +851,8 @@ def test_the_command_line_tools_end_to_end(node, witnesses, tmp_path):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         url = f'http://127.0.0.1:{server.server_address[1]}'
-        run('add-witness', '--vkey', witness_vkey, '--url', url)
+        for key in witness_vkeys:  # one witness with two keys: added twice, asked once
+            run('add-witness', '--vkey', key, '--url', url)
         hashes = [anchor['anchor_hash'] for anchor in rf_core._read_anchors()]
         have = tmp_path / 'have'
         have.write_text('', encoding='utf-8')
@@ -878,12 +886,23 @@ def test_the_command_line_tools_end_to_end(node, witnesses, tmp_path):
         assert (clash / '00000002.checkpoint').read_bytes() == b'someone else\n'
         shown = run('show')
         assert 'witness: witness.test/cli' in shown and 'witnessed: anchors 1..2' in shown
+        assert '[Ed25519 + ML-DSA-44]' in shown and 'witness.test/cli (Ed25519 + ML-DSA-44)' in shown
+        stored = (node.base / rf_checkpoint.WITNESSED_NAME).read_bytes()
+        assert stored.count(b'\xe2\x80\x94 witness.test/cli ') == 2  # one cosignature per key
         bundle = node.bundle()
-        verify = subprocess.run([sys.executable, str(ROOT / 'verifier' / 'rf_verify.py'), bundle,
-                                 '--witness', witness_vkey, '--require-witnessed-head', '--json'],
-                                capture_output=True, text=True, timeout=120, check=False)
-        assert verify.returncode == 0, verify.stdout
-        assert json.loads(verify.stdout)['trust_level'] == 'witnessed'
+        verify_tool = [sys.executable, str(ROOT / 'verifier' / 'rf_verify.py'), bundle]
+        for extra in (['--witness', witness_vkey], ['--witness', pq_vkey, '--witness-pq-only'],
+                      ['--witness', witness_vkey, '--witness', pq_vkey, '--witness-pq-only']):
+            verify = subprocess.run([*verify_tool, *extra, '--require-witnessed-head', '--json'],
+                                    capture_output=True, text=True, timeout=120, check=False)
+            assert verify.returncode == 0, (extra, verify.stdout)
+            report = json.loads(verify.stdout)
+            assert report['trust_level'] == 'witnessed' and report['witness_quorum'] == 1
+            assert report['witness_cosigners'][0]['name'] == 'witness.test/cli'
+        assert report['witness_cosigners'][0]['algorithms'] == ['Ed25519', 'ML-DSA-44']
+        refused = subprocess.run([*verify_tool, '--witness', witness_vkey, '--witness-pq-only', '--json'],
+                                 capture_output=True, text=True, timeout=120, check=False)
+        assert refused.returncode == 1 and 'none of the --witness keys is an ML-DSA-44 key' in refused.stdout
     finally:
         server.shutdown()
         server.server_close()
@@ -914,3 +933,229 @@ def test_the_witness_serves_over_http(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ------------------------------------------------ ML-DSA-44 cosignatures ----
+
+def _mldsa():
+    return pytest.importorskip('cryptography.hazmat.primitives.asymmetric.mldsa')
+
+
+needs_mldsa44 = pytest.mark.skipif(
+    importlib.util.find_spec('cryptography.hazmat.primitives.asymmetric.mldsa') is None,
+    reason='cryptography build lacks ML-DSA')
+
+
+def _expected_subtree(name: str, timestamp: int, origin: str, start: int, end: int, root: bytes) -> bytes:
+    """c2sp.org/tlog-cosignature CosignedSubtree, written out from the specification by hand."""
+    return (b'subtree/v1\n\x00' + bytes([len(name.encode())]) + name.encode()
+            + timestamp.to_bytes(8, 'big') + bytes([len(origin.encode())]) + origin.encode()
+            + start.to_bytes(8, 'big') + end.to_bytes(8, 'big') + root)
+
+
+def test_the_cosigned_subtree_is_the_c2sp_structure():
+    root = bytes(range(32))
+    expected = _expected_subtree('witness.example/pq', 1_700_000_000, 'example.com/log', 0, 13, root)
+    assert expected[:12] == b'subtree/v1\n\x00' and len(expected) == 12 + 1 + 18 + 8 + 1 + 15 + 8 + 8 + 32
+    assert witness_mod.cosigned_subtree('witness.example/pq', 1_700_000_000, 'example.com/log', 0, 13,
+                                        root) == expected
+    text = f'example.com/log\n13\n{_b64(root)}\n'.encode()
+    assert witness_mod.checkpoint_cosigned_subtree('witness.example/pq', text, 1_700_000_000) == expected
+    assert rf_checkpoint.cosigned_subtree('witness.example/pq', 1_700_000_000, text) == expected
+    with pytest.raises(ValueError, match='extension lines'):
+        witness_mod.checkpoint_cosigned_subtree('w', text + b'ext\n', 1)
+    for args in ((5, 'o', 3, 2, root), (5, 'o', 1, 2, root), (0, 'o', 4, 4, root), (0, 'o', 0, 1, b'x' * 31),
+                 (0, '', 0, 1, root), (1 << 64, 'o', 0, 1, root)):
+        with pytest.raises(ValueError):
+            witness_mod.cosigned_subtree('w', *args)
+    with pytest.raises(ValueError):
+        witness_mod.cosigned_subtree('n' * 256, 0, 'o', 0, 1, root)
+    # A subtree that does not start at 0 is cosigned without a time; an empty one has the empty hash.
+    assert witness_mod.cosigned_subtree('w', 0, 'o', 4, 9, root)[-48:-32] == (4).to_bytes(8, 'big') + (9).to_bytes(8, 'big')
+    assert witness_mod.cosigned_subtree('w', 0, 'o', 7, 7, witness_mod.EMPTY_ROOT)
+
+
+@needs_mldsa44
+def test_ml_dsa_44_cosignatures_verify_and_fail_closed():
+    mldsa = _mldsa()
+    private = mldsa.MLDSA44PrivateKey.from_seed_bytes(hashlib.sha256(b'rf ml-dsa-44 witness').digest())
+    raw = private.public_key().public_bytes_raw()
+    assert len(raw) == 1312
+    name = 'witness.example/pq'
+    vkey = witness_mod.vkey(name, 0x06, raw)
+    assert vkey.split('+')[1] == hashlib.sha256(name.encode() + b'\n\x06' + raw).digest()[:4].hex()
+    for module in (witness_mod, rf_checkpoint):
+        key = module.parse_vkey(vkey, (0x04, 0x06))
+        assert key['algorithm'] == 0x06 and key['public_raw'] == raw
+        with pytest.raises(ValueError):
+            module.parse_vkey(vkey)  # not accepted where only Ed25519 keys are
+        with pytest.raises(ValueError):
+            module.parse_vkey(witness_mod.vkey(name, 0x06, raw[:-1]), (0x06,))
+    log = Log(_leaves('pq', 13))
+    text, _ = rf_checkpoint.parse_note(log.note(13))
+    signature = witness_mod.sign_cosignature(private, 0x06, name, text, NOW)
+    assert len(signature) == 8 + 2420 and signature[:8] == NOW.to_bytes(8, 'big')
+    key = witness_mod.parse_vkey(vkey, (0x06,))
+    assert witness_mod.verify_key_cosignature(text, key, signature) == NOW
+    assert rf_checkpoint.verify_cosignature(text, rf_checkpoint.parse_vkey(vkey, (0x06,)), signature) == NOW
+    # Pure ML-DSA with an empty context over exactly the CosignedSubtree.
+    origin, size, root, _ = witness_mod.parse_checkpoint(text)
+    private.public_key().verify(signature[8:], _expected_subtree(name, NOW, origin, 0, size, root))
+    bad = [signature[:7] + bytes([signature[7] ^ 1]) + signature[8:],    # another time
+           signature[:-1] + bytes([signature[-1] ^ 1]),                  # a flipped bit
+           signature[:-1], signature + b'\x00']                          # wrong length
+    for item in bad:
+        assert witness_mod.verify_key_cosignature(text, key, item) is None
+        with pytest.raises(ValueError):
+            rf_checkpoint.verify_cosignature(text, rf_checkpoint.parse_vkey(vkey, (0x06,)), item)
+    other = witness_mod.parse_vkey(witness_mod.vkey('witness.example/other', 0x06, raw), (0x06,))
+    assert witness_mod.verify_key_cosignature(text, other, signature) is None   # commits to the name
+    assert witness_mod.verify_key_cosignature(log.note(12).split(b'\n\n')[0] + b'\n', key, signature) is None
+    assert witness_mod.verify_key_cosignature(text + b'ext\n', key, signature) is None
+    with pytest.raises(TypeError):
+        witness_mod.verify_cosignature(text, key['public'], signature, algorithm=0x06)
+
+
+@needs_mldsa44
+def test_a_witness_with_both_keys_cosigns_once_per_key(tmp_path):
+    directory = tmp_path / 'w'
+    vkeys = witness_mod.init_witness(directory, 'witness.test/both', (0x04, 0x06)).split('\n')
+    keys = [witness_mod.parse_vkey(v, (0x04, 0x06)) for v in vkeys]
+    assert [k['algorithm'] for k in keys] == [0x04, 0x06]
+    assert {p.name for p in directory.iterdir()} >= {'witness_key.pem', 'witness_key_mldsa44.pem'}
+    log = Log(_leaves('b', 6))
+    witness_mod.add_log(directory, log.vkey)
+    witness = witness_mod.Witness(directory, clock=Clock())
+    assert witness.vkeys == vkeys
+    code, _, lines = witness.add_checkpoint(log.body(0, 4))
+    assert code == 200 and lines.count(b'\n') == 2
+    note = log.note(4) + lines
+    checked = witness_mod.verify_rightsframes_checkpoint(note, log.leaves, witnesses=keys, quorum=1, now=NOW)
+    assert checked['cosigners'] == [{'name': 'witness.test/both', 'timestamp': NOW,
+                                     'algorithms': ['Ed25519', 'ML-DSA-44'], 'post_quantum': True}]
+    pq = witness_mod.verify_rightsframes_checkpoint(note, log.leaves, witnesses=keys, quorum=1, now=NOW,
+                                                     post_quantum_only=True)
+    assert pq['cosigners'][0]['post_quantum']
+    # The stored state carries both cosignatures and is checked with both keys.
+    again = witness_mod.Witness(directory, clock=Clock(NOW + 60))
+    assert again.add_checkpoint(log.body(4, 6))[0] == 200
+    # A checkpoint with extension lines: ML-DSA-44 cannot cover them, so only Ed25519 cosigns.
+    ext = Log(_leaves('e', 3), origin='example.com/ext')
+    witness_mod.add_log(directory, ext.vkey)
+    witness = witness_mod.Witness(directory, clock=Clock())
+    text = rf_checkpoint.checkpoint_text(ext.origin, 3, rf_checkpoint.tree_root(ext.leaves)) + b'ext line\n'
+    digest = rf_checkpoint.key_hash(ext.origin, 0x01, _raw(ext.key))
+    body = rf_checkpoint.add_checkpoint_body(0, [], text + b'\n' + rf_checkpoint.signature_line(
+        ext.origin, digest, ext.key.sign(text)))
+    code, _, lines = witness.add_checkpoint(body)
+    assert code == 200 and lines.count(b'\n') == 1
+
+
+@needs_mldsa44
+def test_an_ml_dsa_44_only_witness_and_an_added_key(tmp_path):
+    directory = tmp_path / 'pq'
+    vkey = witness_mod.init_witness(directory, 'witness.test/pq', (0x06,))
+    log = Log(_leaves('p', 3))
+    witness_mod.add_log(directory, log.vkey)
+    witness = witness_mod.Witness(directory, clock=Clock())
+    code, _, line = witness.add_checkpoint(log.body(0, 3))
+    assert code == 200
+    key = witness_mod.parse_vkey(vkey, (0x06,))
+    assert witness_mod.verify_rightsframes_checkpoint(log.note(3) + line, log.leaves, witnesses=[key],
+                                                      quorum=1, now=NOW, post_quantum_only=True)
+    ext = Log(_leaves('x', 2), origin='example.com/x')
+    witness_mod.add_log(directory, ext.vkey)
+    text = rf_checkpoint.checkpoint_text(ext.origin, 2, rf_checkpoint.tree_root(ext.leaves)) + b'ext\n'
+    signed = text + b'\n' + rf_checkpoint.signature_line(ext.origin, rf_checkpoint.key_hash(
+        ext.origin, 0x01, _raw(ext.key)), ext.key.sign(text))
+    code, _, message = witness_mod.Witness(directory).add_checkpoint(rf_checkpoint.add_checkpoint_body(0, [], signed))
+    assert code == 400 and b'extension lines' in message
+    # An Ed25519 witness gets an ML-DSA-44 key later and cosigns with both from then on.
+    old = tmp_path / 'old'
+    witness_mod.init_witness(old, 'witness.test/old')
+    new_key = witness_mod.add_key(old, 0x06)
+    assert witness_mod.parse_vkey(new_key, (0x06,))['name'] == 'witness.test/old'
+    with pytest.raises(ValueError, match='already has'):
+        witness_mod.add_key(old, 0x06)
+    assert len(witness_mod.Witness(old).vkeys) == 2
+
+
+@needs_mldsa44
+def test_a_log_may_sign_its_checkpoints_with_ml_dsa_44(tmp_path):
+    mldsa = _mldsa()
+    directory = tmp_path / 'w'
+    witness_mod.init_witness(directory, 'witness.test/w')
+    leaves = _leaves('l', 5)
+    origin = 'example.com/pq-log'
+    log_key = mldsa.MLDSA44PrivateKey.generate()
+    log_vkey = witness_mod.vkey(origin, 0x06, log_key.public_key().public_bytes_raw())
+    witness_mod.add_log(directory, log_vkey)
+    text = rf_checkpoint.checkpoint_text(origin, 5, rf_checkpoint.tree_root(leaves))
+    signature = witness_mod.sign_cosignature(log_key, 0x06, origin, text, NOW)
+    note = text + b'\n' + rf_checkpoint.signature_line(origin, witness_mod.parse_vkey(log_vkey, (0x06,))['key_hash'],
+                                                       signature)
+    witness = witness_mod.Witness(directory, clock=Clock())
+    assert witness.add_checkpoint(rf_checkpoint.add_checkpoint_body(0, [], note))[0] == 200
+    forged = note[:-10] + (b'A' if note[-10:-9] != b'A' else b'B') + note[-9:]
+    assert witness_mod.Witness(tmp_path / 'w', clock=Clock()).add_checkpoint(
+        rf_checkpoint.add_checkpoint_body(0, [], forged))[0] in (400, 403)
+
+
+@needs_mldsa44
+def test_the_quorum_counts_witnesses_and_pq_only_counts_ml_dsa_44(tmp_path):
+    log = Log(_leaves('q', 4))
+    both, classical = tmp_path / 'both', tmp_path / 'classical'
+    keys = [witness_mod.parse_vkey(v, (0x04, 0x06)) for v in
+            witness_mod.init_witness(both, 'witness.test/both', (0x04, 0x06)).split('\n')]
+    keys.append(witness_mod.parse_vkey(witness_mod.init_witness(classical, 'witness.test/classical')))
+    lines = b''
+    for directory in (both, classical):
+        witness_mod.add_log(directory, log.vkey)
+        code, _, line = witness_mod.Witness(directory, clock=Clock()).add_checkpoint(log.body(0, 4))
+        assert code == 200
+        lines += line
+    note = log.note(4) + lines
+    check = witness_mod.verify_rightsframes_checkpoint
+    assert len(check(note, log.leaves, witnesses=keys, quorum=2, now=NOW)['cosigners']) == 2
+    with pytest.raises(ValueError, match=r'1 of the required 2 .*post-quantum.*classical cosigned with Ed25519 only'):
+        check(note, log.leaves, witnesses=keys, quorum=2, now=NOW, post_quantum_only=True)
+    assert check(note, log.leaves, witnesses=keys, quorum=1, now=NOW, post_quantum_only=True)
+    # A bad ML-DSA-44 cosignature fails even where only Ed25519 would be counted.
+    text, signatures = witness_mod.parse_note(note)
+    broken = b''.join(witness_mod.signature_line(n, k, s if len(s) != 2428 else s[:-1] + bytes([s[-1] ^ 1]))
+                      for n, k, s in signatures)
+    with pytest.raises(ValueError, match=r'witness.test/both does not verify \(ML-DSA-44\)'):
+        check(text + b'\n' + broken, log.leaves, witnesses=keys, quorum=1, now=NOW)
+
+
+@needs_mldsa44
+def test_the_node_asks_a_two_key_witness_once_and_keeps_both_cosignatures(tmp_path):
+    directory = tmp_path / 'w'
+    vkeys = witness_mod.init_witness(directory, 'witness.test/both', (0x04, 0x06)).split('\n')
+    log = Log(_leaves('n', 3))
+    witness_mod.add_log(directory, log.vkey)
+    witness = witness_mod.Witness(directory, clock=Clock())
+    calls = []
+
+    def post(url, body, timeout):
+        calls.append(url)
+        code, _, data = witness.add_checkpoint(body)
+        return code, data
+
+    group = [{**rf_checkpoint.parse_vkey(v, (0x04, 0x06)), 'url': 'https://witness.example/'} for v in vkeys]
+    note = log.note(3)
+    text, _ = rf_checkpoint.parse_note(note)
+    info = {'text': text, 'size': 3, 'hashes': log.leaves}
+    result = rf_checkpoint.ask_witness(group, note, info, 0, post=post)
+    assert calls == ['https://witness.example/add-checkpoint']
+    assert result['status'] == 'cosigned' and result['algorithms'] == ['Ed25519', 'ML-DSA-44']
+    assert result['line'].count(b'\n') == 2
+    # A response whose ML-DSA-44 cosignature is wrong is refused as a whole.
+    def tampered(url, body, timeout):
+        code, data = post(url, body, timeout)
+        sigs = rf_checkpoint.parse_signature_lines(data)
+        return code, b''.join(rf_checkpoint.signature_line(n, k, s if len(s) == 72 else s[:-1] + bytes([s[-1] ^ 1]))
+                              for n, k, s in sigs)
+    witness = witness_mod.Witness(directory, clock=Clock(NOW + 5))
+    bad = rf_checkpoint.ask_witness(group, note, info, 3, post=tampered)
+    assert bad['status'] == 'invalid' and 'ML-DSA-44' in bad['error']

@@ -42,6 +42,25 @@ every release is an annotated tag built, reproduced and attested by
     date. Deprecated algorithms, and verifying old third-party time-stamps, are warnings.
   - The SBOM job checks the CBOM, validates it against the CycloneDX 1.6 schema and
     uploads it with each build.
+- **Post-quantum witness cosignatures: ML-DSA-44** (c2sp.org/tlog-cosignature, signature
+  type 0x06), alongside Ed25519 `cosignature/v1` (type 0x04). FIPS 204 with an empty
+  context, over the `CosignedSubtree` structure that also commits to the witness's name.
+  - The reference witness (`verifier/rf_witness.py`):
+    - `init` makes an ML-DSA-44 key and an Ed25519 key, and `add-key --algorithm mldsa44`
+      upgrades an existing witness.
+    - It cosigns with every key it has. It refuses ML-DSA-44 on checkpoints with extension
+      lines, as the Go reference (filippo.io/torchwood) does.
+    - It accepts ML-DSA-44 log keys.
+  - The node (`core/rf_checkpoint.py`):
+    - A witness may be configured with both keys (two `add-witness` lines, one URL).
+    - It is asked once, every returned cosignature is checked, and it counts once toward
+      the quorum.
+  - The verifier (`verifier/rf_verify.py`) accepts type 0x06 `--witness` keys and counts
+    witnesses, not keys. `--witness-pq-only` counts only ML-DSA-44 cosignatures.
+  - The buyer check (`tools/rf_buyer_check.py`):
+    - With `--pq-only`, the witness check counts when the named witnesses reach the quorum
+      with ML-DSA-44.
+    - The quantum posture then lists witness cosignatures as post-quantum.
 - **One command for the Termux node: `rf`** (`termux/rf.sh`, README "Termux Node: One
   Command"). `rf up` runs the whole day in one command: rf-sync, then rf-daily (attest,
   anchor, pin, append-only proof, RFC 3161 time-stamps, witnesses, push), then a summary
@@ -79,6 +98,20 @@ every release is an annotated tag built, reproduced and attested by
     show the same line. `rf tailscale renew` runs `tailscale up --force-reauth` on that
     socket; when Tailscale asks for the node's other settings to be restated, it runs the
     command Tailscale prints, only if that is plain flags.
+- **`rf reclaim`: free storage safely** (`termux/rf-reclaim.sh`). A full phone stops the daily
+  run, and a missed day breaks the record's run of days. It runs as a dry run by default.
+  `--apply` deletes, after one prompt (or with `--yes`), only what rebuilds itself:
+  - unfinished Ollama downloads;
+  - the apt cache and packages apt no longer needs;
+  - the pip, uv, npm, Go and Cargo caches, and tool caches under `~/.cache`;
+  - `__pycache__` folders, old Termux temp files, and ELF core dumps.
+
+  It never touches `~/.rightsframes`, the RightsFrames repository, `~/.bitcoin`, keys,
+  `~/Music`, shared storage, or another operating system's rootfs. It reports those
+  instead. `--git --apply` makes a clone shallow only when it is clean and fully pushed,
+  then verifies it with `git fsck`. `--dupes` reports duplicate files by content.
+  `tests/test_rf_reclaim.py` builds a node in a temporary folder and checks that every
+  protected file survives.
 - **Replacing a lost next-key kit** (`tools/rf_rotate_keys.py replace-lost-kit --new-kit
   NEW`; docs/EVIDENCE-BUNDLE-SPEC.md, docs/CONTINUITY.md). The keys in force sign an
   anchor whose `kit_replacement` commits to a new kit in place of the lost one. It takes

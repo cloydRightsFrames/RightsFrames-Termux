@@ -166,7 +166,8 @@ class Node:
         for service in services:
             service.trust(log_vkey)
             service.start()
-            self.checkpoint_tool('add-witness', '--vkey', service.vkey, '--url', service.url)
+            for key in service.vkey.split('\n'):  # a witness with two keys is added twice
+                self.checkpoint_tool('add-witness', '--vkey', key, '--url', service.url)
         self.witnessing = True
 
     def python(self, *args: str) -> subprocess.CompletedProcess:
@@ -217,9 +218,9 @@ class Node:
 class WitnessService:
     """The reference witness (verifier/rf_witness.py), served on 127.0.0.1."""
 
-    def __init__(self, directory: Path, name: str):
+    def __init__(self, directory: Path, name: str, algorithms: tuple[int, ...] = (0x04,)):
         self.dir, self.server = directory, None
-        self.vkey = witness_mod.init_witness(directory, name)
+        self.vkey = witness_mod.init_witness(directory, name, algorithms)
 
     def trust(self, log_vkey: str) -> None:
         witness_mod.add_log(self.dir, log_vkey)
@@ -939,6 +940,75 @@ def test_witness_cosignatures_hold_the_published_pins_to_one_history(witnessed, 
     assert 'cosigned by witness.test/a, witness.test/b, but those cosignatures were not checked' in proc.out
 
 
+needs_mldsa44 = pytest.mark.skipif(
+    importlib.util.find_spec('cryptography.hazmat.primitives.asymmetric.mldsa') is None,
+    reason='cryptography build lacks ML-DSA')
+
+
+@pytest.fixture(scope='module')
+def pq_witnessed(tmp_path_factory):
+    """Three days of a node witnessed by D, which has an ML-DSA-44 and an Ed25519 key, and by
+    E, which has only Ed25519. -> (bare repository, D's Ed25519 vkey, D's ML-DSA-44 vkey, E's vkey)."""
+    if importlib.util.find_spec('cryptography.hazmat.primitives.asymmetric.mldsa') is None:
+        pytest.skip('cryptography build lacks ML-DSA')
+    tmp = tmp_path_factory.mktemp('pq-witnessed')
+    node = Node(tmp / 'node')
+    d = WitnessService(tmp / 'd', 'witness.test/d', (0x04, 0x06))
+    e = WitnessService(tmp / 'e', 'witness.test/e')
+    node.day()
+    try:
+        node.witness_with([d, e])
+        for _ in range(2):
+            node.day()
+    finally:
+        d.stop()
+        e.stop()
+    d_ed, d_pq = d.vkey.split('\n')
+    return node.bare, d_ed, d_pq, e.vkey
+
+
+@needs_mldsa44
+def test_pq_only_counts_ml_dsa_44_witness_cosignatures(pq_witnessed, tmp_path):
+    bare, d_ed, d_pq, e = pq_witnessed
+    github = tmp_path / 'github.git'
+    shutil.copytree(bare, github)
+    buyer = Buyer(tmp_path, github)
+    # Both of D's keys and E's: two witnesses, both cosigned; D also post-quantum.
+    proc = buyer.check('--skip-demo', '--witness', d_ed, '--witness', d_pq, '--witness', e)
+    assert proc.returncode == 0, proc.out
+    record = buyer.report()['record']
+    assert record['witness_quorum'] == 2 and record['witness_pq_cosigners'] == 1
+    assert [(c['name'], c['algorithms'], c['post_quantum']) for c in record['witness_cosigners']] == [
+        ('witness.test/d', ['Ed25519', 'ML-DSA-44'], True), ('witness.test/e', ['Ed25519'], False)]
+    assert not record['witness_pq_quorum_met']
+    # --pq-only with a quorum of 2: only D cosigned post-quantum, so witnesses are not counted.
+    proc = buyer.check('--skip-demo', '--pq-only', '--witness', d_ed, '--witness', d_pq, '--witness', e)
+    assert proc.returncode == 0, proc.out
+    checks = {c['name']: c for c in buyer.report()['checks']}
+    assert checks['witnesses']['status'] == 'info'
+    assert checks['witnesses']['summary'].startswith('not counted (--pq-only: witness cosignatures rest on Ed25519')
+    # --pq-only with D's ML-DSA-44 key alone: the witness check counts, and the posture says so.
+    proc = buyer.check('--skip-demo', '--pq-only', '--witness', d_pq)
+    assert proc.returncode == 0, proc.out
+    report = buyer.report()
+    checks = {c['name']: c for c in report['checks']}
+    assert checks['witnesses']['status'] == 'pass'
+    assert checks['witnesses']['summary'].startswith('counted (--pq-only: 1 witness(es) you named cosigned '
+                                                     'with ML-DSA-44')
+    assert report['record']['witness_pq_quorum_met']
+    witness_row = next(row for row in report['record']['posture'] if row['evidence'].startswith('Anchor-log'))
+    assert witness_row['quantum_safe'] and 'ML-DSA-44 (C2SP signed note, subtree/v1)' in witness_row['algorithms']
+    assert 'with ML-DSA-44 cosignatures. Post-quantum evidence only (--pq-only): time-stamps are not counted.' \
+        in report['headline']
+    # A witness named only by its Ed25519 key never counts under --pq-only.
+    proc = buyer.check('--skip-demo', '--pq-only', '--witness', d_ed)
+    assert proc.returncode == 0, proc.out
+    assert {c['name']: c['status'] for c in buyer.report()['checks']}['witnesses'] == 'info'
+    # The quorum counts witnesses, not keys.
+    proc = buyer.check('--skip-demo', '--witness', d_ed, '--witness', d_pq, '--witness-quorum', '2')
+    assert proc.returncode == 2 and 'number of witnesses named' in proc.out
+
+
 def _in_checkpoints(name: str, change):
     """Apply change(files) to every commit that has checkpoints/<name>."""
     def apply(files):
@@ -1026,7 +1096,7 @@ def test_asking_for_witnesses_where_none_cosigned_fails(buyer, witnessed):
 
 @pytest.mark.parametrize('args, message', [
     (['--witness', 'witness.test/x+00000000+AAAA'], '--witness: '),
-    (['--witness-quorum', '1'], '--witness-quorum must be between 1 and the number of --witness keys'),
+    (['--witness-quorum', '1'], '--witness-quorum must be between 1 and the number of witnesses named'),
 ])
 def test_bad_witness_options_are_usage_errors(buyer, witnessed, args, message):
     proc = buyer.check('--skip-demo', *args)
