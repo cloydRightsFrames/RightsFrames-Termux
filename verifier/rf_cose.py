@@ -192,12 +192,11 @@ class _Decoder:
                 if encoded <= last:
                     _fail('CBOR map keys are duplicated or not in deterministic order')
                 last = encoded
-                if isinstance(key, (list, dict, Tag)):
-                    _fail('CBOR map keys must be integers or strings')
-                try:
-                    hash(key)
-                except TypeError:
-                    _fail('CBOR map keys must be hashable')
+                # Allow-list the key types and raise here, not through _fail(), so
+                # that static analysis can see no list, map or tag becomes a key.
+                # true, false and null (major 7) stay allowed, as before.
+                if key is not None and not isinstance(key, (int, str, bytes)):
+                    raise ReceiptError('CBOR map keys must be integers or strings')
                 result[key] = self.item(depth + 1)
             return result
         return Tag(value, self.item(depth + 1))  # major 6
