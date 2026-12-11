@@ -521,10 +521,12 @@ made before time-stamping began carry only a later token. Everything is hashed w
 SHA-256, which CNSA 2.0 does not accept; [docs/DESIGN-SUITE-V7.md](docs/DESIGN-SUITE-V7.md)
 says when and how a SHA-384 suite would be built. No third-party security
 audit has been performed yet; [docs/INDEPENDENT-REVIEW-SCOPE.md](docs/INDEPENDENT-REVIEW-SCOPE.md)
-is the statement of work for one. Changes to `main` need two approvals:
-one comes from the maintainer and the other from a family member who reviews
-through an account the maintainer holds (`JessicaGypsy`), so neither is an
-independent code review.
+is the statement of work for one. Changes to `main` need two approvals, but
+the maintainer holds the sign-in for every account that gives them: the second
+approval comes from one of two family members, who review through accounts the
+maintainer signs in to for them (`JessicaGypsy`, `charlieloydrightsframes2027`).
+So the rule does not stop the maintainer from merging alone, and neither
+approval is an independent code review.
 
 ## License
 

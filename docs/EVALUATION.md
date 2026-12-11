@@ -268,9 +268,12 @@ Strict flags for auditors:
 - **Production Termux stack excluded.** The IDS, threat-intel feeds, backup
   verification, and process supervision used on the author's Android node are
   not in this repository; `termux/rf-pinnacle.sh` is the node installer only.
-- **Code review.** Changes to `main` need two approvals: one from the
-  maintainer and one from a family member who reviews through an account the
-  maintainer holds (`JessicaGypsy`). Neither is an independent code review.
+- **Code review.** Changes to `main` need two approvals, but the maintainer
+  holds the sign-in for every account that gives them. The second approval comes
+  from one of two family members, who review through accounts the maintainer
+  signs in to for them (`JessicaGypsy`, `charlieloydrightsframes2027`). So the
+  rule does not stop the maintainer from merging alone, and neither approval is
+  an independent code review.
 
 ## License and contact
 
