@@ -69,6 +69,9 @@ every release is an annotated tag built, reproduced and attested by
 - The API container image includes `verifier/rf_slhdsa.py` and `verifier/rf_witness.py`.
 
 ### Fixed
+- `verifier/rf_timestamp.py`: a time-stamp response whose PKIStatus is not one of RFC 3161's
+  is rejected as "an unknown PKIStatus". A status of more than 4300 digits raised Python's
+  ValueError instead of `TimestampError` (found by the coverage-guided fuzzer).
 - **The buyer report's check names no longer wrap one letter per line on a phone.**
 - **Bash scripts started with `sh` run with bash.** On Termux, `sh` is dash. A script
   started with it stopped at its first bash construct with a cryptic error (`Bad
