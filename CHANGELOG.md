@@ -7,6 +7,33 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **`rf oversight`: run logs nobody can delete or edit unnoticed** (`termux/rf-oversight.sh`).
+  `rf oversight run --label NAME -- COMMAND` keeps a test run's, security scan's or AI
+  coding agent's whole output and records its SHA-256, size and exit code in the ledger
+  the moment it ends. `rf oversight verify` names every log that was deleted or edited,
+  failing runs first in mind, and fails if the ledger entry was rewritten to match. The
+  ledger holds a hash of the command line, never the line or the output.
+- **Kit custody: the next-key kit lives on the PC and in Google Drive, never on the
+  phone** (`termux/rf-kit.sh` as `rf kit`, `tools/rf-kit.ps1` as `rf-kit`,
+  docs/CONTINUITY.md "Keeping the kit off the phone").
+  - `rf kit send rf-kit-N` on the phone, `rf-kit save` on the PC: the phone checks the
+    kit opens and is the committed one; the PC keeps it, has it put in Google Drive,
+    compares the Google Drive download byte for byte, then sends a receipt; only then
+    does the phone delete its copy. Direction markers in the Download folder keep
+    either side from taking a half-copied kit.
+  - `rf kit rotate` with `rf-kit send`: rotation (or the v5 to v6 upgrade) from the
+    PC's copy, published with rf-daily, the new kit sent back the same way.
+  - `rf-kit check`, weekly through Task Scheduler (`rf-kit install`): alarms for a
+    missing or damaged committed kit, a record moving to a kit not on the PC, a
+    replacement of the PC's kit, a record not growing for 3 days or unreadable for 21.
+    It recomputes key ids and the commitment from public keys only.
+  - `rf-kit send` and `rf-kit drive` restore a lost or damaged PC copy from a Google
+    Drive download that matches the record.
+  - `rf kit passphrase` checks a copy of the key passphrase kept off the phone.
+  - `rf_rotate_keys.py check-kit`: does a kit open, and what does the record hold it for
+    (the next keys, a pending replacement and from when, the keys in force, nothing).
+  - Runs on Windows PowerShell 5.1 and PowerShell 7; tested end to end against a real
+    node, a stand-in adb and the tools rf-daily publishes with (`tests/test_rf_kit.py`).
 - **Design notes for the independent review** (`docs/DESIGN-TIMESTAMP-RENEWAL.md`,
   `docs/DESIGN-TSA-REVOCATION.md`, `docs/DESIGN-SUITE-V7.md`):
   - Renewing every RFC 3161 token with a post-quantum archive time-stamp (RFC 4998

@@ -2121,6 +2121,38 @@ def upgrade_keys(kit_dir: str | Path | None, new_kit_dir: str | Path,
     return done()
 
 
+def check_kit(kit_dir: str | Path) -> dict[str, Any]:
+    """Check a rotation kit without using it, and say what the node's record holds it for.
+
+    The kit's file keys are opened (unsealed under RF_KEY_PASSPHRASE, as a rotation would)
+    and must match its manifest; a ValueError says what is wrong otherwise. Nothing is
+    written. Its role, at the node's clock:
+
+      next         the commitment in force: the next rotation installs these keys
+      replacement  a kit replacement commits to it; usable from its effective_at
+      in force     the node signs with these keys now (a used kit)
+      none         nothing in the record refers to it
+    """
+    kit = _read_kit(kit_dir)
+    state = _rotation.commitment_state(_read_anchors(), _utc_now())
+    _, node_key_id, node_pq, node_slh = _node_public_ids()
+    digest, pending = kit['next_key_digest'], state['pending']
+    result: dict[str, Any] = {'kit': str(kit['path']), 'suite': kit['suite'].name,
+                              'key_id': kit['key_id'], 'pq_key_id': kit['pq_key_id'],
+                              'slh_key_id': kit['slh_key_id'], 'next_key_digest': digest,
+                              'custody': kit['custody'], 'committed_at_anchor': None, 'effective_at': None}
+    if digest == state['commitment']:
+        result.update(role='next', committed_at_anchor=state['since'])
+    elif pending is not None and digest == pending['next_key_digest']:
+        result.update(role='replacement', committed_at_anchor=pending['replaced_at'],
+                      effective_at=pending['effective_at'])
+    elif _kit_ids(kit) == _node_ids(node_key_id, node_pq, node_slh):
+        result['role'] = 'in force'
+    else:
+        result['role'] = 'none'
+    return result
+
+
 def key_status() -> dict[str, Any]:
     """Public key-rotation status: keys in force, the commitment, rotations so far."""
     anchors = _read_anchors()

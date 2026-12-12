@@ -1225,6 +1225,14 @@
             "symbol": "sha256sum"
           },
           {
+            "location": "termux/rf-kit.sh",
+            "symbol": "sha256sum"
+          },
+          {
+            "location": "termux/rf-oversight.sh",
+            "symbol": "sha256sum"
+          },
+          {
             "location": "tools/provenance/cross_env_verify.ps1",
             "symbol": "Get-FileHash -Algorithm SHA256"
           },
@@ -1738,5 +1746,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:e747f531-5e8a-8024-81c1-0f419351ff8b"
+  "serialNumber": "urn:uuid:2628d830-4125-86e0-bc32-c1940f03ab20"
 }

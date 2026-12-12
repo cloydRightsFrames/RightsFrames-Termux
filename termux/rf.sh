@@ -48,6 +48,10 @@
 #    rf demo | check [ARGS]                tamper demo; buyer check of the record
 #    rf rotate|seal|witness|repair|pin [ARGS]  key rotation, key sealing,
 #                                          witnesses, anchor-log repair, pins
+#    rf kit status|send|take|rotate|passphrase  next-key kits kept OFF the phone,
+#                                          on the PC and in Google Drive (rf-kit.sh)
+#    rf oversight run|verify|list|show     test, scan and AI-agent run logs that
+#                                          cannot be deleted or edited unnoticed
 #    rf logs [up|sync|daily|attest|pinnacle] [LINES]
 #    rf completion                         bash tab completion (rf install adds it)
 #    rf install --name NAME                install under another command name
@@ -1144,7 +1148,7 @@ cmd_completion() {
 _rf() {
   local cur=${COMP_WORDS[COMP_CWORD]} cmd=${COMP_WORDS[1]:-}
   if ((COMP_CWORD == 1)); then
-    COMPREPLY=($(compgen -W "status up doctor install tailscale sync attest daily pinnacle reclaim verify receipt proof evidence demo check rotate seal witness repair pin logs completion version help" -- "$cur"))
+    COMPREPLY=($(compgen -W "status up doctor install tailscale sync attest daily pinnacle reclaim verify receipt proof evidence demo check rotate kit oversight seal witness repair pin logs completion version help" -- "$cur"))
     return
   fi
   case $cmd in
@@ -1158,7 +1162,9 @@ _rf() {
     daily) COMPREPLY=($(compgen -W "run status" -- "$cur")) ;;
     pinnacle) COMPREPLY=($(compgen -W "install diagnose status pause resume uninstall --dry-run" -- "$cur")) ;;
     reclaim) COMPREPLY=($(compgen -W "--apply --yes --git --dupes --big --help" -- "$cur")) ;;
-    rotate) COMPREPLY=($(compgen -W "status prepare rotate upgrade replace-lost-kit" -- "$cur")) ;;
+    rotate) COMPREPLY=($(compgen -W "status prepare rotate upgrade check-kit replace-lost-kit" -- "$cur")) ;;
+    kit) COMPREPLY=($(compgen -W "status send take rotate passphrase" -- "$cur")) ;;
+    oversight) COMPREPLY=($(compgen -W "run verify list show" -- "$cur")) ;;
     witness) COMPREPLY=($(compgen -W "init show request add-witness remove-witness quorum submit" -- "$cur")) ;;
     verify) COMPREPLY=($(compgen -f -- "$cur")) ;;
   esac
@@ -1556,6 +1562,8 @@ main() {
     demo) need_python; exec "$PYTHON" "$CODE_DIR/tools/rf_demo.py" "$@" ;;
     check|buyer-check) need_python; exec "$PYTHON" "$CODE_DIR/tools/rf_buyer_check.py" --repo "$RF_REPO_DIR" "$@" ;;
     rotate) need_python; exec "$PYTHON" "$CODE_DIR/tools/rf_rotate_keys.py" --data-dir "$RF_DATA_DIR" "$@" ;;
+    kit) exec "$BASH" "$TERMUX_DIR/rf-kit.sh" "$@" ;;
+    oversight) exec "$BASH" "$TERMUX_DIR/rf-oversight.sh" "$@" ;;
     seal) need_python; exec "$PYTHON" "$CODE_DIR/tools/rf_seal_keys.py" --data-dir "$RF_DATA_DIR" "$@" ;;
     witness) need_python; exec "$PYTHON" "$CODE_DIR/tools/rf_checkpoint.py" --data-dir "$RF_DATA_DIR" "$@" ;;
     repair) need_python; exec "$PYTHON" "$CODE_DIR/tools/rf_repair_anchor_log.py" --data-dir "$RF_DATA_DIR" "$@" ;;
