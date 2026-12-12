@@ -153,10 +153,16 @@ cmd_run() {
   tmp="$(mktemp "$LOGS/.run.XXXXXX")" || stop "cannot write to $LOGS"
   printf '# rf-oversight run\n# label: %s\n# started: %s\n# cwd: %s\n# command: %s\n\n' \
     "$label" "$started" "$PWD" "$command" > "$tmp"
-  "$@" 2>&1 | tee -a -- "$tmp"
-  rc=${PIPESTATUS[0]}
+  # tee -p: a reader that stops early (| head) does not cut the log; a log that cannot be
+  # written in full (a full disk) fails tee, and an incomplete log is never recorded as a run.
+  "$@" 2>&1 | tee -p -a -- "$tmp"
+  local -a status=("${PIPESTATUS[@]}")
+  rc=${status[0]}
   ended="$(utc)"
-  printf '\n# exit code: %s\n# ended: %s\n' "$rc" "$ended" >> "$tmp"
+  if ((status[1] != 0)) || ! printf '\n# exit code: %s\n# ended: %s\n' "$rc" "$ended" >> "$tmp"; then
+    say "rf-oversight: the run finished (exit $rc) but its log could NOT be written in full: not recorded; the part written is in $tmp" >&2
+    exit $((rc ? rc : 1))
+  fi
   digest="$(sha256sum -- "$tmp" | cut -d' ' -f1)"
   size="$(wc -c < "$tmp" | tr -d ' ')"
   mv -f -- "$tmp" "$LOGS/$digest.log" && chmod 0400 -- "$LOGS/$digest.log" || stop "could not keep the log"

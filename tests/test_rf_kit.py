@@ -545,7 +545,7 @@ def _pem(label: str, der: bytes) -> bytes:
 
 
 def fake_kit(folder: Path, *, suite: str = 'v6', created_at: dt.datetime | None = None,
-             sealed: bool = True) -> dict:
+             sealed: bool = True, custody: dict | None = None) -> dict:
     """A kit with a real kit's files and manifest: random public keys, stand-in sealed private keys."""
     folder.mkdir(parents=True)
     roles = ('ed25519', 'mldsa87', 'slhdsa') if suite == 'v6' else ('ed25519', 'mldsa65')
@@ -560,7 +560,7 @@ def fake_kit(folder: Path, *, suite: str = 'v6', created_at: dt.datetime | None 
     commitment = dict(zip(('key_id', 'pq_key_id', 'slh_key_id'), ids))
     digest = hashlib.sha256(json.dumps(commitment, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     manifest = {**commitment, 'schema': 'rf.next-key.v2' if suite == 'v6' else 'rf.next-key.v1',
-                'next_key_digest': digest, 'custody': {role: 'file' for role in roles},
+                'next_key_digest': digest, 'custody': {role: 'file' for role in roles} if custody is None else custody,
                 'created_at': _iso(created_at or NOW - dt.timedelta(days=1))}
     (folder / 'rf-next-key.json').write_bytes(json.dumps(manifest, sort_keys=True, separators=(',', ':')).encode())
     return manifest
@@ -727,6 +727,10 @@ def test_the_pc_refuses_a_kit_that_is_not_right(tmp_path, shell):
     pc.stage('rf-kit-5')  # older than the newest anchor, which commits to another kit
     code, out = pc.run('save')
     assert code == 1 and 'it is not the kit the public record commits to (anchor #9' in out
+    pc.clear_phone()
+    pc.stage('rf-kit-8', custody={'ed25519': 'file', 'mldsa87': 'file'})  # rf_core would refuse it
+    code, out = pc.run('save')
+    assert code == 1 and 'does not say for each key whether a file or a device holds it' in out
     pc.clear_phone()
     pc.stage('rf-kit-7')
     swapped = tmp_path / 'elsewhere' / 'rf-kit-2' / 'signing_key_mldsa87.pub.pem'

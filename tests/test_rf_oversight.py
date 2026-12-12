@@ -25,8 +25,9 @@ def node(tmp_path):
     subprocess.run([sys.executable, '-c', 'from core import rf_core; rf_core.append_entry("evt", {"n": 1})'],
                    cwd=ROOT, env=env, check=True)
 
-    def rf(*args: str) -> subprocess.CompletedProcess:
-        return subprocess.run([BASH, str(SH), *args], env=env, capture_output=True, text=True, timeout=120)
+    def rf(*args: str, **extra: str) -> subprocess.CompletedProcess:
+        return subprocess.run([BASH, str(SH), *args], env={**env, **extra}, capture_output=True, text=True,
+                              timeout=120)
     rf.logs = tmp_path / '.rightsframes' / 'oversight' / 'logs'
     rf.db = tmp_path / 'data' / 'ledger.db'
     return rf
@@ -101,3 +102,25 @@ def test_usage_errors(node, tmp_path):
     shutil.rmtree(tmp_path / 'data')
     missing = node('run', '--', 'true')
     assert missing.returncode == 1 and 'no ledger in' in missing.stderr
+
+
+def test_a_log_that_cannot_be_written_in_full_is_never_recorded(node, tmp_path):
+    # A full disk, as tee meets it: some of the output written, then a write error.
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    (bin_dir / 'tee').write_text('#!/bin/sh\nhead -c 5 >> "$4"; cat > /dev/null; echo "tee: No space left" >&2; exit 1\n')
+    (bin_dir / 'tee').chmod(0o755)
+    path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+    out = node('run', '--label', 'scan', '--', 'bash', '-c', 'echo 3 findings', PATH=path)
+    assert out.returncode == 1 and 'could NOT be written in full: not recorded' in out.stderr
+    failed = node('run', '--', 'bash', '-c', 'echo 1 failed; exit 4', PATH=path)
+    assert failed.returncode == 4  # the command's own failure still shows
+    assert _runs(node.db) == [] and not list(node.logs.glob('*.log'))
+    # A reader that stops early (| head) is not a write error: the whole log is kept.
+    env = {k: v for k, v in os.environ.items() if not k.startswith('RF_')}
+    env.update(HOME=str(tmp_path), RF_DATA_DIR=str(tmp_path / 'data'), PYTHON=sys.executable)
+    early = subprocess.run(f'"{BASH}" "{SH}" run -- seq 1 200000 | head -n 1', shell=True, env=env,
+                           capture_output=True, text=True, timeout=120)
+    assert early.stdout == '1\n' and 'recorded, exit' in early.stderr, early.stderr
+    (run,) = _runs(node.db)
+    assert '200000\n' in (node.logs / f"{run['log_sha256']}.log").read_text()

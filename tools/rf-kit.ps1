@@ -191,10 +191,20 @@ function Read-Kit([string]$Dir) {
   $kit.Suite = if ($kitRoles.Count -eq 3) { 'v6' } else { 'v5' }
   $expected = @('rf-next-key.json')
   $ids = @()
+  # As rf_core: no custody map means every key is a file; a map names each key, file or device.
+  $hasCustody = @($m.PSObject.Properties | Where-Object { $_.Name -eq 'custody' }).Count -gt 0
+  if ($hasCustody) {
+    $named = @(if ($m.custody -is [pscustomobject]) { $m.custody.PSObject.Properties | ForEach-Object { $_.Name } })
+    $bad = @($named | Where-Object { $_ -notin $kitRoles -or [string]$m.custody.$_ -notin 'file', 'device' })
+    if ($bad.Count -or @($kitRoles | Where-Object { $_ -notin $named }).Count) {
+      $kit.Problems += 'rf-next-key.json does not say for each key whether a file or a device holds it'
+      return $kit
+    }
+  }
   foreach ($role in $kitRoles) {
     $private, $public, $size, $prefix = $KeyFiles[$role]
     $custody = 'file'
-    if ($m.custody -and $m.custody.$role) { $custody = [string]$m.custody.$role }
+    if ($hasCustody) { $custody = [string]$m.custody.$role }
     $expected += $public
     $raw = Get-RawPublicKey (Join-Path $Dir $public) $size
     if ($null -eq $raw) { $kit.Problems += "$public is missing or not a $role public key"; continue }
