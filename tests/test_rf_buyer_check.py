@@ -1471,3 +1471,122 @@ def test_the_powershell_script_passes_the_known_kit_replacements_on(buyer, shell
     assert proc.returncode == 0, out
     assert buyer.status()['kits'] == 'pass'
     assert buyer.report()['next_check'].endswith('-KnownKitReplacements none')
+
+
+# ---------------------------------------------- revocation evidence (OCSP, CRL) ---
+def _with_evidence(github: Github, evidence: dict[str, bytes], message: str = 'revocation') -> str:
+    """Append a commit that adds revocation/NAME files to the branch tip."""
+    tip = github.tip()
+    files = github.files(tip)
+    files.update({f'revocation/{name}': data for name, data in evidence.items()})
+    github.set_tip(github.commit(files, [tip], f'{message}\n'))
+    return github.tip()
+
+
+def _token_names(github: Github) -> list[str]:
+    return [name[len('timestamps/'):] for name in _tokens(github.files(github.tip()))]
+
+
+def test_published_revocation_evidence_is_checked_and_counted(stamped_github, tsa_service, tmp_path):
+    tsa = tsa_service[0]
+    names = _token_names(stamped_github)
+    newest = names[-2:]
+    _with_evidence(stamped_github, {name[:-4] + '.ocsp': tsa.ocsp() for name in newest})
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    proc = _stamp_check(buyer, tsa_service[2])
+    assert proc.returncode == 0, proc.out
+    assert buyer.status()['timestamps'] == 'pass' and buyer.status()['history'] == 'pass'
+    record = buyer.report()['record']
+    assert record['revocation_evidence'] == record['revocation_good'] == 2
+    assert record['revocation_missing'] == 3 and record['timestamped_pins'] == 5
+    assert '5 anchor time(s) independently confirmed; 2 with revocation evidence' in proc.out
+    assert '2 token(s) carry OCSP evidence that the authority\'s certificate was good when it signed' in proc.out
+    assert '3 token(s) from before revocation evidence was captured carry none' in proc.out
+    assert 'revocation evidence or checkpoint changed or removed' in proc.out
+
+
+def test_a_record_without_any_evidence_still_passes_and_says_so(stamped_github, tsa_service, tmp_path):
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    proc = _stamp_check(buyer, tsa_service[2])
+    assert proc.returncode == 0 and buyer.status()['timestamps'] == 'pass', proc.out
+    assert 'no revocation evidence published yet' in proc.out
+    assert buyer.report()['record']['revocation_evidence'] == 0
+
+
+@pytest.mark.parametrize(('evidence', 'expected'), [
+    ({'00000005-127.0.0.1.ocsp': 'unknown'}, 'does not know the TSA certificate'),
+    ({'00000005-127.0.0.1.ocsp': 'garbage'}, 'revocation/00000005-127.0.0.1.ocsp does not show'),
+    ({'00000009-127.0.0.1.ocsp': 'good'}, 'has no published time-stamp 00000009-127.0.0.1.tst'),
+    ({'00000005-127.0.0.1.pem': 'good'}, 'is not a revocation evidence file name'),
+    ({'00000005-127.0.0.1.ocsp': 'good', '00000005-127.0.0.1.crl': 'crl'}, 'already has revocation evidence'),
+])
+def test_evidence_that_does_not_hold_fails_the_check(stamped_github, tsa_service, tmp_path, evidence, expected):
+    tsa = tsa_service[0]
+    make = {'good': tsa.ocsp, 'unknown': lambda: tsa.ocsp(status='unknown'), 'crl': tsa.crl,
+            'garbage': lambda: b'\x30\x03\x02\x01\x00'}
+    _with_evidence(stamped_github, {name: make[kind]() for name, kind in evidence.items()})
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    proc = _stamp_check(buyer, tsa_service[2])
+    assert proc.returncode == 1, proc.out
+    assert buyer.status()['timestamps'] == 'fail' and expected in proc.out
+
+
+def test_changing_published_evidence_is_a_rewrite(stamped_github, tsa_service, tmp_path):
+    tsa = tsa_service[0]
+    _with_evidence(stamped_github, {'00000005-127.0.0.1.ocsp': tsa.ocsp()})
+    _with_evidence(stamped_github, {'00000005-127.0.0.1.ocsp': tsa.ocsp()}, 'swap')  # a new response
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    proc = _stamp_check(buyer, tsa_service[2])
+    assert proc.returncode == 1 and buyer.status()['history'] == 'fail', proc.out
+    assert 'changes published revocation evidence 00000005-127.0.0.1.ocsp' in proc.out
+
+
+def test_a_certificate_revoked_later_for_key_compromise_does_not_count(stamped_github, tsa_service, tmp_path):
+    from cryptography import x509
+    tsa = tsa_service[0]
+    later = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)
+    _with_evidence(stamped_github, {
+        '00000004-127.0.0.1.ocsp': tsa.ocsp(status='revoked', revoked_at=later,
+                                            reason=x509.ReasonFlags.superseded),
+        '00000005-127.0.0.1.ocsp': tsa.ocsp(status='revoked', revoked_at=later,
+                                            reason=x509.ReasonFlags.key_compromise)})
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    proc = _stamp_check(buyer, tsa_service[2])
+    assert proc.returncode == 0 and buyer.status()['timestamps'] == 'warn', proc.out
+    record = buyer.report()['record']
+    assert record['timestamped_pins'] == 4 and record['revocation_revoked_after'] == 2
+    assert 'revoked for a key compromise and do not count: 00000005-127.0.0.1.tst' in proc.out
+    assert 'the certificate behind 00000004-127.0.0.1.tst was revoked after it signed (superseded' in proc.out
+
+
+def test_require_revocation_evidence_counts_only_tokens_that_have_it(stamped_github, tsa_service, tmp_path):
+    tsa = tsa_service[0]
+    _with_evidence(stamped_github, {'00000005-127.0.0.1.ocsp': tsa.ocsp()})
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    proc = _stamp_check(buyer, tsa_service[2], '--require-revocation-evidence')
+    assert proc.returncode == 0, proc.out
+    report = buyer.report()
+    assert report['record']['timestamped_pins'] == 1 and report['require_revocation_evidence'] is True
+    assert '4 token(s) without revocation evidence are not counted' in proc.out
+    assert report['next_check'].endswith('--require-revocation-evidence')
+
+
+def test_require_revocation_evidence_with_none_published(stamped_github, tsa_service, tmp_path):
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    proc = _stamp_check(buyer, tsa_service[2], '--require-revocation-evidence')
+    assert proc.returncode == 1 and buyer.status()['timestamps'] == 'fail', proc.out
+    assert 'none counts: --require-revocation-evidence' in proc.out
+
+
+def test_tokens_that_never_got_evidence_once_capture_began_are_a_warning(stamped_github, tsa_service, tmp_path):
+    tsa = tsa_service[0]
+    _with_evidence(stamped_github, {'00000003-127.0.0.1.ocsp': tsa.ocsp()})
+    later = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=10)).isoformat()
+    buyer = Buyer(tmp_path, stamped_github.bare)
+    proc = _stamp_check(buyer, tsa_service[2], '--now', later)
+    assert buyer.status()['timestamps'] == 'warn', proc.out
+    assert ('2 token(s) made since the node began capturing revocation evidence never got any: '
+            '00000004-127.0.0.1.tst, 00000005-127.0.0.1.tst') in proc.out
+    soon = Buyer(tmp_path / 'soon', stamped_github.bare)
+    proc = _stamp_check(soon, tsa_service[2])
+    assert '2 recent token(s) have no revocation evidence yet' in proc.out

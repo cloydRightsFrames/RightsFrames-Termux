@@ -16,9 +16,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 if __package__:  # uvicorn core.app:app from the repository root
     from . import rf_core as _rf_core
+    from .rf_api_v1 import credential as _credential
     from .rf_api_v1 import router as _api_v1_router
 else:  # uvicorn app:app from core/
     import rf_core as _rf_core
+    from rf_api_v1 import credential as _credential
     from rf_api_v1 import router as _api_v1_router
 
 MAX_ENTRY_TYPE = _rf_core.MAX_ENTRY_TYPE
@@ -181,14 +183,12 @@ def _require_api_key(
             detail='write authentication is not configured',
         )
 
-    supplied = ''
+    supplied = _credential(authorization, x_api_key)
 
-    if x_api_key:
-        supplied = x_api_key.strip()
-    elif authorization and authorization.startswith('Bearer '):
-        supplied = authorization[7:].strip()
-
-    if not supplied or not hmac.compare_digest(supplied, API_KEY):
+    # Compared as bytes: hmac.compare_digest refuses str with non-ASCII characters
+    # (TypeError), and a header value can hold any Latin-1 character, so comparing
+    # str would turn a stray byte in a client's header into a 500 instead of a 401.
+    if not supplied or not hmac.compare_digest(supplied.encode('utf-8'), API_KEY.encode('utf-8')):
         raise HTTPException(
             status_code=401,
             detail='authentication required',

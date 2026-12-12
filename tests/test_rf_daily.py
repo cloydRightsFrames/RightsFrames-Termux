@@ -9,6 +9,7 @@ Termux:API, crontab and termux-services are stand-ins on PATH.
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import json
 import os
 import shutil
@@ -154,6 +155,12 @@ fi
     def timestamps(self, commit: str | None = None) -> dict[str, str]:
         """Published time-stamp token file name -> blob id."""
         proc = self.github('ls-tree', f'{commit or BRANCH}:timestamps', check=False)
+        return {line.split('\t')[1]: line.split()[2]
+                for line in proc.stdout.decode().splitlines() if line}
+
+    def revocation(self, commit: str | None = None) -> dict[str, str]:
+        """Published revocation evidence file name -> blob id."""
+        proc = self.github('ls-tree', f'{commit or BRANCH}:revocation', check=False)
         return {line.split('\t')[1]: line.split()[2]
                 for line in proc.stdout.decode().splitlines() if line}
 
@@ -631,6 +638,105 @@ def test_the_buyer_check_confirms_the_time_stamps_rf_daily_publishes(tmp_path, s
     assert 'independently time-stamped on 1 day)' in check.out
 
 
+
+class OcspService:
+    """A time-stamp service whose CA answers OCSP about its certificate, on one server."""
+
+    def __init__(self, name: str):
+        self.ocsp_mode = 'ok'
+        self.base, self.stop, self.log = tsa_stub.serve_routes(
+            post={'tsa': lambda body: (200, 'application/timestamp-reply', self.tsa.answer(body)),
+                  'ocsp': self._ocsp}, get={})
+        self.tsa = tsa_stub.StubTSA(name=name, leaf={'extra': tsa_stub.revocation_locations(
+            self.base + 'ocsp', None)})
+        self.url = self.base + 'tsa'
+
+    def _ocsp(self, body: bytes) -> tuple[int, str, bytes]:
+        if self.ocsp_mode == 'down':
+            return 503, 'text/plain', b'busy'
+        if self.ocsp_mode == 'revoked':
+            return 200, 'application/ocsp-response', self.tsa.ocsp(
+                status='revoked', revoked_at=tsa_stub.now() - dt.timedelta(days=1))
+        return 200, 'application/ocsp-response', self.tsa.ocsp()
+
+
+def test_revocation_evidence_is_published_and_filled_in_by_later_runs(tmp_path):
+    service = OcspService('OCSP TSA')
+    try:
+        phone = Phone(tmp_path, pq=True)
+        roots = tmp_path / 'tsa-roots.pem'
+        roots.write_bytes(service.tsa.roots_pem())
+        env = {'RF_TSA_URLS': service.url, 'RF_TSA_ROOTS': str(roots)}
+
+        # Day 1: the CA's responder is down. The tokens are published all the same.
+        service.ocsp_mode = 'down'
+        proc = phone.run(**env)
+        assert proc.returncode == 0, proc.out
+        assert set(phone.timestamps()) == _names([1, 2], ['127.0.0.1'])
+        assert phone.revocation() == {}
+        assert 'no revocation evidence yet for 2 time-stamp(s)' in proc.out
+        assert 'later runs retry for 7 days' in proc.out
+
+        # Day 2: the responder is back. The new token gets evidence, and so do the two
+        # published ones; nothing published is changed.
+        service.ocsp_mode = 'ok'
+        stamps = phone.timestamps()
+        proc = phone.run(**env)
+        assert proc.returncode == 0, proc.out
+        evidence = phone.revocation()
+        assert set(evidence) == {f'{seq:08d}-127.0.0.1.ocsp' for seq in (1, 2, 3)}
+        assert all(phone.timestamps()[name] == blob for name, blob in stamps.items())
+        assert '3 OCSP/CRL record(s) kept' in proc.out
+        message = phone.github('log', '-1', '--format=%B', phone.tip()).stdout.decode()
+        assert 'revocation: 3\n' in message and 'rf-daily 1.4.0\n' in message
+        assert phone.status()['revocation'] == 3
+        assert 'revocation/SSSSSSSS-HOST.ocsp' in phone.github('show', f'{BRANCH}:README.md').stdout.decode()
+        assert 'revocation   3 of them with revocation evidence' in phone.run('status').out
+
+        # Each piece of evidence verifies for its token, offline.
+        verifier = tsa_stub.load_verifier()
+        hashes = phone.anchor_hashes()
+        for name in evidence:
+            token = phone.github('show', f'{BRANCH}:timestamps/{name[:-5]}.tst').stdout
+            ocsp = phone.github('show', f'{BRANCH}:revocation/{name}').stdout
+            result = verifier.verify_token(token, bytes.fromhex(hashes[int(name[:8])]), [service.tsa.root],
+                                           ocsp=ocsp)
+            assert result['revocation']['status'] == 'good'
+
+        # Day 3 asks only about the new token.
+        asked = sum(1 for _, route in service.log if route == 'ocsp')
+        proc = phone.run(**env)
+        assert proc.returncode == 0, proc.out
+        assert sum(1 for _, route in service.log if route == 'ocsp') == asked + 1
+        assert len(phone.revocation()) == 4
+
+        # And anyone can check all of it.
+        check, report = buyer_check(phone, '--tsa-roots', str(roots), '--require-revocation-evidence')
+        assert check.returncode == 0, check.out
+        assert {c['name']: c['status'] for c in report['checks']}['timestamps'] == 'pass', check.out
+        assert report['record']['revocation_evidence'] == 4 and report['record']['timestamped_pins'] == 4
+    finally:
+        service.stop()
+
+
+def test_a_token_revoked_before_it_was_signed_is_held_back_and_reported(tmp_path):
+    service = OcspService('Revoked TSA')
+    try:
+        phone = Phone(tmp_path, pq=True)
+        roots = tmp_path / 'tsa-roots.pem'
+        roots.write_bytes(service.tsa.roots_pem())
+        service.ocsp_mode = 'revoked'
+        proc = phone.run(RF_TSA_URLS=service.url, RF_TSA_ROOTS=str(roots))
+        assert proc.returncode == 4, proc.out
+        assert phone.timestamps() == {} and phone.revocation() == {}
+        assert 'certificate revoked before it signed: 00000002-127.0.0.1.tst' in proc.out
+        assert 'no time-stamp for anchor #2: ' in proc.out and 'REVOKED' not in proc.out.split('no time-stamp')[1].split('\n')[0]
+        assert any('revoked BEFORE it signed' in line for line in phone.status()['attention'])
+        assert phone.published() == phone.pins.read_bytes(), 'the pin is published anyway'
+    finally:
+        service.stop()
+
+
 # --------------------------------------------------------------- witnesses ---
 def _load_witness():
     import importlib.util
@@ -717,7 +823,7 @@ def test_witnesses_cosign_the_anchor_log_every_run_and_the_buyer_check_holds_the
     assert published == (phone.data / 'witnessed_checkpoint.txt').read_bytes()
     assert b'\n\xe2\x80\x94 witness.test/daily ' in published
     message = phone.github('log', '-1', '--format=%B', phone.tip()).stdout.decode()
-    assert 'checkpoints: 1\n' in message and 'rf-daily 1.3.4\n' in message
+    assert 'checkpoints: 1\n' in message and 'rf-daily 1.4.0\n' in message
     assert phone.status()['checkpoints'] == 1 and phone.status()['witnessed_size'] == 2
     readme = phone.github('show', f'{BRANCH}:README.md').stdout.decode()
     assert 'checkpoints/SSSSSSSS.checkpoint' in readme and '--witness VKEY' in readme

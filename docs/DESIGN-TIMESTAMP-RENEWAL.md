@@ -121,7 +121,7 @@ and NIST has not yet deprecated them.
 
 | When | What |
 |---|---|
-| 2027 Q1 | Review this design. Ask DigiCert, Sectigo and one eIDAS-qualified TSA for post-quantum TSA availability. Turn on revocation-evidence capture ([DESIGN-TSA-REVOCATION.md](DESIGN-TSA-REVOCATION.md)) |
+| 2027 Q1 | Review this design. Ask DigiCert, Sectigo and one eIDAS-qualified TSA for post-quantum TSA availability. (Revocation-evidence capture, [DESIGN-TSA-REVOCATION.md](DESIGN-TSA-REVOCATION.md), is already on: rf-daily 1.4.0.) |
 | 2027 Q2 | `verifier/rf_ers.py` and `tools/rf_ers.py build/verify`, tested against RFC 4998 examples and BouncyCastle-written records; existing tokens wrapped as records |
 | 2027 Q3 | Contract a post-quantum TSA; `renew` against it in staging |
 | 2027 Q4 | First renewal of all anchors on the published record; the buyer check and posture count it |

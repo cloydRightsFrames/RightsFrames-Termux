@@ -259,3 +259,121 @@ def test_anchor_consistency_endpoint(env, tmp_path):
         (rf_core.DATA_DIR / 'signing_key_mldsa65.pub.pem').read_bytes())
     broken = env.client.get(url, headers=_h(reader))
     assert broken.status_code == 500 and 'self-check failed' in broken.json()['detail']
+
+
+# --- credentials: header parsing, token storage, throttling buckets -------------------
+
+def test_bearer_scheme_is_case_insensitive(env):
+    for scheme in ('Bearer', 'bearer', 'BEARER', 'bEaReR'):
+        headers = {'Authorization': f'{scheme} {env.admin}'}
+        assert env.client.get('/v1/ledger/head', headers=headers).status_code == 200, scheme
+    assert env.client.get('/v1/ledger/head', headers={'Authorization': f'Basic {env.admin}'}).status_code == 401
+    assert env.client.get('/v1/ledger/head', headers={'Authorization': f'Bearer{env.admin}'}).status_code == 401
+
+
+def test_credential_parsing():
+    assert rf_api_v1.credential(None, ' key ') == 'key'
+    assert rf_api_v1.credential('Bearer tok', 'key') == 'key'      # X-API-Key wins
+    assert rf_api_v1.credential('Bearer tok', '   ') == 'tok'      # blank X-API-Key is absent
+    assert rf_api_v1.credential('  bearer   tok  ', None) == 'tok'
+    assert rf_api_v1.credential('Bearer', None) == ''
+    assert rf_api_v1.credential('Token tok', None) == ''
+    assert rf_api_v1.credential(None, None) == ''
+
+
+def test_non_ascii_credentials_are_refused_not_crashed(env):
+    # Header values are Latin-1 text: one stray byte must give 401, never a 500.
+    for raw in (b'Bearer rfp1.admin-1.caf\xe9', b'Bearer \xff\xfe'):
+        r = env.client.get('/v1/ledger/head', headers=[(b'Authorization', raw)])
+        assert r.status_code == 401, raw
+
+
+def test_new_tokens_are_stored_with_salted_sha256(env):
+    token = _mk(env, 'fast-1', ['ledger:read'])
+    conn = rf_core._connect()
+    try:
+        stored = conn.execute("SELECT token_hash FROM principals WHERE id = 'fast-1'").fetchone()[0]
+    finally:
+        conn.close()
+    scheme, salt, digest = stored.split('$')
+    assert scheme == 'sha256' and len(salt) == 32 and len(digest) == 64
+    assert token.split('.')[2] not in stored
+    assert rf_auth.authenticate(token) == {'id': 'fast-1', 'scopes': frozenset({'ledger:read'})}
+    assert rf_auth.authenticate(token[:-1] + ('A' if token[-1] != 'A' else 'B')) is None
+
+
+def test_pbkdf2_tokens_of_earlier_releases_still_verify(env):
+    import secrets as random_source
+    issued = random_source.token_urlsafe(32)  # made at test time: no credential-like literal
+    salt = random_source.token_hex(16)
+    stored = f'pbkdf2_sha256${rf_auth._PBKDF2_ITERATIONS}${salt}${rf_auth._token_hash(issued, salt)}'
+    conn = rf_core._connect()
+    try:
+        conn.execute('INSERT INTO principals (id, scopes, label, token_hash, created_at, revoked_at) '
+                     "VALUES ('old-1', ?, '', ?, '2026-01-01T00:00:00.000000Z', NULL)",
+                     (json.dumps(['ledger:read']), stored))
+    finally:
+        conn.close()
+    assert rf_auth.authenticate(f'rfp1.old-1.{issued}') == {'id': 'old-1', 'scopes': frozenset({'ledger:read'})}
+    assert rf_auth.authenticate(f'rfp1.old-1.{issued[::-1]}') is None
+
+
+@pytest.mark.parametrize('stored', [
+    '', 'sha256', 'sha256$$', 'sha256$zz$' + '0' * 64, 'sha256$' + '0' * 32 + '$short',
+    'pbkdf2_sha256$x$' + '00' * 16 + '$' + '0' * 64,
+    'pbkdf2_sha256$0$' + '00' * 16 + '$' + '0' * 64,
+    'pbkdf2_sha256$99999999999$' + '00' * 16 + '$' + '0' * 64,  # would spin for minutes
+    'md5$' + '0' * 32 + '$' + '0' * 64,
+])
+def test_damaged_stored_hashes_never_match(stored):
+    assert rf_auth._token_matches(stored, 'anything') is False
+
+
+def test_global_ipv6_clients_are_throttled_per_slash_64():
+    assert rf_api_v1.client_key('2606:4700:1:2:3:4:5:6') == rf_api_v1.client_key('2606:4700:1:2:ffff::1')
+    assert rf_api_v1.client_key('2606:4700:1:2::1') == '2606:4700:1:2::/64'
+    assert rf_api_v1.client_key('2606:4700:1:2::1') != rf_api_v1.client_key('2606:4700:1:3::1')
+    assert rf_api_v1.client_key('::ffff:192.0.2.7') == '192.0.2.7'
+    assert rf_api_v1.client_key('192.0.2.7') == '192.0.2.7'
+    assert rf_api_v1.client_key('testclient') == 'testclient'
+
+
+@pytest.mark.parametrize(('one', 'other'), [
+    ('fd7a:115c:a1e0:ab12::1', 'fd7a:115c:a1e0:ab12::2'),   # tailnet peers on Tailscale's former /64
+    ('fe80::1', 'fe80::2'),                                 # link-local peers
+    ('fd00:1:2:3::1', 'fd00:1:2:3::2'),                     # unique-local
+])
+def test_local_ipv6_clients_sharing_a_slash_64_are_throttled_one_by_one(one, other):
+    assert rf_api_v1.client_key(one) != rf_api_v1.client_key(other)
+
+
+def test_a_flood_of_new_addresses_does_not_reset_a_throttled_client(monkeypatch):
+    monkeypatch.setattr(rf_api_v1, '_FAILURES', {})
+    monkeypatch.setattr(rf_api_v1, 'FAIL_TRACKED_MAX', 50)
+    for _ in range(rf_api_v1.FAIL_LIMIT):
+        rf_api_v1._throttle_fail('198.51.100.1')
+    # The throttled client keeps trying (and keeps being refused, so it records no new
+    # failure) while failures from 200 fresh addresses overflow the table. Before, the
+    # whole table was cleared at that point, and every throttled client started over.
+    for n in range(200):
+        rf_api_v1._throttle_fail(f'203.0.{n // 250}.{n % 250}')
+        if n % 20 == 0:
+            with pytest.raises(rf_api_v1.HTTPException):
+                rf_api_v1._throttle_check('198.51.100.1')
+    assert len(rf_api_v1._FAILURES) <= 50
+    with pytest.raises(rf_api_v1.HTTPException) as caught:
+        rf_api_v1._throttle_check('198.51.100.1')
+    assert caught.value.status_code == 429
+
+
+def test_throttle_forgets_clients_once_their_window_passes(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(rf_api_v1.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(rf_api_v1, '_FAILURES', {})
+    for _ in range(rf_api_v1.FAIL_LIMIT):
+        rf_api_v1._throttle_fail('192.0.2.1')
+    with pytest.raises(rf_api_v1.HTTPException):
+        rf_api_v1._throttle_check('192.0.2.1')
+    clock[0] += rf_api_v1.FAIL_WINDOW
+    rf_api_v1._throttle_check('192.0.2.1')
+    assert '192.0.2.1' not in rf_api_v1._FAILURES

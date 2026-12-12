@@ -212,7 +212,8 @@ ALGORITHMS = {a.ref: a for a in (
     Algorithm('sha-256', 'SHA-256', 'hash', ('digest',), 'FIPS 180-4', 'integrity',
               'Entry hashes and the hash chain, RFC 9162 Merkle trees, anchor and key ids, '
               'RFC 3161 message imprints, C2SP checkpoint key ids, file and release digests, '
-              'and SLH-DSA-SHA2 (F, PRF).',
+              'API credentials at rest (salted and domain-separated; the secrets are 256-bit '
+              'random values, so no slow KDF is needed), and SLH-DSA-SHA2 (F, PRF).',
               'approved (FIPS 180-4); no transition',
               'not approved: CNSA 2.0 requires SHA-384 or SHA-512', False,
               oid='2.16.840.1.101.3.4.2.1', classical_bits=128, quantum_level=2,
@@ -238,8 +239,9 @@ ALGORITHMS = {a.ref: a for a in (
               'not applicable: used inside SLH-DSA as FIPS 205 specifies', False),
     Algorithm('pbkdf2-hmac-sha256', 'PBKDF2-HMAC-SHA-256', 'kdf', ('keyderive',), 'NIST SP 800-132, RFC 8018',
               'protect',
-              'Hashes API credentials at rest (310,000 iterations, 16-byte random salt, '
-              'constant-time comparison) in core/rf_auth.py.',
+              'Verifies API credentials stored by earlier releases (310,000 iterations, 16-byte '
+              'random salt, constant-time comparison) in core/rf_auth.py; new credentials are '
+              'stored as salted SHA-256.',
               'approved (SP 800-132); no transition', 'not applicable: credential storage',
               False, oid='1.2.840.113549.1.5.12'),
     Algorithm('argon2id', 'Argon2id', 'kdf', ('keyderive',), 'RFC 9106', 'protect',
@@ -263,9 +265,15 @@ ALGORITHMS = {a.ref: a for a in (
               'Key generation seeds, AES-GCM nonces, KDF salts, API secrets, request nonces and '
               'RFC 3161 nonces, through Python secrets and os.urandom.',
               'platform-dependent', 'not applicable: platform random source', False),
-    Algorithm('sha-1', 'SHA-1', 'hash', ('digest',), 'FIPS 180-4, RFC 9562 (UUIDv5)', 'non-security',
-              'Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py). '
-              'No signature, commitment or integrity check uses SHA-1.',
+    Algorithm('sha-1', 'SHA-1', 'hash', ('digest',), 'FIPS 180-4, RFC 9562 (UUIDv5), RFC 5019',
+              'non-security',
+              'Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py), and '
+              'the CertID that names a time-stamping certificate in an OCSP request '
+              '(tools/rf_timestamp_anchor.py), which RFC 5019 has responders accept; to match a '
+              'response\'s CertID, verifier/rf_timestamp.py has cryptography hash with the '
+              'algorithm the CertID names (no SHA-1 in its own code). An identifier only: the OCSP '
+              'response is accepted on its own signature, SHA-256 or stronger. No signature, '
+              'commitment or integrity check uses SHA-1.',
               'retiring: NIST retires SHA-1 by 2030-12-31', 'not approved', False,
               disallowed_after=2030, oid='1.3.14.3.2.26',
               notes=('Replace the UUIDv5 serial with one derived from SHA-256 before 2031.',)),

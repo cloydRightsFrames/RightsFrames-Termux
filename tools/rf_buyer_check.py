@@ -28,7 +28,12 @@ that:
            a pinned authority root (--tsa-roots, default verifier/tsa-roots.pem);
            the days the authorities, not the node, vouch for; anchors whose token
            came long after their signed time (their signed time is unconfirmed: a
-           backdated record shows up here)
+           backdated record shows up here). Revocation evidence published beside a
+           token (revocation/<token>.ocsp or .crl, docs/DESIGN-TSA-REVOCATION.md)
+           must show the authority's certificate was not revoked when it signed; a
+           token whose certificate was later revoked for a key compromise does not
+           count. With --require-revocation-evidence only tokens with such evidence
+           count
   witnesses
            every published checkpoint of the node's anchor log (C2SP signed note)
            has the RFC 6962 root of the anchor hashes its .leaves files list, every
@@ -98,16 +103,18 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-TOOL_VERSION = '1.5.0'
+TOOL_VERSION = '1.6.0'
 REPORT_SCHEMA = 'rf.buyer-check.v1'
 ROOT = Path(__file__).resolve().parents[1]
 PINS_NAME = 'node-pins.jsonl'
 PROOF_NAME = re.compile(r'^(\d{8})-(\d{8})\.json\Z')
 TOKEN_NAME = re.compile(r'^(\d{8})-([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)\.tst\Z')
+# Revocation evidence for the token with the same stem: an OCSP response or a CRL.
+EVIDENCE_NAME = re.compile(r'^(\d{8})-([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)\.(ocsp|crl)\Z')
 CHECKPOINT_FILE = re.compile(r'^(\d{8})\.(checkpoint|leaves)\Z')
 LEAF_LINE = re.compile(r'^([1-9][0-9]*) ([0-9a-f]{64})\Z')
 # Files there are published once, never changed.
-PUBLISHED_DIRS = ('proofs', 'timestamps', 'checkpoints')
+PUBLISHED_DIRS = ('proofs', 'timestamps', 'revocation', 'checkpoints')
 # A --witness key that needs no quoting in a POSIX shell or in PowerShell.
 PLAIN_ARGUMENT = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/:+=-]*\Z')
 # A token within this long after its anchor's signed time confirms that time.
@@ -142,8 +149,10 @@ GITHUB_BRANCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]*\Z')
 CAVEATS = [' '.join(paragraph.split()) for paragraph in """
 Anchor times are signed by the node, which sets its own clock. Only the RFC 3161
 time-stamps are independent: each shows its anchor existed no later than the time an
-outside authority signed. That rests on trusting those authorities, and revocation of
-their certificates is not checked.
+outside authority signed. That rests on trusting those authorities. Revocation of their
+certificates is checked only where evidence captured soon after a token was published
+with it; tokens from before that began, or fetched while a CA's responder had nothing
+newer than the token, carry none.
 
 Each proof shows the ledger was only appended to between two anchors. It does not
 disclose or judge what the entries say.
@@ -282,7 +291,8 @@ def check_history(git: Git, tip: str, since: str | None, report: Report) -> dict
 
     pins_versions: list[tuple[str, str]] = []  # (commit, blob)
     published: dict[str, dict[str, str]] = {d: {} for d in PUBLISHED_DIRS}
-    what = {'proofs': 'proof', 'timestamps': 'time-stamp', 'checkpoints': 'checkpoint file'}
+    what = {'proofs': 'proof', 'timestamps': 'time-stamp', 'revocation': 'revocation evidence',
+            'checkpoints': 'checkpoint file'}
     others: set[str] = set()
     for c in commits:
         for status, path, _old, new in c['changes']:
@@ -340,11 +350,13 @@ def check_history(git: Git, tip: str, since: str | None, report: Report) -> dict
         first, last = _day(commits[0]['date']).isoformat(), _day(commits[-1]['date']).isoformat()
         report.add('history', 'pass',
                    f'{len(commits)} commit(s), {first} to {last}, one root, linear: pins only '
-                   'appended, no published proof, time-stamp or checkpoint changed or removed',
+                   'appended, no published proof, time-stamp, revocation evidence or checkpoint '
+                   'changed or removed',
                    details)
     final_pins = blobs[pins_versions[-1][1]] if pins_versions else b''
     return {'commits': len(commits), 'pins_blob': final_pins, 'proofs': published['proofs'],
-            'timestamps': published['timestamps'], 'checkpoints': published['checkpoints'],
+            'timestamps': published['timestamps'], 'revocation': published['revocation'],
+            'checkpoints': published['checkpoints'],
             'first_commit': commits[0]['sha'] if commits else None}
 
 
@@ -559,18 +571,46 @@ def check_chain(pins: list[dict[str, Any]], verified: dict[tuple[int, int], dict
     return record
 
 
+def _evidence_by_token(evidence: dict[str, str], tokens: dict[str, str],
+                       problems: list[str]) -> dict[str, tuple[str, str]]:
+    """Token name -> (kind, evidence file name), for well-formed evidence beside a token."""
+    found: dict[str, tuple[str, str]] = {}
+    for name in sorted(evidence):
+        match = EVIDENCE_NAME.match(name)
+        if not match:
+            problems.append(f'revocation/{name} is not a revocation evidence file name')
+            continue
+        token = name.rsplit('.', 1)[0] + '.tst'
+        if token not in tokens:
+            problems.append(f'revocation/{name} has no published time-stamp {token}')
+        elif token in found:
+            problems.append(f'revocation/{name}: {token} already has revocation evidence '
+                            f'({found[token][1]}); a token has at most one')
+        else:
+            found[token] = (match.group(3), name)
+    return found
+
+
 def check_timestamps(git: Git, ts_verifier, roots, tokens: dict[str, str], pins: list[dict[str, Any]],
-                     record: dict[str, Any], report: Report) -> dict[int, dict[str, Any]]:
-    """Verify every published RFC 3161 token over its pin's anchor hash, and say which
-    anchor times the authorities confirm.
+                     record: dict[str, Any], report: Report, evidence: dict[str, str] | None = None,
+                     require_evidence: bool = False,
+                     now: dt.datetime | None = None) -> dict[int, dict[str, Any]]:
+    """Verify every published RFC 3161 token over its pin's anchor hash, and the revocation
+    evidence published beside it, and say which anchor times the authorities confirm.
 
     Returns, for each time-stamped anchor, the earliest time an authority signed for
-    it ('time') and the authorities' hosts; nothing when any token fails."""
+    it ('time') and the authorities' hosts; nothing when any token or evidence fails.
+    A token counts unless its certificate was revoked later for a key compromise, or
+    (require_evidence) it has no revocation evidence."""
     by_seq = {p['seq']: p for p in pins}
     stamped: dict[int, dict[str, Any]] = {}  # seq -> earliest authority time and hosts
     algorithms: dict[str, set[str]] = {}  # host -> the key algorithms its tokens are signed with
     problems: list[str] = []
-    blobs = git.blobs(list(tokens.values()))
+    evidence = evidence or {}
+    beside = _evidence_by_token(evidence, tokens, problems)
+    blobs = git.blobs(list(tokens.values()) + [evidence[name] for _, name in beside.values()])
+    with_evidence: list[tuple[int, str, dict[str, Any]]] = []
+    without_evidence: list[tuple[int, str, dt.datetime]] = []
     for name in sorted(tokens):
         match = TOKEN_NAME.match(name)
         if not match:
@@ -580,13 +620,29 @@ def check_timestamps(git: Git, ts_verifier, roots, tokens: dict[str, str], pins:
         if seq not in by_seq:
             problems.append(f'timestamps/{name}: anchor {seq} is not pinned')
             continue
+        digest = bytes.fromhex(by_seq[seq]['anchor_hash'])
         try:
-            result = ts_verifier.verify_token(blobs[tokens[name]],
-                                              bytes.fromhex(by_seq[seq]['anchor_hash']), roots)
+            result = ts_verifier.verify_token(blobs[tokens[name]], digest, roots)
         except ts_verifier.TimestampError as exc:
             problems.append(f'timestamps/{name} does not verify: {exc}')
             continue
         when = _time(result['gen_time'])
+        if name in beside:
+            kind, evidence_name = beside[name]
+            try:
+                revocation = ts_verifier.verify_token(
+                    blobs[tokens[name]], digest, roots, **{kind: blobs[evidence[evidence_name]]})['revocation']
+            except ts_verifier.TimestampError as exc:
+                problems.append(f'revocation/{evidence_name} does not show that the certificate of '
+                                f'timestamps/{name} was good when it signed: {exc}')
+                continue
+            with_evidence.append((seq, name, revocation))
+            if revocation.get('key_compromise'):
+                continue  # its key may have been compromised before the revocation said so
+        else:
+            without_evidence.append((seq, name, when))
+            if require_evidence:
+                continue
         algorithms.setdefault(host, set()).add(result.get('tsa_key_algorithm', 'unknown'))
         entry = stamped.setdefault(seq, {'time': when, 'hosts': []})
         entry['time'] = min(entry['time'], when)
@@ -597,6 +653,17 @@ def check_timestamps(git: Git, ts_verifier, roots, tokens: dict[str, str], pins:
     if not tokens:
         report.add('timestamps', 'warn', 'no independent time-stamps published yet: anchor times rest '
                    'on the node\'s clock alone (rf-daily 1.2.0 or later publishes them)')
+        return {}
+    revocation_notes, revocation_warnings = _revocation_findings(
+        with_evidence, without_evidence, now or dt.datetime.now(dt.timezone.utc), record,
+        ts_verifier.REVOCATION_WINDOW)
+    if not stamped:
+        # Asked to count only tokens with evidence, and none has any: that is what the
+        # buyer said should fail. Every token compromised: nothing confirms any time.
+        why = ('--require-revocation-evidence counts only tokens with revocation evidence, and none has '
+               'any' if require_evidence else 'every token\'s certificate was revoked for a key compromise')
+        report.add('timestamps', 'fail', f'{len(tokens)} token(s) verify, but none counts: {why}',
+                   revocation_warnings + revocation_notes)
         return {}
 
     # When the token came, relative to the anchor's own signed time.
@@ -665,11 +732,61 @@ def check_timestamps(git: Git, ts_verifier, roots, tokens: dict[str, str], pins:
                  and p['seq'] != newest]
     if unstamped:
         details.append(f'pin(s) {_span(unstamped)} have no time-stamp (made before time-stamping began)')
+    if require_evidence and without_evidence:
+        details.append(f'{len(without_evidence)} token(s) without revocation evidence are not counted '
+                       '(--require-revocation-evidence)')
+    warnings += revocation_warnings
+    details += revocation_notes
     summary = (f'{len(tokens)} token(s) from {", ".join(hosts)} verify for {len(stamped)} of {len(pins)} '
                f'pin(s); the authorities vouch for {len(days)} day(s), {days[0]} to {days[-1]}; '
                f'{len(on_time)} anchor time(s) independently confirmed')
+    if with_evidence:
+        summary += f'; {len(with_evidence)} with revocation evidence'
     report.add('timestamps', 'warn' if warnings else 'pass', summary, warnings + details)
     return stamped
+
+
+def _revocation_findings(with_evidence: list[tuple[int, str, dict[str, Any]]],
+                         without_evidence: list[tuple[int, str, dt.datetime]], now: dt.datetime,
+                         record: dict[str, Any], window: dt.timedelta) -> tuple[list[str], list[str]]:
+    """What the published revocation evidence says, as (details, warnings), and its counts
+    in the record. Tokens from before the node captured evidence are a detail, like pins
+    from before time-stamping began; tokens since then that never got any are a warning."""
+    details, warnings = [], []
+    good = [name for _, name, r in with_evidence if r['status'] == 'good']
+    later = [(name, r) for _, name, r in with_evidence if r['status'] == 'revoked-after']
+    compromised = [name for name, r in later if r.get('key_compromise')]
+    record.update({'revocation_evidence': len(with_evidence), 'revocation_good': len(good),
+                   'revocation_revoked_after': len(later), 'revocation_missing': len(without_evidence)})
+    if compromised:
+        warnings.append(f'{len(compromised)} token(s) were signed with a certificate later revoked for a key '
+                        f'compromise and do not count: {", ".join(compromised[:5])}')
+    for name, r in later:
+        if not r.get('key_compromise'):
+            details.append(f'the certificate behind {name} was revoked after it signed ({r["reason"]}, '
+                           f'{r["revoked_at"]}); the token still counts')
+    if good:
+        kinds = sorted({r['kind'].upper() for _, _, r in with_evidence})
+        details.append(f'{len(good)} token(s) carry {" or ".join(kinds)} evidence that the authority\'s '
+                       'certificate was good when it signed')
+    first = min((seq for seq, _, _ in with_evidence), default=None)
+    if first is None:
+        if without_evidence:
+            details.append('no revocation evidence published yet (rf-daily 1.4.0 or later publishes '
+                           'it), so whether the authorities\' certificates were revoked is not checked')
+        return details, warnings
+    before = [name for seq, name, _ in without_evidence if seq < first]
+    pending = [name for seq, name, when in without_evidence if seq >= first and now - when <= window]
+    lapsed = [name for seq, name, when in without_evidence if seq >= first and now - when > window]
+    if before:
+        details.append(f'{len(before)} token(s) from before revocation evidence was captured carry none')
+    if pending:
+        details.append(f'{len(pending)} recent token(s) have no revocation evidence yet; the node fetches '
+                       f'it for {window.days} days')
+    if lapsed:
+        warnings.append(f'{len(lapsed)} token(s) made since the node began capturing revocation evidence '
+                        f'never got any: {", ".join(lapsed[:5])}')
+    return details, warnings
 
 
 def _known_kits(text: str) -> set[int]:
@@ -1278,6 +1395,9 @@ def main(argv: list[str] | None = None) -> int:
                         help='count only post-quantum evidence: time-stamps, and Ed25519-only witness '
                         'cosignatures, are shown but can only fail the check; ML-DSA-44 witness '
                         'cosignatures that reach the quorum count')
+    parser.add_argument('--require-revocation-evidence', action='store_true',
+                        help='count only time-stamps published with revocation evidence (an OCSP '
+                        'response or CRL) showing the authority\'s certificate was good when it signed')
     parser.add_argument('--known-kit-replacements', metavar='SEQS|none',
                         help='the lost-kit replacements you know the owner made, as anchor numbers '
                         '(comma-separated), or none: any other replacement fails the check')
@@ -1332,7 +1452,8 @@ def main(argv: list[str] | None = None) -> int:
         pins = check_pins(history['pins_blob'], report)
         verified = check_proofs(git, verifier, history['proofs'], pins, report, now)
         record = check_chain(pins, verified, report)
-        stamped = check_timestamps(git, ts_verifier, tsa_roots, history['timestamps'], pins, record, report)
+        stamped = check_timestamps(git, ts_verifier, tsa_roots, history['timestamps'], pins, record, report,
+                                   history['revocation'], args.require_revocation_evidence, now)
         check_witnesses(git, witness, history['checkpoints'], pins, trusted, args.witness_quorum,
                         record, report)
         check_kit_replacements(verified, stamped, known_kits, record, report)
@@ -1364,6 +1485,8 @@ def main(argv: list[str] | None = None) -> int:
             rerun += ['-MaxAgeHours', f'{args.max_age_hours:g}']
         if args.pq_only:
             rerun.append('-PqOnly')
+        if args.require_revocation_evidence:
+            rerun.append('-RequireRevocationEvidence')
         if known_kits is not None:
             rerun += ['-KnownKitReplacements', ','.join(map(str, sorted(known_kits))) or 'none']
     else:
@@ -1375,6 +1498,8 @@ def main(argv: list[str] | None = None) -> int:
             rerun += ['--max-age-hours', f'{args.max_age_hours:g}']
         if args.pq_only:
             rerun.append('--pq-only')
+        if args.require_revocation_evidence:
+            rerun.append('--require-revocation-evidence')
         if known_kits is not None:
             rerun += ['--known-kit-replacements', ','.join(map(str, sorted(known_kits))) or 'none']
     data = {
@@ -1382,6 +1507,7 @@ def main(argv: list[str] | None = None) -> int:
         'generated_at': _utc_text(now),
         'repository': url or str(repo), 'branch': args.branch, 'tip': tip, 'since': args.since,
         'commits': history['commits'], 'verdict': verdict, 'pq_only': args.pq_only,
+        'require_revocation_evidence': args.require_revocation_evidence,
         'headline': headline(record, verdict, report.checks, args.pq_only),
         'record': record, 'checks': report.checks, 'demo': demo, 'caveats': CAVEATS,
         'next_check': ' '.join(rerun)}

@@ -42,6 +42,10 @@
   powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1 -PqOnly
 
 .EXAMPLE
+  # Count only time-stamps whose authority's certificate is shown to be unrevoked
+  powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1 -RequireRevocationEvidence
+
+.EXAMPLE
   # Fail on any replacement of a lost next-key kit other than the one at anchor 120
   powershell -ExecutionPolicy Bypass -File tools\rf-buyer-check.ps1 -KnownKitReplacements 120
 
@@ -72,6 +76,9 @@ param(
     # Count only post-quantum evidence: time-stamps and witness cosignatures, which
     # rest on classical signatures, are shown but can only fail the check.
     [switch]$PqOnly,
+    # Count only time-stamps published with revocation evidence (an OCSP response or
+    # CRL) showing the authority's certificate was good when it signed.
+    [switch]$RequireRevocationEvidence,
     # The lost-kit replacements you know the owner made (anchor numbers, comma-separated),
     # or none: any other replacement fails the check.
     [string]$KnownKitReplacements,
@@ -242,6 +249,7 @@ if ($PSBoundParameters.ContainsKey('MaxAgeHours')) {
     $pyArgs += @('--max-age-hours', $MaxAgeHours.ToString([Globalization.CultureInfo]::InvariantCulture))
 }
 if ($PqOnly) { $pyArgs += '--pq-only' }
+if ($RequireRevocationEvidence) { $pyArgs += '--require-revocation-evidence' }
 if ($PSBoundParameters.ContainsKey('KnownKitReplacements')) {
     $pyArgs += @('--known-kit-replacements', $KnownKitReplacements)
 }
