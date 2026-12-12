@@ -288,25 +288,27 @@ def test_non_ascii_credentials_are_refused_not_crashed(env):
         assert r.status_code == 401, raw
 
 
-def test_new_tokens_are_stored_with_salted_sha256(env):
-    token = _mk(env, 'fast-1', ['ledger:read'])
+def test_tokens_are_stored_as_salted_pbkdf2(env):
+    token = _mk(env, 'stored-1', ['ledger:read'])
     conn = rf_core._connect()
     try:
-        stored = conn.execute("SELECT token_hash FROM principals WHERE id = 'fast-1'").fetchone()[0]
+        stored = conn.execute("SELECT token_hash FROM principals WHERE id = 'stored-1'").fetchone()[0]
     finally:
         conn.close()
-    scheme, salt, digest = stored.split('$')
-    assert scheme == 'sha256' and len(salt) == 32 and len(digest) == 64
-    assert token.split('.')[2] not in stored
-    assert rf_auth.authenticate(token) == {'id': 'fast-1', 'scopes': frozenset({'ledger:read'})}
+    scheme, iterations, salt, digest = stored.split('$')
+    assert scheme == 'pbkdf2_sha256' and int(iterations) == rf_auth._PBKDF2_ITERATIONS
+    assert len(salt) == 32 and len(digest) == 64 and token.split('.')[2] not in stored
+    assert rf_auth.authenticate(token) == {'id': 'stored-1', 'scopes': frozenset({'ledger:read'})}
     assert rf_auth.authenticate(token[:-1] + ('A' if token[-1] != 'A' else 'B')) is None
 
 
-def test_pbkdf2_tokens_of_earlier_releases_still_verify(env):
+def test_a_row_is_checked_with_the_iteration_count_it_names(env):
+    import hashlib
     import secrets as random_source
     issued = random_source.token_urlsafe(32)  # made at test time: no credential-like literal
     salt = random_source.token_hex(16)
-    stored = f'pbkdf2_sha256${rf_auth._PBKDF2_ITERATIONS}${salt}${rf_auth._token_hash(issued, salt)}'
+    digest = hashlib.pbkdf2_hmac('sha256', issued.encode(), bytes.fromhex(salt), 1000).hex()
+    stored = f'pbkdf2_sha256$1000${salt}${digest}'
     conn = rf_core._connect()
     try:
         conn.execute('INSERT INTO principals (id, scopes, label, token_hash, created_at, revoked_at) '

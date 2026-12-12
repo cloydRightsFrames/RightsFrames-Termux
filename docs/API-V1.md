@@ -1,8 +1,8 @@
 # RightsFrames API v1
 
 Auth: `Authorization: Bearer rfp1.<principal>.<secret>` (the scheme name in any case) or `X-API-Key`.
-Failed auth: 10 per 60 s per client (per /64 for IPv6), then 429. The secret is 256 random bits; only a
-salted SHA-256 of it is stored (tokens issued by earlier releases keep their PBKDF2 hash and still work).
+Failed auth: 10 per 60 s per client (per /64 for global IPv6), then 429. Only a salted PBKDF2-SHA256 hash
+of each token's 256-bit secret is stored.
 Scopes: `entries:write`, `ledger:read`, `anchor:create`, `evidence:export`, `admin:principals`.
 
 | Method | Path | Scope | Notes |

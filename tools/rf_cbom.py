@@ -212,8 +212,7 @@ ALGORITHMS = {a.ref: a for a in (
     Algorithm('sha-256', 'SHA-256', 'hash', ('digest',), 'FIPS 180-4', 'integrity',
               'Entry hashes and the hash chain, RFC 9162 Merkle trees, anchor and key ids, '
               'RFC 3161 message imprints, C2SP checkpoint key ids, file and release digests, '
-              'API credentials at rest (salted and domain-separated; the secrets are 256-bit '
-              'random values, so no slow KDF is needed), and SLH-DSA-SHA2 (F, PRF).',
+              'and SLH-DSA-SHA2 (F, PRF).',
               'approved (FIPS 180-4); no transition',
               'not approved: CNSA 2.0 requires SHA-384 or SHA-512', False,
               oid='2.16.840.1.101.3.4.2.1', classical_bits=128, quantum_level=2,
@@ -239,9 +238,8 @@ ALGORITHMS = {a.ref: a for a in (
               'not applicable: used inside SLH-DSA as FIPS 205 specifies', False),
     Algorithm('pbkdf2-hmac-sha256', 'PBKDF2-HMAC-SHA-256', 'kdf', ('keyderive',), 'NIST SP 800-132, RFC 8018',
               'protect',
-              'Verifies API credentials stored by earlier releases (310,000 iterations, 16-byte '
-              'random salt, constant-time comparison) in core/rf_auth.py; new credentials are '
-              'stored as salted SHA-256.',
+              'Hashes API credentials at rest (310,000 iterations, 16-byte random salt, '
+              'constant-time comparison) in core/rf_auth.py.',
               'approved (SP 800-132); no transition', 'not applicable: credential storage',
               False, oid='1.2.840.113549.1.5.12'),
     Algorithm('argon2id', 'Argon2id', 'kdf', ('keyderive',), 'RFC 9106', 'protect',

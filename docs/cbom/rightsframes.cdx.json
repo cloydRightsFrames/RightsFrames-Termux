@@ -854,7 +854,7 @@
       "type": "cryptographic-asset",
       "bom-ref": "crypto/algorithm/pbkdf2-hmac-sha256",
       "name": "PBKDF2-HMAC-SHA-256",
-      "description": "Verifies API credentials stored by earlier releases (310,000 iterations, 16-byte random salt, constant-time comparison) in core/rf_auth.py; new credentials are stored as salted SHA-256.",
+      "description": "Hashes API credentials at rest (310,000 iterations, 16-byte random salt, constant-time comparison) in core/rf_auth.py.",
       "cryptoProperties": {
         "assetType": "algorithm",
         "algorithmProperties": {
@@ -889,7 +889,7 @@
         },
         {
           "name": "rightsframes:cbom:role",
-          "value": "Verifies API credentials stored by earlier releases (310,000 iterations, 16-byte random salt, constant-time comparison) in core/rf_auth.py; new credentials are stored as salted SHA-256."
+          "value": "Hashes API credentials at rest (310,000 iterations, 16-byte random salt, constant-time comparison) in core/rf_auth.py."
         },
         {
           "name": "rightsframes:cbom:nist-status",
@@ -1120,7 +1120,7 @@
       "type": "cryptographic-asset",
       "bom-ref": "crypto/algorithm/sha-256",
       "name": "SHA-256",
-      "description": "Entry hashes and the hash chain, RFC 9162 Merkle trees, anchor and key ids, RFC 3161 message imprints, C2SP checkpoint key ids, file and release digests, API credentials at rest (salted and domain-separated; the secrets are 256-bit random values, so no slow KDF is needed), and SLH-DSA-SHA2 (F, PRF).",
+      "description": "Entry hashes and the hash chain, RFC 9162 Merkle trees, anchor and key ids, RFC 3161 message imprints, C2SP checkpoint key ids, file and release digests, and SLH-DSA-SHA2 (F, PRF).",
       "cryptoProperties": {
         "assetType": "algorithm",
         "algorithmProperties": {
@@ -1170,10 +1170,6 @@
           },
           {
             "location": "core/rf_api_v1.py",
-            "symbol": "hashlib.sha256"
-          },
-          {
-            "location": "core/rf_auth.py",
             "symbol": "hashlib.sha256"
           },
           {
@@ -1357,7 +1353,7 @@
         },
         {
           "name": "rightsframes:cbom:role",
-          "value": "Entry hashes and the hash chain, RFC 9162 Merkle trees, anchor and key ids, RFC 3161 message imprints, C2SP checkpoint key ids, file and release digests, API credentials at rest (salted and domain-separated; the secrets are 256-bit random values, so no slow KDF is needed), and SLH-DSA-SHA2 (F, PRF)."
+          "value": "Entry hashes and the hash chain, RFC 9162 Merkle trees, anchor and key ids, RFC 3161 message imprints, C2SP checkpoint key ids, file and release digests, and SLH-DSA-SHA2 (F, PRF)."
         },
         {
           "name": "rightsframes:cbom:nist-status",
@@ -1750,5 +1746,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:587ef7e8-3d64-88a4-853a-4699c9ab1946"
+  "serialNumber": "urn:uuid:329793a3-f9e2-8328-a367-a6e30137691a"
 }

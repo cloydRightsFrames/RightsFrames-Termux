@@ -240,12 +240,6 @@ every release is an annotated tag built, reproduced and attested by
   RSA-4096, ECDSA P-384, ...).
 
 ### Changed
-- **API credentials are stored as a salted, domain-separated SHA-256** (`core/rf_auth.py`).
-  The secrets are 256 random bits, so PBKDF2's 310,000 iterations added no strength
-  (NIST SP 800-63B asks for a slow KDF only for secrets people choose); they cost every
-  request, and every forged one, about 0.1 s of CPU on a phone. Tokens issued earlier keep
-  their PBKDF2 hash and still work; rotate them to move over. A stored PBKDF2 row naming
-  more than 10,000,000 iterations is refused rather than run.
 - `termux/rf-daily.sh` 1.3.3: the `rf-node-pins` README names both signature suites.
 - `termux/rf-attest.sh` 1.2.4: checks the sealing and permissions of suite v6 keys too.
 - The API container image includes `verifier/rf_slhdsa.py` and `verifier/rf_witness.py`.
@@ -264,6 +258,9 @@ every release is an annotated tag built, reproduced and attested by
   (`tools/rf_timestamp_anchor.py`): `http.client` reports a status line that is not HTTP
   with `HTTPException`, which is not an `OSError`, so it escaped, and the other services
   were never asked.
+- **A damaged credential row can no longer make each request spin** (`core/rf_auth.py`): a
+  stored PBKDF2 hash naming more than 10,000,000 iterations, or malformed, never matches
+  instead of being computed.
 - **The `Bearer` scheme name is case-insensitive** (RFC 9110 section 11.1) on every
   endpoint: `Authorization: bearer ...` was refused.
 - **A flood of failed logins from new addresses reset every client's throttle**

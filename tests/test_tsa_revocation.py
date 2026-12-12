@@ -526,9 +526,26 @@ def test_a_garbled_http_answer_never_stops_the_run(tmp_path):
                 conn, _ = listener.accept()
             except OSError:
                 return
-            conn.recv(65536)
-            conn.sendall(b'NOT-HTTP garbage\r\n\r\n')
-            conn.close()
+            # Read the whole request (headers and any body) before answering, and close
+            # gracefully: closing with unread data makes Windows reset the connection,
+            # which the client would report as unreachable rather than as a bad answer.
+            with conn:
+                data = b''
+                while b'\r\n\r\n' not in data:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+                head, _, body = data.partition(b'\r\n\r\n')
+                length = next((int(line.split(b':', 1)[1]) for line in head.split(b'\r\n')
+                               if line.lower().startswith(b'content-length:')), 0)
+                while len(body) < length:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    body += chunk
+                conn.sendall(b'NOT-HTTP garbage\r\n\r\n')
+                conn.shutdown(socket.SHUT_WR)
     threading.Thread(target=serve, daemon=True).start()
     stub = StubTSA(name='Garbled OCSP', leaf={'extra': tsa_stub.revocation_locations(garbled, garbled)})
     base, stop, _ = tsa_stub.serve_routes(

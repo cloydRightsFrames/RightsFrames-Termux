@@ -207,13 +207,13 @@ def _locations(leaf) -> tuple[list[str], list[str]]:
                      if d.access_method == AuthorityInformationAccessOID.OCSP
                      and isinstance(d.access_location, x509.UniformResourceIdentifier)]
     except x509.ExtensionNotFound:
-        pass
+        pass  # no Authority Information Access: no OCSP responder to ask
     try:
         points = leaf.extensions.get_extension_for_class(x509.CRLDistributionPoints).value
         crl_urls = [name.value for point in points for name in point.full_name or ()
                     if isinstance(name, x509.UniformResourceIdentifier)]
     except x509.ExtensionNotFound:
-        pass
+        pass  # no CRL distribution points: no CRL to fetch
     plain = [url for url in ocsp_urls + crl_urls if TSA_URL.match(url)]
     return [u for u in ocsp_urls if u in plain], [u for u in crl_urls if u in plain]
 
