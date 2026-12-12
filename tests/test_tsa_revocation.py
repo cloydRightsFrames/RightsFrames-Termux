@@ -68,8 +68,11 @@ def test_good_response_from_a_delegated_responder(tsa, roots):
         assert result['revocation']['responder'] == 'Stub OCSP Responder'
 
 
-def test_cert_id_hashed_with_sha256_matches_too(tsa, roots):
-    result = ts.verify_token(token(tsa), DIGEST, roots, ocsp=tsa.ocsp(cert_id_hash=hashes.SHA256()))
+def test_cert_id_hashed_with_sha1_by_an_older_responder_matches_too(tsa, roots):
+    # Responders built for RFC 5019 answer with SHA-1 CertIDs; a CertID only names the
+    # certificate, so the verifier matches it with whatever hash it names.
+    older = tsa.ocsp(cert_id_hash=hashes.SHA1())  # nosemgrep: python.cryptography.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
+    result = ts.verify_token(token(tsa), DIGEST, roots, ocsp=older)
     assert result['revocation']['status'] == 'good'
 
 
@@ -178,7 +181,7 @@ def test_critical_ocsp_extension_is_refused(tsa, roots):
     cert, key = tsa.ca, tsa.ca_key
     this = now()
     builder = ocsp.OCSPResponseBuilder().add_response(
-        cert=tsa.cert, issuer=tsa.ca, algorithm=hashes.SHA1(), cert_status=ocsp.OCSPCertStatus.GOOD,  # nosemgrep: python.cryptography.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
+        cert=tsa.cert, issuer=tsa.ca, algorithm=hashes.SHA256(), cert_status=ocsp.OCSPCertStatus.GOOD,
         this_update=this, next_update=this + DAY, revocation_time=None, revocation_reason=None
     ).responder_id(ocsp.OCSPResponderEncoding.NAME, cert).add_extension(x509.OCSPNonce(b'n' * 16), True)
     data = builder.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.DER)
@@ -410,7 +413,7 @@ class Services:
             return 200, 'application/ocsp-response', b'\x30\x03\x0a\x01\x00'
         request = ocsp.load_der_ocsp_request(request_der)
         assert request.serial_number == self.tsa.cert.serial_number
-        assert isinstance(request.hash_algorithm, hashes.SHA1)  # RFC 5019
+        assert isinstance(request.hash_algorithm, hashes.SHA256)  # RFC 9919
         return 200, 'application/ocsp-response', self.tsa.ocsp(
             status='revoked' if self.ocsp_mode == 'revoked' else 'good',
             revoked_at=now() - DAY if self.ocsp_mode == 'revoked' else None)

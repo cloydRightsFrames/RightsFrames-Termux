@@ -29,6 +29,10 @@ Do not query revocation services when verifying.
   status from before the token can pass, so replaying an older one gains nothing, and
   RFC 5019 responders (the CAs here) ignore nonces anyway. A response must answer for
   exactly one certificate and carry no critical extension.
+- **SHA-256 CertIDs.** The design below asks with a SHA-1 CertID, as RFC 5019 had it.
+  RFC 9919 (July 2026) obsoletes RFC 5019 and has clients use SHA-256, so the node asks
+  with SHA-256 only. A responder that cannot answer that leaves the CRL, which both
+  configured authorities publish, and the 7-day retries.
 - **Who signed is decided by the signature.** A ResponderID by key is a SHA-1 hash, and
   the verifier's own code never computes SHA-1, so it tries the issuer and each
   certificate the response carries and takes the one whose key verifies it (by name, the

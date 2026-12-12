@@ -1053,7 +1053,7 @@
       "type": "cryptographic-asset",
       "bom-ref": "crypto/algorithm/sha-1",
       "name": "SHA-1",
-      "description": "Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py), and the CertID that names a time-stamping certificate in an OCSP request (tools/rf_timestamp_anchor.py), which RFC 5019 has responders accept; to match a response's CertID, verifier/rf_timestamp.py has cryptography hash with the algorithm the CertID names (no SHA-1 in its own code). An identifier only: the OCSP response is accepted on its own signature, SHA-256 or stronger. No signature, commitment or integrity check uses SHA-1.",
+      "description": "Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py). OCSP requests name the certificate with SHA-256 (RFC 9919); to match the CertID of an older responder's answer, verifier/rf_timestamp.py has cryptography hash with the algorithm the CertID names, SHA-1 included (no SHA-1 in its own code): an identifier, while the response must be signed with SHA-256 or stronger. No signature, commitment or integrity check uses SHA-1.",
       "cryptoProperties": {
         "assetType": "algorithm",
         "algorithmProperties": {
@@ -1074,17 +1074,13 @@
           {
             "location": "tools/rf_release_sbom.py",
             "symbol": "uuid.uuid5"
-          },
-          {
-            "location": "tools/rf_timestamp_anchor.py",
-            "symbol": "cryptography.hazmat.primitives.hashes.SHA1"
           }
         ]
       },
       "properties": [
         {
           "name": "rightsframes:cbom:standard",
-          "value": "FIPS 180-4, RFC 9562 (UUIDv5), RFC 5019"
+          "value": "FIPS 180-4, RFC 9562 (UUIDv5)"
         },
         {
           "name": "rightsframes:cbom:usage",
@@ -1092,7 +1088,7 @@
         },
         {
           "name": "rightsframes:cbom:role",
-          "value": "Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py), and the CertID that names a time-stamping certificate in an OCSP request (tools/rf_timestamp_anchor.py), which RFC 5019 has responders accept; to match a response's CertID, verifier/rf_timestamp.py has cryptography hash with the algorithm the CertID names (no SHA-1 in its own code). An identifier only: the OCSP response is accepted on its own signature, SHA-256 or stronger. No signature, commitment or integrity check uses SHA-1."
+          "value": "Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py). OCSP requests name the certificate with SHA-256 (RFC 9919); to match the CertID of an older responder's answer, verifier/rf_timestamp.py has cryptography hash with the algorithm the CertID names, SHA-1 included (no SHA-1 in its own code): an identifier, while the response must be signed with SHA-256 or stronger. No signature, commitment or integrity check uses SHA-1."
         },
         {
           "name": "rightsframes:cbom:nist-status",
@@ -1315,6 +1311,10 @@
           {
             "location": "tools/rf_source_l4_external_verifier.py",
             "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_timestamp_anchor.py",
+            "symbol": "cryptography.hazmat.primitives.hashes.SHA256"
           },
           {
             "location": "tools/verify_release_external.sh",
@@ -1727,7 +1727,6 @@
         "crypto/algorithm/ml-dsa-87",
         "crypto/algorithm/rsassa-pkcs1-v1_5",
         "crypto/algorithm/scrypt",
-        "crypto/algorithm/sha-1",
         "crypto/algorithm/sha-256",
         "crypto/algorithm/sha-384",
         "crypto/algorithm/sha-512"
@@ -1751,5 +1750,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:fa0a1a68-0299-8ea9-8670-a52b3f056c7b"
+  "serialNumber": "urn:uuid:587ef7e8-3d64-88a4-853a-4699c9ab1946"
 }

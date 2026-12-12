@@ -599,9 +599,9 @@ def _names_certificate(single: Any, leaf: x509.Certificate, issuer: x509.Certifi
     """Does an OCSP SingleResponse's CertID name `leaf`: its serial number, and the hashes
     of its issuer's name and key?
 
-    Those hashes are identifiers, not integrity checks: RFC 5019 has responders answer
-    CertIDs hashed with SHA-1, so cryptography computes whichever hash the CertID names
-    to compare them. What vouches for the answer is the response's own signature, which
+    Those hashes are identifiers, not integrity checks. RFC 9919 has clients use SHA-256,
+    but responders built for RFC 5019 may still answer with SHA-1 CertIDs, so
+    cryptography computes whichever hash the CertID names to compare them. What vouches for the answer is the response's own signature, which
     must use SHA-256 or stronger (_verify_signature).
     """
     from cryptography.x509 import ocsp

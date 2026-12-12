@@ -276,7 +276,7 @@ class StubTSA:
         cert, key = signer or (self.ca, self.ca_key)
         this = this_update or now()
         builder = ocsp.OCSPResponseBuilder().add_response(
-            cert=subject or self.cert, issuer=self.ca, algorithm=cert_id_hash or hashes.SHA1(),  # nosemgrep: python.cryptography.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
+            cert=subject or self.cert, issuer=self.ca, algorithm=cert_id_hash or hashes.SHA256(),
             cert_status=states[status], this_update=this,
             next_update=next_update or this + dt.timedelta(days=4),
             revocation_time=revoked_at if status == 'revoked' else None,

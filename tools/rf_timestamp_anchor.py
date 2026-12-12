@@ -20,8 +20,8 @@ signed, and it is verified here before it is kept. Refuses to overwrite a file.
 
 Revocation evidence (--evidence-dir, docs/DESIGN-TSA-REVOCATION.md): right after a
 token verifies, the TSA certificate's own OCSP responder (from its Authority
-Information Access) is asked about it, with a SHA-1 CertID as RFC 5019 has responders
-expect, by POST and then GET; when the certificate names no responder or none answers
+Information Access) is asked about it, with a SHA-256 CertID as RFC 9919 has clients
+send, by POST and then GET; when the certificate names no responder or none answers
 with evidence that verifies, its CRL distribution point is fetched instead. Evidence is
 kept only once the independent verifier accepts it for that token, as
 <evidence-dir>/<seq>-<tsa host>.ocsp or .crl. Its status must date from after the token's time
@@ -229,10 +229,10 @@ def fetch_revocation(token: bytes, digest: bytes, roots, verifier, opener=None,
     leaf, issuer = verifier.signer_certificates(token, digest, roots)
     ocsp_urls, crl_urls = _locations(leaf)
     tried: list[str] = []
-    # RFC 5019: responders must answer SHA-1 CertIDs and need not answer others. The
-    # CertID only names the certificate; the response's signature is what is checked.
-    cert_id_hash = hashes.SHA1()  # nosemgrep: python.cryptography.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
-    request = ocsp.OCSPRequestBuilder().add_certificate(leaf, issuer, cert_id_hash).build() \
+    # RFC 9919 (July 2026, obsoleting RFC 5019) has clients hash the CertID with SHA-256.
+    # No SHA-1 fallback: a responder that cannot answer it leaves the CRL, which is
+    # evidence of the same standing.
+    request = ocsp.OCSPRequestBuilder().add_certificate(leaf, issuer, hashes.SHA256()).build() \
         .public_bytes(serialization.Encoding.DER)
     encoded = base64.b64encode(request).decode('ascii')
     for url in ocsp_urls:

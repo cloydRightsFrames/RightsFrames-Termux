@@ -25,8 +25,8 @@ every release is an annotated tag built, reproduced and attested by
     `unknown`: refused (`RevokedError` for the revoked cases). Revoked later: accepted as
     `revoked-after`, with its reason.
   - `tools/rf_timestamp_anchor.py --evidence-dir`: right after a token verifies, asks the
-    certificate's OCSP responder (POST, then GET; a SHA-1 CertID, as RFC 5019 has
-    responders expect), else its CRL, and keeps the answer only once the verifier accepts
+    certificate's OCSP responder (POST, then GET; a SHA-256 CertID, as RFC 9919 has
+    clients send), else its CRL, and keeps the answer only once the verifier accepts
     it. `--published-dir` and `--have-evidence-file` fill in evidence for published
     tokens up to 7 days old: CAs that pre-generate responses can have none newer than a
     token just made. Missing evidence never fails a run. A token whose evidence shows its
