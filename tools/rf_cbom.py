@@ -263,9 +263,14 @@ ALGORITHMS = {a.ref: a for a in (
               'Key generation seeds, AES-GCM nonces, KDF salts, API secrets, request nonces and '
               'RFC 3161 nonces, through Python secrets and os.urandom.',
               'platform-dependent', 'not applicable: platform random source', False),
-    Algorithm('sha-1', 'SHA-1', 'hash', ('digest',), 'FIPS 180-4, RFC 9562 (UUIDv5)', 'non-security',
+    Algorithm('sha-1', 'SHA-1', 'hash', ('digest',), 'FIPS 180-4, RFC 9562 (UUIDv5)',
+              'non-security',
               'Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py). '
-              'No signature, commitment or integrity check uses SHA-1.',
+              'OCSP requests name the certificate with SHA-256 (RFC 9919); to match the CertID of '
+              'an older responder\'s answer, verifier/rf_timestamp.py has cryptography hash with '
+              'the algorithm the CertID names, SHA-1 included (no SHA-1 in its own code): an '
+              'identifier, while the response must be signed with SHA-256 or stronger. No '
+              'signature, commitment or integrity check uses SHA-1.',
               'retiring: NIST retires SHA-1 by 2030-12-31', 'not approved', False,
               disallowed_after=2030, oid='1.3.14.3.2.26',
               notes=('Replace the UUIDv5 serial with one derived from SHA-256 before 2031.',)),

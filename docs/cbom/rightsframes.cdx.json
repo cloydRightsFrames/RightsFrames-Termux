@@ -1053,7 +1053,7 @@
       "type": "cryptographic-asset",
       "bom-ref": "crypto/algorithm/sha-1",
       "name": "SHA-1",
-      "description": "Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py). No signature, commitment or integrity check uses SHA-1.",
+      "description": "Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py). OCSP requests name the certificate with SHA-256 (RFC 9919); to match the CertID of an older responder's answer, verifier/rf_timestamp.py has cryptography hash with the algorithm the CertID names, SHA-1 included (no SHA-1 in its own code): an identifier, while the response must be signed with SHA-256 or stronger. No signature, commitment or integrity check uses SHA-1.",
       "cryptoProperties": {
         "assetType": "algorithm",
         "algorithmProperties": {
@@ -1088,7 +1088,7 @@
         },
         {
           "name": "rightsframes:cbom:role",
-          "value": "Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py). No signature, commitment or integrity check uses SHA-1."
+          "value": "Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py). OCSP requests name the certificate with SHA-256 (RFC 9919); to match the CertID of an older responder's answer, verifier/rf_timestamp.py has cryptography hash with the algorithm the CertID names, SHA-1 included (no SHA-1 in its own code): an identifier, while the response must be signed with SHA-256 or stronger. No signature, commitment or integrity check uses SHA-1."
         },
         {
           "name": "rightsframes:cbom:nist-status",
@@ -1213,10 +1213,6 @@
             "symbol": "sha256sum"
           },
           {
-            "location": "provenance/rf_automation.sh",
-            "symbol": "sha256sum"
-          },
-          {
             "location": "provenance/verify_release.sh",
             "symbol": "sha256sum"
           },
@@ -1311,6 +1307,10 @@
           {
             "location": "tools/rf_source_l4_external_verifier.py",
             "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_timestamp_anchor.py",
+            "symbol": "cryptography.hazmat.primitives.hashes.SHA256"
           },
           {
             "location": "tools/verify_release_external.sh",
@@ -1746,5 +1746,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:2628d830-4125-86e0-bc32-c1940f03ab20"
+  "serialNumber": "urn:uuid:329793a3-f9e2-8328-a367-a6e30137691a"
 }

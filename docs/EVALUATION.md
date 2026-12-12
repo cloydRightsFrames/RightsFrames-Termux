@@ -239,8 +239,10 @@ Strict flags for auditors:
 - **Time.** Anchor times come from the operator's clock. RFC 3161 tokens from
   DigiCert and Sectigo show each anchor existed no later than the authority's
   time; they do not show it did not exist earlier, they rest on trusting those
-  authorities, and certificate revocation is not checked (validity is checked
-  at the authority's signing time, so old tokens keep verifying). Anchors made
+  authorities. Validity is checked at the authority's signing time, so old tokens
+  keep verifying; revocation is checked for tokens published with revocation
+  evidence (an OCSP response or CRL produced within 7 days after the token, from
+  rf-daily 1.4.0 on), and tokens from before that carry none. Anchors made
   before time-stamping began, or on a day the authorities were unreachable,
   carry only a later token; the record check reports them.
 - **Unanchored tail.** Entries written after the newest anchor carry no

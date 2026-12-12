@@ -259,3 +259,18 @@ def test_every_writing_connection_uses_full_synchronous(tmp_path, monkeypatch):
         conn.close()
     with pkg_rf_core.write_transaction() as writer:
         assert writer.execute('PRAGMA synchronous').fetchone()[0] == 2
+
+
+def test_non_ascii_api_key_is_refused_not_crashed(client):
+    # hmac.compare_digest raises TypeError on str with non-ASCII characters; a header
+    # byte such as 0xE9 must still give 401, not a 500.
+    for raw in (b'caf\xe9', b'\xff' * 32):
+        r = client.post('/entries', headers=[(b'X-API-Key', raw)], json={'entry_type': 'x', 'payload': {}})
+        assert r.status_code == 401, raw
+
+
+def test_legacy_endpoints_accept_any_case_of_the_bearer_scheme(client):
+    for scheme in ('Bearer', 'bearer', 'BEARER'):
+        r = client.post('/entries', headers={'Authorization': f'{scheme} {KEY}'},
+                        json={'entry_type': 'x', 'payload': {}})
+        assert r.status_code == 201, scheme

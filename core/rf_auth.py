@@ -1,7 +1,7 @@
 """Per-principal credentials, scopes and idempotency for RightsFrames API v1.
 
 Tokens look like rfp1.<principal-id>.<secret>. Only a salted PBKDF2-SHA256 hash of the
-secret is stored. Principal ids are never reused.
+secret is stored (`pbkdf2_sha256$ITERATIONS$SALT$HASH`). Principal ids are never reused.
 
 Principals and idempotency records live in ledger.db next to the ledger itself, so every
 credential change and its audit entry commit in ONE SQLite transaction: either both are
@@ -34,10 +34,12 @@ TOKEN_PREFIX = 'rfp1'
 _ID = re.compile(r'^[a-z0-9][a-z0-9-]{2,39}\Z')
 _PBKDF2_NAME = 'sha256'
 _PBKDF2_ITERATIONS = 310_000
-_DUMMY_SALT_HEX = secrets.token_hex(16)
-_DUMMY_HASH = hashlib.pbkdf2_hmac(
-    _PBKDF2_NAME, b'rf-dummy-credential', bytes.fromhex(_DUMMY_SALT_HEX), _PBKDF2_ITERATIONS
-).hex()
+# Stored tokens of earlier releases name their own iteration count; one far above any
+# this code wrote is refused rather than run (a damaged or planted row is not a way to
+# make every request spin).
+_PBKDF2_MAX_ITERATIONS = 10_000_000
+_PBKDF2_SCHEME = 'pbkdf2_sha256'
+_HASH_HEX = re.compile(r'^[0-9a-f]{64}\Z')
 
 
 def _token_hash(secret: str, salt_hex: str) -> str:
@@ -46,9 +48,31 @@ def _token_hash(secret: str, salt_hex: str) -> str:
     ).hex()
 
 
-def _new_token_hash(secret: str) -> tuple[str, str]:
+def _stored_token_hash(secret: str) -> str:
     salt_hex = secrets.token_hex(16)
-    return salt_hex, _token_hash(secret, salt_hex)
+    return f'{_PBKDF2_SCHEME}${_PBKDF2_ITERATIONS}${salt_hex}${_token_hash(secret, salt_hex)}'
+
+
+def _token_matches(stored: str, secret: str) -> bool:
+    """True when `secret` is the token whose hash is `stored`; constant time. A malformed
+    row, or one naming an unknown scheme or an absurd iteration count, never matches."""
+    parts = stored.split('$')
+    try:
+        if len(parts) != 4 or parts[0] != _PBKDF2_SCHEME:
+            return False
+        _, iterations_text, salt_hex, expected = parts
+        iterations = int(iterations_text)
+        if not 1 <= iterations <= _PBKDF2_MAX_ITERATIONS or not _HASH_HEX.match(expected):
+            return False
+        supplied = hashlib.pbkdf2_hmac(_PBKDF2_NAME, secret.encode('utf-8'),
+                                       bytes.fromhex(salt_hex), iterations).hex()
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(supplied, expected)
+
+
+# Checked for a principal id that does not exist, so that path costs what a real one does.
+_DUMMY_STORED = _stored_token_hash(secrets.token_urlsafe(32))
 
 
 class Conflict(ValueError):
@@ -169,8 +193,7 @@ def create_principal(principal_id: str, scopes: Any, label: str = '', actor: str
         raise ValueError('invalid label')
     scope_list = validate_scopes(scopes)
     secret = secrets.token_urlsafe(32)
-    salt_hex, token_hash = _new_token_hash(secret)
-    stored_hash = f'pbkdf2_sha256${_PBKDF2_ITERATIONS}${salt_hex}${token_hash}'
+    stored_hash = _stored_token_hash(secret)
     with _write() as conn:
         try:
             conn.execute(
@@ -199,19 +222,8 @@ def authenticate(token: Any) -> dict[str, Any] | None:
         ).fetchone()
     finally:
         conn.close()
-    stored = row[1] if row else f'pbkdf2_sha256${_PBKDF2_ITERATIONS}${_DUMMY_SALT_HEX}${_DUMMY_HASH}'
-    try:
-        scheme, iterations_s, salt_hex, expected = stored.split('$', 3)
-        if scheme != 'pbkdf2_sha256':
-            raise ValueError('unsupported hash scheme')
-        iterations = int(iterations_s)
-        supplied = hashlib.pbkdf2_hmac(
-            _PBKDF2_NAME, parts[2].encode('utf-8'), bytes.fromhex(salt_hex), iterations
-        ).hex()
-    except (ValueError, TypeError):
-        supplied = _DUMMY_HASH
-        expected = _DUMMY_HASH
-    matched = hmac.compare_digest(supplied, expected if row else _DUMMY_HASH)
+    stored = row[1] if row is not None and isinstance(row[1], str) else _DUMMY_STORED
+    matched = _token_matches(stored, parts[2])
     if row is None or not matched or row[2] is not None:
         return None
     return {'id': parts[1], 'scopes': frozenset(json.loads(row[0]))}

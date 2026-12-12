@@ -279,7 +279,10 @@ def test_a_signing_certificate_attribute_naming_another_certificate(tsa, roots):
 
 def test_the_verifier_computes_no_sha1():
     source = SOURCE.read_text(encoding='utf-8')
-    assert 'sha1' not in source.lower().replace('sha-1', ''), 'SHA-1 is never computed'
+    # No SHA-1 in this file's code. The one place SHA-1 can be computed on its behalf is
+    # cryptography hashing an OCSP CertID to match it (an identifier that RFC 5019-era
+    # responders take in SHA-1); OCSP signatures themselves must be SHA-256 or stronger.
+    assert 'sha1' not in source.lower().replace('sha-1', ''), 'SHA-1 is never used for integrity'
 
 
 def test_a_duplicated_signed_attribute(tsa, roots):

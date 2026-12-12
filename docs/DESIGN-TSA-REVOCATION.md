@@ -1,8 +1,71 @@
 # Design: revocation checks for time-stamp certificates
 
-Status: decided, 2026-12-11. Item 9 of the independent-review plan. **Decision:** capture
-revocation evidence for each TSA certificate when the token is fetched, publish it with
-the token, and check it offline. Do not query revocation services when verifying.
+Status: decided 2026-12-11; built 2026-12-12 (rf-daily 1.4.0, buyer check 1.6.0). Item 9
+of the independent-review plan. **Decision:** capture revocation evidence for each TSA
+certificate when the token is fetched, publish it with the token, and check it offline.
+Do not query revocation services when verifying.
+
+## As built: where it differs from the design below
+
+- **Where evidence is published.** `revocation/<seq>-<host>.ocsp` or `.crl`, not beside
+  the token in `timestamps/`. Buyer checks before 1.6.0 fail any file in `timestamps/`
+  that is not a token, so evidence there would have made every older checkout report the
+  live record as broken. In a directory of its own, an older check lists it as "not
+  checked" and still passes; 1.6.0 treats `revocation/` as append-only, like the rest.
+- **Pre-generated responses.** Large CAs (DigiCert among them) sign OCSP responses ahead
+  of time and serve them for days, so the response fetched right after a token can have
+  a `producedAt` before its `genTime` and must be refused (it says nothing about the
+  certificate at that time). Retrying is therefore the normal path, not a fallback:
+  every run copies the newest published tokens without evidence out of the branch and
+  asks again for each one still within the 7-day window
+  (`rf_timestamp_anchor.py --published-dir`, `--have-evidence-file`).
+- **`thisUpdate`, not `producedAt`, must follow `genTime`.** The design below bounds
+  `producedAt`. But an OCSP status is known correct as of `thisUpdate` (RFC 6960
+  section 2.4), and a responder can sign a new response (`producedAt`) from status it
+  cached earlier; a revocation between that `thisUpdate` and `genTime` would not show.
+  The verifier requires `genTime <= thisUpdate <= genTime + 7 days`, as it does for a
+  CRL's `thisUpdate`, and `thisUpdate <= producedAt`.
+- **No OCSP nonce.** Freshness comes from `genTime <= thisUpdate`: no response with
+  status from before the token can pass, so replaying an older one gains nothing, and
+  RFC 5019 responders (the CAs here) ignore nonces anyway. A response must answer for
+  exactly one certificate and carry no critical extension.
+- **SHA-256 CertIDs.** The design below asks with a SHA-1 CertID, as RFC 5019 had it.
+  RFC 9919 (July 2026) obsoletes RFC 5019 and has clients use SHA-256, so the node asks
+  with SHA-256 only. A responder that cannot answer that leaves the CRL, which both
+  configured authorities publish, and the 7-day retries.
+- **Who signed is decided by the signature.** A ResponderID by key is a SHA-1 hash, and
+  the verifier's own code never computes SHA-1, so it tries the issuer and each
+  certificate the response carries and takes the one whose key verifies it (by name, the
+  candidates are narrowed first). To match the CertID, it has `cryptography` hash the
+  issuer's name and key with whatever algorithm the CertID names, SHA-1 in practice:
+  those hashes identify the certificate, they do not authenticate anything, and the
+  response's signature must be SHA-256 or stronger.
+- **CRLs are not deduplicated.** A CRL fallback is published per token, as
+  `revocation/<seq>-<host>.crl`. Both configured TSAs answer OCSP, so CRLs are rare, and
+  their TSA CAs' CRLs are small; `crl/<sha256>.crl` with references can follow if that
+  changes.
+- **Stricter than the design.** A CRL whose issuing distribution point names a
+  distribution point covers only certificates that name it (RFC 5280 section 6.3.3), so
+  a partition for other certificates is refused, as is a delta CRL however its indicator
+  is marked. An invalidity date (RFC 5280 section 5.3.2) at or before `genTime` fails the
+  token like a revocation at that time would. Both kinds of failure raise `RevokedError`,
+  and the capture tool then never keeps the token at all; rf-daily reports it as needing
+  attention, since a published token cannot be withdrawn.
+- **Counting.** A token whose certificate was revoked after `genTime` for a key
+  compromise does not count at all (the other authority's token for the same anchor
+  still does). Tokens from before capture began are reported as details, not warnings,
+  so the live record keeps passing; a token made after capture began that never got
+  evidence within 7 days is a warning. With `--require-revocation-evidence`, tokens
+  without evidence are not counted (rather than failing the whole check), so the
+  stricter check stays usable on a record that began before capture; it fails when no
+  token has evidence.
+- **What it cannot show.** Evidence is captured once, within 7 days of the token: a
+  revocation after that is never seen, and the evidence is not bound into the token's
+  signature. Someone holding an authority key whose compromise was not yet revoked could
+  make a token dated in the past and attach genuine evidence from that week, or none.
+  What stands against that is outside this check: each anchor is time-stamped by two
+  independent authorities, both of whose keys would have to be held, and `--since` shows
+  that nothing published before an earlier check was changed afterwards.
 
 ## What is checked today
 
