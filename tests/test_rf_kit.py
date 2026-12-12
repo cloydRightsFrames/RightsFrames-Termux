@@ -675,6 +675,10 @@ def test_the_pc_tool_is_ascii_and_runs_on_windows_powershell_5():
     code = '\n'.join(line.split('#')[0] for line in text.decode().splitlines())
     for construct in ('??', '?.', '&&', '||', '-AsHashtable', '$IsWindows', '-Parallel', 'Join-Path -AdditionalChildPath'):
         assert construct not in code, f'{construct} needs PowerShell 7'
+    # Script functions in 5.1, which it cannot load when started from PowerShell 7 (its module path
+    # is inherited): this is how the CI runs it, and how a person starting it from pwsh would.
+    for construct in ('Get-FileHash', 'New-TemporaryFile', 'Format-Hex', 'New-Guid', 'Import-PowerShellDataFile'):
+        assert construct not in code, f'{construct} fails in Windows PowerShell 5.1 started from PowerShell 7'
 
 
 @needs_ps

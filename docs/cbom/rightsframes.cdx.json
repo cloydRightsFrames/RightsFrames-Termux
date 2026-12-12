@@ -1245,10 +1245,6 @@
             "symbol": "Get-FileHash -Algorithm SHA256"
           },
           {
-            "location": "tools/rf-kit.ps1",
-            "symbol": "Get-FileHash -Algorithm SHA256"
-          },
-          {
             "location": "tools/rf-lynis-assurance.sh",
             "symbol": "sha256sum"
           },
@@ -1750,5 +1746,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:09ae7ca1-2b62-88d5-a03b-4f388bc0765c"
+  "serialNumber": "urn:uuid:2628d830-4125-86e0-bc32-c1940f03ab20"
 }

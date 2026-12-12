@@ -92,6 +92,14 @@ function Get-HexSha256([byte[]]$Bytes) {
   try { ([BitConverter]::ToString($sha.ComputeHash($Bytes)) -replace '-', '').ToLower() } finally { $sha.Dispose() }
 }
 
+# .NET, not Get-FileHash: Windows PowerShell 5.1 started from PowerShell 7 inherits 7's module
+# path and then cannot load Get-FileHash, a script function in 5.1.
+function Get-FileSha256([string]$Path) {
+  $stream = [IO.File]::OpenRead($Path)
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLower() } finally { $sha.Dispose(); $stream.Dispose() }
+}
+
 function ConvertTo-Utc($Value) {
   if ($null -eq $Value -or '' -eq $Value) { return $null }
   if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
@@ -119,7 +127,7 @@ function Get-DirSums([string]$Dir) {
     $sums = @{}
     foreach ($f in @(Get-ChildItem -LiteralPath $Dir -File -Force -ErrorAction Stop)) {
       if ($f.Name -in 'desktop.ini', 'Thumbs.db') { continue }
-      $sums[$f.Name] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
+      $sums[$f.Name] = Get-FileSha256 $f.FullName
     }
     return $sums
   } catch { return $null }
@@ -460,7 +468,7 @@ function Find-KitDownloads([string]$Like, [datetime]$Since = [datetime]::MinValu
       if (@($files | Where-Object { $_.Extension -in '.crswap', '.crdownload', '.part', '.tmp' -or
             $_.LastWriteTime -gt (Get-Date).AddSeconds(-5) }).Count) { continue }
       $sums = @{}
-      try { foreach ($f in $files) { $sums[$f.Name] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower() } } catch { continue }
+      try { foreach ($f in $files) { $sums[$f.Name] = Get-FileSha256 $f.FullName } } catch { continue }
       $count = $files.Count
     } else {
       $names = Get-ZipSums $i.FullName -NamesOnly
