@@ -854,7 +854,7 @@
       "type": "cryptographic-asset",
       "bom-ref": "crypto/algorithm/pbkdf2-hmac-sha256",
       "name": "PBKDF2-HMAC-SHA-256",
-      "description": "Hashes API credentials at rest (310,000 iterations, 16-byte random salt, constant-time comparison) in core/rf_auth.py.",
+      "description": "Verifies API credentials stored by earlier releases (310,000 iterations, 16-byte random salt, constant-time comparison) in core/rf_auth.py; new credentials are stored as salted SHA-256.",
       "cryptoProperties": {
         "assetType": "algorithm",
         "algorithmProperties": {
@@ -889,7 +889,7 @@
         },
         {
           "name": "rightsframes:cbom:role",
-          "value": "Hashes API credentials at rest (310,000 iterations, 16-byte random salt, constant-time comparison) in core/rf_auth.py."
+          "value": "Verifies API credentials stored by earlier releases (310,000 iterations, 16-byte random salt, constant-time comparison) in core/rf_auth.py; new credentials are stored as salted SHA-256."
         },
         {
           "name": "rightsframes:cbom:nist-status",
@@ -1053,7 +1053,7 @@
       "type": "cryptographic-asset",
       "bom-ref": "crypto/algorithm/sha-1",
       "name": "SHA-1",
-      "description": "Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py). No signature, commitment or integrity check uses SHA-1.",
+      "description": "Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py), and the CertID that names a time-stamping certificate in an OCSP request (tools/rf_timestamp_anchor.py), which RFC 5019 has responders accept; to match a response's CertID, verifier/rf_timestamp.py has cryptography hash with the algorithm the CertID names (no SHA-1 in its own code). An identifier only: the OCSP response is accepted on its own signature, SHA-256 or stronger. No signature, commitment or integrity check uses SHA-1.",
       "cryptoProperties": {
         "assetType": "algorithm",
         "algorithmProperties": {
@@ -1074,13 +1074,17 @@
           {
             "location": "tools/rf_release_sbom.py",
             "symbol": "uuid.uuid5"
+          },
+          {
+            "location": "tools/rf_timestamp_anchor.py",
+            "symbol": "cryptography.hazmat.primitives.hashes.SHA1"
           }
         ]
       },
       "properties": [
         {
           "name": "rightsframes:cbom:standard",
-          "value": "FIPS 180-4, RFC 9562 (UUIDv5)"
+          "value": "FIPS 180-4, RFC 9562 (UUIDv5), RFC 5019"
         },
         {
           "name": "rightsframes:cbom:usage",
@@ -1088,7 +1092,7 @@
         },
         {
           "name": "rightsframes:cbom:role",
-          "value": "Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py). No signature, commitment or integrity check uses SHA-1."
+          "value": "Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py), and the CertID that names a time-stamping certificate in an OCSP request (tools/rf_timestamp_anchor.py), which RFC 5019 has responders accept; to match a response's CertID, verifier/rf_timestamp.py has cryptography hash with the algorithm the CertID names (no SHA-1 in its own code). An identifier only: the OCSP response is accepted on its own signature, SHA-256 or stronger. No signature, commitment or integrity check uses SHA-1."
         },
         {
           "name": "rightsframes:cbom:nist-status",
@@ -1120,7 +1124,7 @@
       "type": "cryptographic-asset",
       "bom-ref": "crypto/algorithm/sha-256",
       "name": "SHA-256",
-      "description": "Entry hashes and the hash chain, RFC 9162 Merkle trees, anchor and key ids, RFC 3161 message imprints, C2SP checkpoint key ids, file and release digests, and SLH-DSA-SHA2 (F, PRF).",
+      "description": "Entry hashes and the hash chain, RFC 9162 Merkle trees, anchor and key ids, RFC 3161 message imprints, C2SP checkpoint key ids, file and release digests, API credentials at rest (salted and domain-separated; the secrets are 256-bit random values, so no slow KDF is needed), and SLH-DSA-SHA2 (F, PRF).",
       "cryptoProperties": {
         "assetType": "algorithm",
         "algorithmProperties": {
@@ -1173,6 +1177,10 @@
             "symbol": "hashlib.sha256"
           },
           {
+            "location": "core/rf_auth.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
             "location": "core/rf_checkpoint.py",
             "symbol": "hashlib.sha256"
           },
@@ -1210,10 +1218,6 @@
           },
           {
             "location": "provenance/reproducibility_verify.sh",
-            "symbol": "sha256sum"
-          },
-          {
-            "location": "provenance/rf_automation.sh",
             "symbol": "sha256sum"
           },
           {
@@ -1353,7 +1357,7 @@
         },
         {
           "name": "rightsframes:cbom:role",
-          "value": "Entry hashes and the hash chain, RFC 9162 Merkle trees, anchor and key ids, RFC 3161 message imprints, C2SP checkpoint key ids, file and release digests, and SLH-DSA-SHA2 (F, PRF)."
+          "value": "Entry hashes and the hash chain, RFC 9162 Merkle trees, anchor and key ids, RFC 3161 message imprints, C2SP checkpoint key ids, file and release digests, API credentials at rest (salted and domain-separated; the secrets are 256-bit random values, so no slow KDF is needed), and SLH-DSA-SHA2 (F, PRF)."
         },
         {
           "name": "rightsframes:cbom:nist-status",
@@ -1723,6 +1727,7 @@
         "crypto/algorithm/ml-dsa-87",
         "crypto/algorithm/rsassa-pkcs1-v1_5",
         "crypto/algorithm/scrypt",
+        "crypto/algorithm/sha-1",
         "crypto/algorithm/sha-256",
         "crypto/algorithm/sha-384",
         "crypto/algorithm/sha-512"
@@ -1746,5 +1751,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:2628d830-4125-86e0-bc32-c1940f03ab20"
+  "serialNumber": "urn:uuid:fa0a1a68-0299-8ea9-8670-a52b3f056c7b"
 }

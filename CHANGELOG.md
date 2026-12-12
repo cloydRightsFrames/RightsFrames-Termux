@@ -7,6 +7,39 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **Revocation evidence for time-stamps** (`docs/DESIGN-TSA-REVOCATION.md`, item 9 of the
+  independent-review plan). Until now the authorities' certificates were never checked
+  for revocation. Now each new token is kept with an OCSP response or CRL showing its
+  certificate was not revoked when it signed, wherever the CA has one within 7 days. It
+  cannot show a revocation made after that, nor expose a token backdated by someone
+  holding a key whose compromise was not yet revoked; the design note says so.
+  - `verifier/rf_timestamp.py --ocsp FILE | --crl FILE` (MIT, offline): an OCSP response
+    must be signed, SHA-256 or stronger, by the TSA certificate's issuer or a responder it
+    delegated to (issued by it, `id-kp-OCSPSigning`, not a CA, valid at `producedAt`),
+    name exactly that certificate, carry no critical extension, and give status as of
+    `genTime <= thisUpdate <= genTime + 7 days` (thisUpdate, not producedAt: a responder
+    can sign from status cached before the token).
+    A CRL must be a complete CRL signed by the issuer (no delta, indirect or
+    reason-partitioned CRL, and no partition for other certificates) issued in that
+    window. Revoked at or before `genTime`, an invalidity date at or before it, or
+    `unknown`: refused (`RevokedError` for the revoked cases). Revoked later: accepted as
+    `revoked-after`, with its reason.
+  - `tools/rf_timestamp_anchor.py --evidence-dir`: right after a token verifies, asks the
+    certificate's OCSP responder (POST, then GET; a SHA-1 CertID, as RFC 5019 has
+    responders expect), else its CRL, and keeps the answer only once the verifier accepts
+    it. `--published-dir` and `--have-evidence-file` fill in evidence for published
+    tokens up to 7 days old: CAs that pre-generate responses can have none newer than a
+    token just made. Missing evidence never fails a run. A token whose evidence shows its
+    certificate revoked before it signed is not kept at all, and is reported.
+  - `termux/rf-daily.sh` 1.4.0 publishes it as `revocation/<seq>-<host>.ocsp` (or `.crl`)
+    on `rf-node-pins`, reports it, warns when a certificate was revoked after signing, and
+    needs attention (exit 4) when one was revoked before.
+  - `tools/rf_buyer_check.py` 1.6.0 verifies it, treats `revocation/` as append-only, does
+    not count a token whose certificate was later revoked for a key compromise, and warns
+    about tokens made since capture began that never got evidence.
+    `--require-revocation-evidence` (`-RequireRevocationEvidence`) counts only tokens with
+    evidence, and fails when none has any. Checks before 1.6.0 list `revocation/` as other
+    files and still pass.
 - **`rf oversight`: run logs nobody can delete or edit unnoticed** (`termux/rf-oversight.sh`).
   `rf oversight run --label NAME -- COMMAND` keeps a test run's, security scan's or AI
   coding agent's whole output and records its SHA-256, size and exit code in the ledger
@@ -207,11 +240,38 @@ every release is an annotated tag built, reproduced and attested by
   RSA-4096, ECDSA P-384, ...).
 
 ### Changed
+- **API credentials are stored as a salted, domain-separated SHA-256** (`core/rf_auth.py`).
+  The secrets are 256 random bits, so PBKDF2's 310,000 iterations added no strength
+  (NIST SP 800-63B asks for a slow KDF only for secrets people choose); they cost every
+  request, and every forged one, about 0.1 s of CPU on a phone. Tokens issued earlier keep
+  their PBKDF2 hash and still work; rotate them to move over. A stored PBKDF2 row naming
+  more than 10,000,000 iterations is refused rather than run.
 - `termux/rf-daily.sh` 1.3.3: the `rf-node-pins` README names both signature suites.
 - `termux/rf-attest.sh` 1.2.4: checks the sealing and permissions of suite v6 keys too.
 - The API container image includes `verifier/rf_slhdsa.py` and `verifier/rf_witness.py`.
 
+### Removed
+- `provenance/rf_automation.sh`, an early bootstrap script that nothing called. Run today, it
+  would have switched to an old branch, overwritten the 762-line
+  `.github/workflows/provenance-gate.yml` with a 225-line copy that grants `id-token: write`
+  and `attestations: write` to every job, and force-pushed it.
+
 ### Fixed
+- **A non-ASCII API key gave a 500, not a 401** (`core/app.py`). `hmac.compare_digest`
+  refuses `str` with non-ASCII characters, and an `X-API-Key` header can carry any
+  Latin-1 byte; keys are now compared as bytes.
+- **A garbled HTTP answer from a time-stamp service no longer aborts the time-stamp step**
+  (`tools/rf_timestamp_anchor.py`): `http.client` reports a status line that is not HTTP
+  with `HTTPException`, which is not an `OSError`, so it escaped, and the other services
+  were never asked.
+- **The `Bearer` scheme name is case-insensitive** (RFC 9110 section 11.1) on every
+  endpoint: `Authorization: bearer ...` was refused.
+- **A flood of failed logins from new addresses reset every client's throttle**
+  (`core/rf_api_v1.py`): past 10,000 tracked clients the whole table was cleared. Expired
+  records and then the longest-quiet clients are dropped instead, a client that keeps
+  trying while refused stays tracked, and global IPv6 clients are counted per /64, since
+  one host can use any address in its /64 (private, unique-local and link-local addresses,
+  Tailscale's among them, are still counted one by one).
 - `rf tailscale` no longer says plain `tailscale status` looks in `/var/run`: it names the
   path that call tried (on Termux, a relative `tailscaled.sock`) and explains that a wrapper
   or alias adding `--socket` helps only where it comes first in PATH. A `tailscale` that is

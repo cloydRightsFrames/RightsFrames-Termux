@@ -54,6 +54,11 @@
 #                                                   https://timestamp.sectigo.com"; empty: off
 #    RF_TSA_ROOTS            pinned TSA roots (PEM) default verifier/tsa-roots.pem
 #
+#  Each time-stamp is kept with revocation evidence for the authority's certificate
+#  (an OCSP response or CRL, docs/DESIGN-TSA-REVOCATION.md) once its CA has evidence
+#  newer than the token; later runs fill it in for tokens up to 7 days old. Missing
+#  evidence never fails a run.
+#
 #  Exit codes: 0 done; 4 needs attention (pins or ledger refused, a failing
 #  attestation check, no time-stamp for the new anchor, or too few witness
 #  cosignatures once the witnesses list the log); 5 anchored and pinned on the
@@ -81,7 +86,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-readonly RF_DAILY_VERSION="1.3.4"
+readonly RF_DAILY_VERSION="1.4.0"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly PINS_NAME="node-pins.jsonl"
 # Marks the cron and ~/.bashrc lines this script owns. Other tools also tag lines
@@ -137,6 +142,7 @@ PINS_GITHUB=0
 WORK_DIR=""
 PROOFS_TOTAL=""
 STAMPS_TOTAL=""
+EVIDENCE_TOTAL=""
 CHECKPOINTS_TOTAL=""
 WITNESSED=""
 declare -a ATTENTION=()
@@ -233,7 +239,7 @@ PY_STATUS=$(cat <<'PY'
 import json, os, sys
 path = sys.argv[1]
 ints = {'exit_code', 'anchor_seq', 'ledger_count', 'pins_local', 'pins_github', 'attestation_entry',
-        'proofs', 'timestamps', 'checkpoints', 'witnessed_size'}
+        'proofs', 'timestamps', 'revocation', 'checkpoints', 'witnessed_size'}
 data = {'schema': 'rf.daily-run.v1'}
 for arg in sys.argv[2:]:
     key, _, value = arg.partition('=')
@@ -293,7 +299,8 @@ finish() {
       "branch=$RF_DAILY_BRANCH" "anchor_seq=$SEQ" "ledger_count=$LEDGER_COUNT" \
       "attestation=$ATTEST_SUMMARY" "attestation_entry=$ATTEST_ENTRY" \
       "pins_local=$PINS_LOCAL" "pins_github=$PINS_GITHUB" "published_commit=$PUBLISHED" \
-      "proofs=$PROOFS_TOTAL" "timestamps=$STAMPS_TOTAL" "checkpoints=$CHECKPOINTS_TOTAL" \
+      "proofs=$PROOFS_TOTAL" "timestamps=$STAMPS_TOTAL" "revocation=$EVIDENCE_TOTAL" \
+      "checkpoints=$CHECKPOINTS_TOTAL" \
       "witnessed_size=$WITNESSED" \
       2>>"$LOG_FILE" || true
   fi
@@ -543,16 +550,57 @@ export_proofs() {
 }
 
 # ----------------------------------------------------------- 7 timestamps ---
+# Published tokens of the newest anchors that GitHub has no revocation evidence for yet,
+# copied out for rf_timestamp_anchor.py to fill in (it skips tokens over 7 days old).
+recent_tokens_without_evidence() {
+  local have=$1 have_evidence=$2 dir=$3 name
+  mkdir -p -- "$dir"
+  [[ -n $REMOTE_TIP ]] || return 0
+  while IFS= read -r name; do
+    [[ $name == *.tst ]] || continue
+    if grep -qxF -e "${name%.tst}.ocsp" -e "${name%.tst}.crl" -- "$have_evidence"; then continue; fi
+    g show "$REMOTE_TIP:timestamps/$name" >"$dir/$name" 2>/dev/null || rm -f -- "$dir/$name"
+  done < <(LC_ALL=C sort -r -- "$have" | head -n 24)
+}
+
+# What the time-stamp step found out about revocation evidence.
+report_evidence() {
+  local out=$1 new missing revoked worthless
+  worthless="$(printf '%s\n' "$out" | sed -n 's/^REVOKED: \([^:]*\): .*$/\1/p')"
+  if [[ -n $worthless ]]; then
+    ATTENTION+=("a time-stamping authority's certificate was revoked BEFORE it signed: ${worthless//$'\n'/, } (see $(tilde "$LOG_FILE"))")
+    bad "revocation" "certificate revoked before it signed: ${worthless//$'\n'/, }; new tokens like it are not published"
+  fi
+  new="$(printf '%s\n' "$out" | sed -n 's/^evidence_new: \([0-9][0-9]*\)$/\1/p')"
+  missing="$(printf '%s\n' "$out" | sed -n 's/^evidence_missing: \([0-9][0-9]*\)$/\1/p')"
+  revoked="$(printf '%s\n' "$out" | sed -n 's/^evidence: \([^ ]*\) [^ ]* revoked-after \(.*\)$/\1 \2/p')"
+  if [[ -n $revoked ]]; then
+    ATTENTION+=("a time-stamping authority's certificate was revoked after it signed: $revoked")
+    warn "revocation" "certificate revoked after signing: ${revoked//$'\n'/; } (the token still counts unless the reason is a key compromise)"
+  fi
+  if ((${new:-0} > 0)); then
+    ok "revocation" "$new OCSP/CRL record(s) kept: the authorities' certificates were not revoked when they signed"
+  fi
+  if ((${missing:-0} > 0)); then
+    note "revocation" "no revocation evidence yet for $missing time-stamp(s): $(printf '%s\n' "$out" | sed -n 's/^NO EVIDENCE: //p' | sed -n '1p'); later runs retry for 7 days"
+  fi
+}
+
 timestamp_anchor() {
-  local out rc=0 have failures missing newest_ok hosts stamp
+  local out rc=0 have have_evidence failures missing newest_ok hosts stamp
   if [[ -z ${RF_TSA_URLS//[[:space:]]/} ]]; then
     note "timestamps" "off (RF_TSA_URLS is empty)"
     return 0
   fi
   make_work_dir
   have="$WORK_DIR/timestamps-published"
+  have_evidence="$WORK_DIR/revocation-published"
   published_names timestamps >"$have"
-  local -a args=(--pins "$RF_PINS_FILE" --have-file "$have" --out-dir "$WORK_DIR/timestamps")
+  published_names revocation >"$have_evidence"
+  recent_tokens_without_evidence "$have" "$have_evidence" "$WORK_DIR/timestamps-recent"
+  local -a args=(--pins "$RF_PINS_FILE" --have-file "$have" --out-dir "$WORK_DIR/timestamps"
+                 --evidence-dir "$WORK_DIR/revocation" --published-dir "$WORK_DIR/timestamps-recent"
+                 --have-evidence-file "$have_evidence")
   if [[ -n $RF_TSA_ROOTS ]]; then args+=(--roots "$RF_TSA_ROOTS"); fi
   out="$(cd "$CODE_DIR" && RF_TSA_URLS="$RF_TSA_URLS" "$PYTHON" tools/rf_timestamp_anchor.py "${args[@]}" 2>&1)" || rc=$?
   printf '%s\n' "$out" | sed 's/^/  timestamps: /' >>"$LOG_FILE"
@@ -561,7 +609,8 @@ timestamp_anchor() {
   newest_ok="$(printf '%s\n' "$out" | sed -n 's/^newest_ok: \(yes\|no\)$/\1/p')"
   if [[ $newest_ok != yes ]]; then
     ATTENTION+=("anchor #${SEQ:-?} has no independent time-stamp yet; the next run retries")
-    bad "timestamps" "no time-stamp for anchor #${SEQ:-?}: $(reason "$out") (see $(tilde "$LOG_FILE"))"
+    bad "timestamps" "no time-stamp for anchor #${SEQ:-?}: $(reason "$(printf '%s\n' "$out" | grep -v -e '^NO EVIDENCE: ' -e '^REVOKED: ' || true)") (see $(tilde "$LOG_FILE"))"
+    report_evidence "$out"
     return 0
   fi
   printf -v stamp '%08d' "${SEQ:-0}" 2>/dev/null || stamp=""
@@ -573,11 +622,12 @@ timestamp_anchor() {
     ok "timestamps" "anchor #${SEQ:-?} already time-stamped"
   fi
   if ((${failures:-0} > 0)); then
-    warn "timestamps" "$failures request(s) to a time-stamp service failed: $(reason "$out")"
+    warn "timestamps" "$failures request(s) to a time-stamp service failed: $(reason "$(printf '%s\n' "$out" | grep -v -e '^NO EVIDENCE: ' -e '^REVOKED: ' || true)")"
   fi
   if [[ -n $missing ]]; then
     note "timestamps" "older anchor(s) still without a time-stamp: $missing; later runs fill them in"
   fi
+  report_evidence "$out"
 }
 
 # ------------------------------------------------------------ 8 witnesses ---
@@ -655,6 +705,11 @@ the ledger it signs is the previous day's ledger with entries appended.
   authority at HOST (DigiCert, Sectigo) over the anchor hash of pin S. It shows, without
   trusting the phone's clock, that the anchor existed no later than the time the
   authority signed. A published token is never changed or removed.
+- `revocation/SSSSSSSS-HOST.ocsp` (or `.crl`): evidence that the certificate the
+  authority signed token SSSSSSSS-HOST.tst with was not revoked at the token's time: an
+  OCSP response (RFC 6960) or CRL (RFC 5280) from the authority's CA, produced after the
+  token and at most 7 days later, so anyone can check it offline for good. Published
+  once, never changed or removed.
 - `checkpoints/SSSSSSSS.checkpoint`: a C2SP checkpoint (signed note) of the node's
   anchor log through anchor S, cosigned by independent witnesses. A witness cosigns only
   checkpoints that extend the ones it cosigned before, so the node cannot show anyone a
@@ -713,25 +768,29 @@ count_entries() { if [[ -n $1 ]]; then printf '%s\n' "$1" | grep -c .; else prin
 
 publish() {
   local blob readme tree remote_tree="" commit delay pushed=0 proofs stamps proofs_tree="" stamps_tree=""
-  local checkpoints checkpoints_tree=""
+  local checkpoints checkpoints_tree="" revocation revocation_tree=""
   blob="$(g hash-object -w -- "$RF_PINS_FILE")"
   readme="$(branch_readme | g hash-object -w --stdin)"
   proofs="$(dir_entries proofs "${WORK_DIR:+$WORK_DIR/proofs}")"
   stamps="$(dir_entries timestamps "${WORK_DIR:+$WORK_DIR/timestamps}")"
   checkpoints="$(dir_entries checkpoints "${WORK_DIR:+$WORK_DIR/checkpoints}")"
+  revocation="$(dir_entries revocation "${WORK_DIR:+$WORK_DIR/revocation}")"
   PROOFS_TOTAL="$(count_entries "$proofs")"
   STAMPS_TOTAL="$(count_entries "$stamps")"
+  EVIDENCE_TOTAL="$(count_entries "$revocation")"
   # A checkpoint and its .leaves file are published together.
   CHECKPOINTS_TOTAL="$(printf '%s\n' "$checkpoints" | grep -c '\.checkpoint$' || true)"
   if [[ -n $proofs ]]; then proofs_tree="$(printf '%s\n' "$proofs" | g mktree)"; fi
   if [[ -n $stamps ]]; then stamps_tree="$(printf '%s\n' "$stamps" | g mktree)"; fi
   if [[ -n $checkpoints ]]; then checkpoints_tree="$(printf '%s\n' "$checkpoints" | g mktree)"; fi
+  if [[ -n $revocation ]]; then revocation_tree="$(printf '%s\n' "$revocation" | g mktree)"; fi
   tree="$(
     printf '100644 blob %s\t%s\n' "$readme" "README.md"
     printf '100644 blob %s\t%s\n' "$blob" "$PINS_NAME"
     if [[ -n $proofs_tree ]]; then printf '040000 tree %s\t%s\n' "$proofs_tree" "proofs"; fi
     if [[ -n $stamps_tree ]]; then printf '040000 tree %s\t%s\n' "$stamps_tree" "timestamps"; fi
     if [[ -n $checkpoints_tree ]]; then printf '040000 tree %s\t%s\n' "$checkpoints_tree" "checkpoints"; fi
+    if [[ -n $revocation_tree ]]; then printf '040000 tree %s\t%s\n' "$revocation_tree" "revocation"; fi
   )"
   tree="$(printf '%s\n' "$tree" | g mktree)"
   [[ -n $REMOTE_TIP ]] && remote_tree="$(g rev-parse "$REMOTE_TIP^{tree}")"
@@ -742,8 +801,8 @@ publish() {
   ensure_identity
   local -a parents=()
   [[ -n $REMOTE_TIP ]] && parents=(-p "$REMOTE_TIP")
-  commit="$(printf 'pins: node anchor #%s\n\nledger_count: %s\npins: %s\nproofs: %s\ntimestamps: %s\ncheckpoints: %s\nrf-daily %s\n' \
-    "${SEQ:-?}" "${LEDGER_COUNT:-?}" "$PINS_LOCAL" "$PROOFS_TOTAL" "$STAMPS_TOTAL" "$CHECKPOINTS_TOTAL" \
+  commit="$(printf 'pins: node anchor #%s\n\nledger_count: %s\npins: %s\nproofs: %s\ntimestamps: %s\nrevocation: %s\ncheckpoints: %s\nrf-daily %s\n' \
+    "${SEQ:-?}" "${LEDGER_COUNT:-?}" "$PINS_LOCAL" "$PROOFS_TOTAL" "$STAMPS_TOTAL" "$EVIDENCE_TOTAL" "$CHECKPOINTS_TOTAL" \
     "$RF_DAILY_VERSION" | g commit-tree "$tree" "${parents[@]}")"
   for delay in 0 $RF_DAILY_RETRY_DELAYS; do
     if ((delay > 0)); then
@@ -817,6 +876,11 @@ do_status() {
       stamps="$(g ls-tree --name-only "$tip:timestamps" | grep -c .)" || stamps=0
     fi
     printf '  %-12s %s independent time-stamp(s) on GitHub\n' "timestamps" "$stamps"
+    local evidence=0
+    if g cat-file -e "$tip:revocation" 2>/dev/null; then
+      evidence="$(g ls-tree --name-only "$tip:revocation" | grep -c .)" || evidence=0
+    fi
+    printf '  %-12s %s of them with revocation evidence (OCSP or CRL)\n' "revocation" "$evidence"
     local checkpoints=0
     if g cat-file -e "$tip:checkpoints" 2>/dev/null; then
       checkpoints="$(g ls-tree --name-only "$tip:checkpoints" | grep -c '\.checkpoint$')" || checkpoints=0

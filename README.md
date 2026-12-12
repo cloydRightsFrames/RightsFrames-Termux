@@ -86,6 +86,14 @@ It ends with a `--since <tip>` command. Run that later to show that nothing publ
 up to the first check was rewritten in between. Exit status: 0 verified, 1 failed or
 nothing to verify yet, 2 could not run.
 
+Tokens published since rf-daily 1.4.0 also carry revocation evidence wherever the
+authority's CA had some within 7 days: an OCSP response or CRL with status from after the
+token, showing its certificate was not revoked when it signed (`revocation/` on the
+branch). The check verifies it offline; a token whose certificate was later revoked for a
+key compromise does not count. `--require-revocation-evidence`
+(`-RequireRevocationEvidence`) counts only tokens that carry such evidence. It cannot see a
+revocation made after the evidence was captured.
+
 Three options make it stricter. `--witness VKEY` (PowerShell `-Witness`) requires the
 newest published checkpoint to be cosigned by witnesses you trust, so you see the same
 history as everyone relying on them. `--max-age-hours 30` (`-MaxAgeHours 30`) fails
@@ -141,6 +149,7 @@ described — with the test scripts included in this repo.
 | Public replacement of a lost next-key kit (`kit_replacement`) | Losing the kit that rotation depends on; stolen keys swapping the kit quietly | The new commitment takes effect only after a public wait of 14 days or more, restated by every anchor; until then the lost kit can still rotate past it, and every check reports it |
 | Signing keys sealed at rest (`rf.sealed-key.v1`) | Key theft from disks, backups and copies of the data directory | Argon2id/scrypt + AES-256-GCM; `RF_REQUIRE_SEALED_KEYS=1` fails closed |
 | RFC 3161 time-stamps of each daily anchor from independent authorities | A record built later and backdated, even by someone holding the keys | `verifier/rf_timestamp.py`: CMS signature, RFC 3161 rules and the chain to pinned authority roots, checked at the authority's signing time |
+| Revocation evidence for time-stamps (OCSP or CRL, captured within 7 days of the token) | A token signed after the authority's certificate was revoked (not a revocation that comes later) | `verifier/rf_timestamp.py --ocsp/--crl`: signed by the authority's CA or its delegated responder, about exactly that certificate, with status from after the token; checked offline, the same answer forever ([docs/DESIGN-TSA-REVOCATION.md](docs/DESIGN-TSA-REVOCATION.md)) |
 | Witness-cosigned checkpoints of the anchor log (C2SP, `rf.evidence.v3`) | Showing different histories to different parties ("split view"), even by someone holding the keys | `verifier/rf_witness.py`: the checkpoint's root over the anchors, the log signature and the cosignatures of the witnesses you trust ([docs/WITNESSING.md](docs/WITNESSING.md)) |
 | Signing keys in an HSM, KMS or PKCS#11 token | Key theft from the node itself | Every signature a device returns is verified before use; a rotation moves keys into a device ([docs/EXTERNAL-SIGNERS.md](docs/EXTERNAL-SIGNERS.md)) |
 
@@ -483,8 +492,13 @@ and its time-stamps a day and lives off the phone. Each run:
    the pinned authority roots, the exact anchor hash and the request's nonce. Only the
    hash leaves the phone. Anchors without a token (a day the services were unreachable,
    or pins made before time-stamping) are time-stamped by later runs, newest first, and
-   published tokens are never redone. `RF_TSA_URLS` lists the services (empty: off);
-7. commits the pins file, `proofs/`, `timestamps/` and a README to `rf-node-pins` as a
+   published tokens are never redone. `RF_TSA_URLS` lists the services (empty: off).
+   Each token is kept with revocation evidence for the authority's certificate: an OCSP
+   response from its CA (or the CA's CRL), verified offline before it is kept and produced
+   after the token. A CA that pre-generates responses may have none newer than a token
+   just made, so later runs fill evidence in for tokens up to 7 days old; missing evidence
+   never fails a run;
+7. commits the pins file, `proofs/`, `timestamps/`, `revocation/` and a README to `rf-node-pins` as a
    fast-forward of GitHub's copy, never forced, and pushes it with retries. Anything that
    could not be pushed is kept and goes out with the next run.
 
@@ -519,7 +533,8 @@ anchor hashes pinned outside the operator's infrastructure (`pins/`,
 covered by any signature until the next anchor. Anchor times come from the
 node's own clock. RFC 3161 time-stamps bound them from one side only: each shows
 its anchor existed no later than the authority's time, which rests on trusting
-DigiCert and Sectigo; revocation of their certificates is not checked yet
+DigiCert and Sectigo; revocation of their certificates is checked only for tokens
+published with revocation evidence, from rf-daily 1.4.0 on
 ([docs/DESIGN-TSA-REVOCATION.md](docs/DESIGN-TSA-REVOCATION.md)), the tokens are
 RSA or ECDSA until they are renewed with a post-quantum time-stamp
 ([docs/DESIGN-TIMESTAMP-RENEWAL.md](docs/DESIGN-TIMESTAMP-RENEWAL.md)), and pins

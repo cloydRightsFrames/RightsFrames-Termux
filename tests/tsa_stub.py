@@ -252,6 +252,69 @@ class StubTSA:
                           tlv(0x31, signer_info * signers))
         return seq(oid(OID_SIGNED_DATA), ctx(0, signed_data))
 
+    # ------------------------------------------------- revocation evidence ---
+    def responder(self, *, eku: bool = True, issuer=None, issuer_key=None, ca: bool = False,
+                  not_after: dt.datetime | None = None) -> tuple[x509.Certificate, Any]:
+        """A delegated OCSP responder certificate (issued by this TSA's CA by default)."""
+        key = new_key('ec')
+        cert = certificate('Stub OCSP Responder', key, issuer or self.ca, issuer_key or self.ca_key,
+                           ca=ca, eku=[ExtendedKeyUsageOID.OCSP_SIGNING] if eku else None,
+                           eku_critical=False, not_after=not_after)
+        return cert, key
+
+    def ocsp(self, *, status: str = 'good', revoked_at: dt.datetime | None = None, reason=None,
+             this_update: dt.datetime | None = None, next_update: dt.datetime | None = None,
+             signer: tuple[x509.Certificate, Any] | None = None, by_key: bool = False,
+             subject: x509.Certificate | None = None, cert_id_hash=None, sign_hash=None,
+             include_signer: bool = True, tamper: bool = False) -> bytes:
+        """A DER OCSPResponse about the TSA certificate, signed by the CA (or `signer`).
+        cryptography sets producedAt to the current time."""
+        from cryptography.x509 import ocsp
+
+        states = {'good': ocsp.OCSPCertStatus.GOOD, 'revoked': ocsp.OCSPCertStatus.REVOKED,
+                  'unknown': ocsp.OCSPCertStatus.UNKNOWN}
+        cert, key = signer or (self.ca, self.ca_key)
+        this = this_update or now()
+        builder = ocsp.OCSPResponseBuilder().add_response(
+            cert=subject or self.cert, issuer=self.ca, algorithm=cert_id_hash or hashes.SHA1(),
+            cert_status=states[status], this_update=this,
+            next_update=next_update or this + dt.timedelta(days=4),
+            revocation_time=revoked_at if status == 'revoked' else None,
+            revocation_reason=reason if status == 'revoked' else None)
+        builder = builder.responder_id(
+            ocsp.OCSPResponderEncoding.HASH if by_key else ocsp.OCSPResponderEncoding.NAME, cert)
+        if signer is not None and include_signer:
+            builder = builder.certificates([cert])
+        data = builder.sign(key, sign_hash or _sign_hash(key)).public_bytes(serialization.Encoding.DER)
+        if tamper:
+            data = data[:-1] + bytes([data[-1] ^ 1])
+        return data
+
+    def ocsp_unsuccessful(self) -> bytes:
+        from cryptography.x509 import ocsp
+        return ocsp.OCSPResponseBuilder.build_unsuccessful(
+            ocsp.OCSPResponseStatus.TRY_LATER).public_bytes(serialization.Encoding.DER)
+
+    def crl(self, *, revoked: list[tuple[int, dt.datetime, Any]] = (),
+            this_update: dt.datetime | None = None, next_update: dt.datetime | None = None,
+            issuer=None, issuer_key=None, extensions: list = (), entry_extensions: list = ()) -> bytes:
+        """A DER CRL from this TSA's CA (or `issuer`): revoked = [(serial, date, reason)]."""
+        this = this_update or now()
+        builder = (x509.CertificateRevocationListBuilder()
+                   .issuer_name((issuer or self.ca).subject).last_update(this)
+                   .next_update(next_update or this + dt.timedelta(days=7)))
+        for serial, when, reason in revoked:
+            entry = x509.RevokedCertificateBuilder().serial_number(serial).revocation_date(when)
+            if reason is not None:
+                entry = entry.add_extension(x509.CRLReason(reason), False)
+            for extension, critical in entry_extensions:
+                entry = entry.add_extension(extension, critical)
+            builder = builder.add_revoked_certificate(entry.build())
+        for extension, critical in extensions:
+            builder = builder.add_extension(extension, critical)
+        key = issuer_key or self.ca_key
+        return builder.sign(key, _sign_hash(key)).public_bytes(serialization.Encoding.DER)
+
     def response(self, token: bytes | None, status: int = 0) -> bytes:
         info = seq(integer(status))
         return seq(info, token) if token is not None else seq(info)
@@ -294,6 +357,62 @@ def serve(answer: Callable[[bytes, Any], tuple[int, str, bytes]]) -> tuple[str, 
         server.server_close()
 
     return f'http://127.0.0.1:{server.server_address[1]}/', stop
+
+
+def serve_routes(post: dict[str, Callable[[bytes], tuple[int, str, bytes]]],
+                 get: dict[str, Callable[[str], tuple[int, str, bytes]]]) -> tuple[str, Callable[[], None], list]:
+    """A local HTTP server routing by first path segment: POST /NAME -> post[NAME](body),
+    GET /NAME/REST -> get[NAME](REST). Returns (base URL ending in '/', stop, request log)."""
+    log: list[tuple[str, str]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _reply(self, status: int, content_type: str, reply: bytes) -> None:
+            self.send_response(status)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+        def _route(self) -> tuple[str, str]:
+            first, _, rest = self.path.lstrip('/').partition('/')
+            return first, rest
+
+        def do_POST(self):  # noqa: N802 (http.server naming)
+            body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+            name, _ = self._route()
+            log.append(('POST', name))
+            self._reply(*(post[name](body) if name in post else (404, 'text/plain', b'no route')))
+
+        def do_GET(self):  # noqa: N802 (http.server naming)
+            name, rest = self._route()
+            log.append(('GET', name))
+            self._reply(*(get[name](rest) if name in get else (404, 'text/plain', b'no route')))
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def stop() -> None:
+        server.shutdown()
+        server.server_close()
+
+    return f'http://127.0.0.1:{server.server_address[1]}/', stop, log
+
+
+def revocation_locations(ocsp_url: str | None, crl_url: str | None) -> list:
+    """Leaf extensions naming an OCSP responder and a CRL, for StubTSA(leaf={'extra': ...})."""
+    extra = []
+    if ocsp_url:
+        extra.append((x509.AuthorityInformationAccess([x509.AccessDescription(
+            x509.oid.AuthorityInformationAccessOID.OCSP, x509.UniformResourceIdentifier(ocsp_url))]), False))
+    if crl_url:
+        extra.append((x509.CRLDistributionPoints([x509.DistributionPoint(
+            full_name=[x509.UniformResourceIdentifier(crl_url)], relative_name=None, reasons=None,
+            crl_issuer=None)]), False))
+    return extra
 
 
 def tsa_handler(tsa: StubTSA) -> Callable[[bytes, Any], tuple[int, str, bytes]]:

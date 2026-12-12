@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import ipaddress
 import re
 import shutil
 import tempfile
@@ -33,34 +34,75 @@ router = APIRouter(prefix='/v1')
 MAX_EXPORT_BYTES = 256 * 1024 * 1024
 FAIL_LIMIT = 10
 FAIL_WINDOW = 60.0
+# Clients whose failures are remembered at once. Past it, expired records go first and
+# then the longest-quiet clients, so a flood of new addresses cannot wipe the record of
+# a client that is still being throttled.
+FAIL_TRACKED_MAX = 10000
 _FAILURES: dict[str, list[float]] = {}
 _FAIL_LOCK = threading.Lock()
 _KEY = re.compile(r'^[A-Za-z0-9._-]{8,128}\Z')
 _exporter_module: Any = None
 
 
+def client_key(host: str) -> str:
+    """The throttling bucket of a client address.
+
+    On the public internet one IPv6 host is normally handed a whole /64 and can use any
+    address in it, so global IPv6 clients are counted per /64; counting per address would
+    give a single host 2**64 fresh budgets. Private, unique-local and link-local addresses
+    are counted one by one: there a /64 is shared by unrelated machines (every link-local
+    peer, or a tailnet on Tailscale's former fd7a:115c:a1e0:ab12::/64), and one of them
+    retrying a stale token must not lock the others out. IPv4-mapped IPv6 addresses count
+    as the IPv4 address.
+    """
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        if address.is_global:
+            return str(ipaddress.IPv6Network((address, 64), strict=False))
+    return str(address)
+
+
 def _throttle_check(host: str) -> None:
     now = time.monotonic()
+    key = client_key(host)
     with _FAIL_LOCK:
-        recent = [t for t in _FAILURES.get(host, []) if now - t < FAIL_WINDOW]
-        _FAILURES[host] = recent
+        recent = [t for t in _FAILURES.pop(key, []) if now - t < FAIL_WINDOW]
+        if recent:
+            # Re-inserted last: a client still knocking is not the one to forget first.
+            _FAILURES[key] = recent
         if len(recent) >= FAIL_LIMIT:
             raise HTTPException(status_code=429, detail='too many failed authentications',
                                 headers={'Retry-After': str(int(FAIL_WINDOW))})
 
 
 def _throttle_fail(host: str) -> None:
+    now = time.monotonic()
+    key = client_key(host)
     with _FAIL_LOCK:
-        if len(_FAILURES) > 10000:
-            _FAILURES.clear()
-        _FAILURES.setdefault(host, []).append(time.monotonic())
+        history = _FAILURES.pop(key, [])
+        history.append(now)
+        _FAILURES[key] = history[-FAIL_LIMIT:]  # re-inserted: newest activity last
+        if len(_FAILURES) > FAIL_TRACKED_MAX:
+            for stale in [k for k, times in _FAILURES.items() if now - times[-1] >= FAIL_WINDOW]:
+                del _FAILURES[stale]
+        while len(_FAILURES) > FAIL_TRACKED_MAX:
+            del _FAILURES[next(iter(_FAILURES))]  # the client quiet for longest
 
 
-def _extract(authorization: str | None, x_api_key: str | None) -> str:
+def credential(authorization: str | None, x_api_key: str | None) -> str:
+    """The credential a request presents: X-API-Key, else an Authorization header with the
+    Bearer scheme, whose name is case-insensitive (RFC 9110 section 11.1). '' if none."""
     if x_api_key and x_api_key.strip():
         return x_api_key.strip()
-    if authorization and authorization.startswith('Bearer '):
-        return authorization[7:].strip()
+    if authorization:
+        scheme, _, value = authorization.strip().partition(' ')
+        if scheme.lower() == 'bearer':
+            return value.strip()
     return ''
 
 
@@ -70,7 +112,7 @@ def require(scope: str) -> Callable[..., dict[str, Any]]:
                    x_api_key: str | None = Header(default=None)) -> dict[str, Any]:
         host = request.client.host if request.client else 'unknown'
         _throttle_check(host)
-        token = _extract(authorization, x_api_key)
+        token = credential(authorization, x_api_key)
         principal = rf_auth.authenticate(token) if token else None
         if principal is None:
             _throttle_fail(host)

@@ -32,7 +32,23 @@ What is checked, failing closed on the first violation:
     certificate with the same subject and key as a pinned root is that root
     (cross-signed copies included).
 
-Not checked: revocation. Exit status 0 verified, 1 not verified, 2 usage error.
+Revocation, with --ocsp FILE or --crl FILE: evidence captured when the token was
+fetched and kept with it, checked offline, so the answer never depends on when or
+whether a CA's service is asked. An OCSP response must be signed by the TSA
+certificate's issuer or a responder it delegated to, name exactly this certificate,
+and give status known as of a time (thisUpdate) no earlier than the token's genTime and
+at most 7 days after it (--window-days); a CRL must be a complete CRL signed by the
+issuer, issued in that same window, that covers this certificate (not a delta CRL or
+a partition for other certificates). Revoked at or before genTime (or with an
+invalidity date at or before it), or unknown to the responder: not verified. Revoked
+later: verified, reported as revoked-after with its reason.
+
+What it cannot show: a revocation after the evidence was made, and a token backdated by
+someone holding a key whose compromise was not yet revoked, with genuine evidence from
+that earlier week attached. Without evidence revocation is not checked (see
+docs/DESIGN-TSA-REVOCATION.md).
+
+Exit status 0 verified, 1 not verified, 2 usage error.
 """
 from __future__ import annotations
 
@@ -87,6 +103,11 @@ T_BOOLEAN, T_SEQUENCE, T_SET = 0x01, 0x30, 0x31
 
 class TimestampError(Exception):
     """Raised on the first violated property. The verifier fails closed."""
+
+
+class RevokedError(TimestampError):
+    """Revocation evidence shows the TSA certificate was revoked at or before genTime: the
+    token itself is worthless, not just unconfirmed."""
 
 
 # What `cryptography` raises on a malformed certificate field. Certificates parse
@@ -319,32 +340,35 @@ def _check_ess(attributes: dict[str, _TLV], cert_der: bytes) -> None:
             _fail('SigningCertificate certHash is not a SHA-1 sized value')
 
 
-def _verify_signature(cert: x509.Certificate, signature_oid: str, digest_oid: str,
-                      data: bytes, signature: bytes) -> None:
+def _verify_signature(cert: x509.Certificate, signature_oid: str, digest_oid: str | None,
+                      data: bytes, signature: bytes, what: str = 'time-stamp') -> None:
+    """Verify `signature` over `data` with the certificate's key, under one algorithm policy
+    for tokens, OCSP responses and CRLs alike: RSA >= 2048 bits with PKCS #1 v1.5, ECDSA
+    on P-256/384/521, or Ed25519, and SHA-256/384/512 only (never SHA-1 or MD5)."""
     key = cert.public_key()
     try:
         if isinstance(key, rsa.RSAPublicKey):
             if key.key_size < 2048:
-                _fail('TSA RSA key is shorter than 2048 bits')
-            if signature_oid == OID_RSA:
+                _fail(f'{what} RSA key is shorter than 2048 bits')
+            if signature_oid == OID_RSA and digest_oid is not None:
                 algorithm = _hash(digest_oid, 'signer digest')
             elif signature_oid in RSA_WITH:
                 algorithm = RSA_WITH[signature_oid]
             else:
-                _fail(f'unsupported RSA signature algorithm {signature_oid}')
+                _fail(f'unsupported {what} RSA signature algorithm {signature_oid}')
             key.verify(signature, data, padding.PKCS1v15(), algorithm())
         elif isinstance(key, ec.EllipticCurvePublicKey):
             if signature_oid not in ECDSA_WITH or key.curve.name not in EC_CURVES:
-                _fail(f'unsupported ECDSA signature ({signature_oid}, {key.curve.name})')
+                _fail(f'unsupported {what} ECDSA signature ({signature_oid}, {key.curve.name})')
             key.verify(signature, data, ec.ECDSA(ECDSA_WITH[signature_oid]()))
         elif isinstance(key, ed25519.Ed25519PublicKey):
             if signature_oid != OID_ED25519:
-                _fail(f'unsupported Ed25519 signature algorithm {signature_oid}')
+                _fail(f'unsupported {what} Ed25519 signature algorithm {signature_oid}')
             key.verify(signature, data)
         else:
-            _fail('unsupported TSA key type')
+            _fail(f'unsupported {what} key type')
     except InvalidSignature:
-        _fail('time-stamp signature does not verify')
+        _fail(f'{what} signature does not verify')
 
 
 # ------------------------------------------------------------- the chain ---
@@ -462,15 +486,299 @@ def key_algorithm(cert: x509.Certificate) -> str:
     return type(key).__name__
 
 
-def verify_token(token: bytes, digest: bytes, roots: Sequence[x509.Certificate]) -> dict[str, Any]:
-    """Verify an RFC 3161 TimeStampToken over a SHA-256 digest; return what the TSA signed."""
+# ------------------------------------------------------------ revocation ---
+# Evidence that the TSA's certificate was not revoked when it signed: an OCSP response
+# (RFC 6960) or a CRL (RFC 5280) captured soon after the token and kept with it, so
+# anyone can check it offline and get the same answer for good (design and reasons:
+# docs/DESIGN-TSA-REVOCATION.md). It must speak about the certificate AFTER genTime,
+# and within REVOCATION_WINDOW of it, so a compromise in between is unlikely.
+REVOCATION_WINDOW = dt.timedelta(days=7)
+MAX_OCSP_BYTES = 65536
+MAX_CRL_BYTES = 1024 * 1024
+# The reasons RFC 5280 section 5.3.1 defines, as cryptography names them.
+KEY_COMPROMISE = ('key_compromise', 'ca_compromise', 'aa_compromise')
+# CRL extensions this verifier evaluates; any other critical one fails closed.
+HANDLED_CRL_CRITICAL = {ExtensionOID.ISSUING_DISTRIBUTION_POINT}
+
+
+def _utc_text(when: dt.datetime) -> str:
+    return when.astimezone(dt.timezone.utc).isoformat().replace('+00:00', 'Z')
+
+
+def _within(when: dt.datetime, gen_time: dt.datetime, window: dt.timedelta, what: str) -> None:
+    """genTime <= when <= genTime + window. OCSP and CRL times have whole seconds, so genTime
+    is compared without its fraction: evidence made in the token's own second counts."""
+    gen_time = gen_time.replace(microsecond=0)
+    if when < gen_time:
+        _fail(f'{what} predates the time-stamp, so it says nothing about the certificate at that '
+              'time (a later response is needed)')
+    if when > gen_time + window:
+        _fail(f'{what} is more than {window.days} day(s) after the time-stamp')
+
+
+def _invalidity_date(extensions: Any) -> dt.datetime | None:
+    """An InvalidityDate (RFC 5280 section 5.3.2): when the key is known or suspected to
+    have been compromised, which can be earlier than the revocation itself."""
+    for extension in extensions:
+        if isinstance(extension.value, x509.InvalidityDate):
+            return extension.value.invalidity_date_utc
+    return None
+
+
+def _revocation_outcome(kind: str, issuer_name: str, produced: dt.datetime,
+                        revoked_at: dt.datetime | None, reason: Any, gen_time: dt.datetime,
+                        extra: dict[str, Any], invalid_since: dt.datetime | None = None) -> dict[str, Any]:
+    result = {'kind': kind, 'responder': issuer_name, 'produced_at': _utc_text(produced), **extra}
+    if revoked_at is None:
+        return {**result, 'status': 'good'}
+    if revoked_at <= gen_time:
+        raise RevokedError(f'the TSA certificate was revoked at {_utc_text(revoked_at)}, at or '
+                           'before the time-stamp')
+    if invalid_since is not None and invalid_since <= gen_time:
+        raise RevokedError(f'the TSA certificate was revoked later, but its key is held invalid '
+                           f'from {_utc_text(invalid_since)}, at or before the time-stamp')
+    name = getattr(reason, 'name', None) if reason is not None else None
+    return {**result, 'status': 'revoked-after', 'revoked_at': _utc_text(revoked_at),
+            'reason': name or 'unspecified', 'key_compromise': name in KEY_COMPROMISE}
+
+
+def _ocsp_signer(response: Any, issuer: x509.Certificate,
+                 produced: dt.datetime) -> x509.Certificate:
+    """The certificate whose key verifies an OCSP response's signature: the issuing CA
+    itself, or a responder it delegated to (issued by it, id-kp-OCSPSigning, valid at
+    producedAt).
+
+    The signature, not the ResponderID, decides who signed. A ResponderID by name only
+    narrows the candidates; one by key is a SHA-1 hash (RFC 6960), which this verifier
+    never computes, so every carried certificate is tried instead.
+    """
+    candidates = [issuer, *response.certificates]
+    if response.responder_name is not None:
+        wanted = response.responder_name.public_bytes()
+        candidates = [cert for cert in candidates if cert.subject.public_bytes() == wanted]
+    first_error: TimestampError | None = None
+    signer = None
+    for cert in candidates:
+        try:
+            _verify_signature(cert, response.signature_algorithm_oid.dotted_string, None,
+                              response.tbs_response_bytes, response.signature, 'OCSP response')
+        except TimestampError as exc:
+            first_error = first_error or exc
+            continue
+        signer = cert
+        break
+    if signer is None:
+        raise first_error or TimestampError(
+            'OCSP response is not signed by the TSA certificate\'s issuer or a responder it names')
+    if signer is issuer:
+        return issuer
+    delegate = signer
+    if delegate.issuer.public_bytes() != issuer.subject.public_bytes():
+        _fail('OCSP responder certificate was not issued by the TSA certificate\'s issuer')
     try:
-        return _verify_token(token, digest, roots)
+        delegate.verify_directly_issued_by(issuer)
+    except (ValueError, TypeError, InvalidSignature):
+        _fail('OCSP responder certificate was not issued by the TSA certificate\'s issuer')
+    eku = _extension(delegate, x509.ExtendedKeyUsage)
+    if eku is None or ExtendedKeyUsageOID.OCSP_SIGNING not in eku.value:
+        _fail('OCSP responder certificate lacks id-kp-OCSPSigning')
+    constraints = _extension(delegate, x509.BasicConstraints)
+    if constraints is not None and constraints.value.ca:
+        _fail('OCSP responder certificate is a CA certificate')
+    usage = _extension(delegate, x509.KeyUsage)
+    if usage is not None and not (usage.value.digital_signature or usage.value.content_commitment):
+        _fail('OCSP responder certificate key usage does not allow signing')
+    if _unhandled_critical(delegate):
+        _fail('OCSP responder certificate has a critical extension this verifier does not handle')
+    if not _valid_at(delegate, produced):
+        _fail('OCSP responder certificate was not valid when the response was produced')
+    return delegate
+
+
+def _names_certificate(single: Any, leaf: x509.Certificate, issuer: x509.Certificate) -> bool:
+    """Does an OCSP SingleResponse's CertID name `leaf`: its serial number, and the hashes
+    of its issuer's name and key?
+
+    Those hashes are identifiers, not integrity checks: RFC 5019 has responders answer
+    CertIDs hashed with SHA-1, so cryptography computes whichever hash the CertID names
+    to compare them. What vouches for the answer is the response's own signature, which
+    must use SHA-256 or stronger (_verify_signature).
+    """
+    from cryptography.x509 import ocsp
+
+    if single.serial_number != leaf.serial_number:
+        return False
+    expected = ocsp.OCSPRequestBuilder().add_certificate(leaf, issuer, single.hash_algorithm).build()
+    return (hmac.compare_digest(single.issuer_name_hash, expected.issuer_name_hash)
+            and hmac.compare_digest(single.issuer_key_hash, expected.issuer_key_hash))
+
+
+def verify_ocsp(data: bytes, leaf: x509.Certificate, issuer: x509.Certificate,
+                gen_time: dt.datetime, window: dt.timedelta = REVOCATION_WINDOW) -> dict[str, Any]:
+    """Check a DER OCSPResponse about `leaf` (issued by `issuer`) against a token's genTime.
+
+    Accepted when the response is successful and basic, signed by the issuer or a responder
+    it delegated to, its CertID names exactly this certificate, it has no critical extension,
+    thisUpdate <= producedAt and genTime <= thisUpdate <= genTime + window. Status good
+    passes; revoked at or before genTime fails; revoked after it passes as 'revoked-after'
+    (reason given); unknown fails.
+    """
+    from cryptography.x509 import ocsp
+
+    if len(data) > MAX_OCSP_BYTES:
+        _fail('OCSP response exceeds size limit')
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            response = ocsp.load_der_ocsp_response(data)
+            if response.response_status != ocsp.OCSPResponseStatus.SUCCESSFUL:
+                _fail(f'OCSP responder did not answer ({response.response_status.name})')
+            produced = response.produced_at_utc
+            signer = _ocsp_signer(response, issuer, produced)
+            # The node asks about one certificate, so the answer holds exactly one
+            # SingleResponse (which also lets its extensions be read: cryptography
+            # exposes them only then).
+            singles = list(response.responses)
+            if len(singles) != 1:
+                _fail('OCSP response must answer for exactly one certificate')
+            single = singles[0]
+            if not _names_certificate(single, leaf, issuer):
+                _fail('OCSP response does not speak about this TSA certificate')
+            if any(e.critical for e in (*response.extensions, *response.single_extensions)):
+                _fail('OCSP response has a critical extension this verifier does not handle')
+            this_update, next_update = single.this_update_utc, single.next_update_utc
+            if this_update > produced or (next_update is not None and next_update < this_update):
+                _fail('OCSP response times are inconsistent')
+            # The status is known correct as of thisUpdate (RFC 6960 section 2.4), which can
+            # be earlier than producedAt when a responder signs from cached status; it is
+            # thisUpdate that must come after the token.
+            _within(this_update, gen_time, window, 'OCSP response status (thisUpdate)')
+            status = single.certificate_status
+            if status == ocsp.OCSPCertStatus.UNKNOWN:
+                _fail('OCSP responder does not know the TSA certificate')
+            revoked = single.revocation_time_utc if status == ocsp.OCSPCertStatus.REVOKED else None
+            reason = single.revocation_reason if revoked is not None else None
+            invalid_since = _invalidity_date(response.single_extensions) if revoked is not None else None
+    except TimestampError:
+        raise
+    except (*CERT_ERRORS, Warning) as exc:
+        raise TimestampError(f'malformed OCSP response ({type(exc).__name__})') from exc
+    return _revocation_outcome('ocsp', _name(signer), produced, revoked, reason, gen_time, {
+        'this_update': _utc_text(this_update),
+        'next_update': _utc_text(next_update) if next_update is not None else None}, invalid_since)
+
+
+def verify_crl(data: bytes, leaf: x509.Certificate, issuer: x509.Certificate,
+               gen_time: dt.datetime, window: dt.timedelta = REVOCATION_WINDOW) -> dict[str, Any]:
+    """Check a DER CRL against a token's TSA certificate and genTime.
+
+    Accepted when the issuing CA signed it (and may sign CRLs), it is a complete CRL that
+    covers end-entity certificates (no delta, indirect or reason-partitioned CRL), and
+    genTime <= thisUpdate <= genTime + window. The serial not listed passes; listed with a
+    date at or before genTime fails; listed after it passes as 'revoked-after'.
+    """
+    if len(data) > MAX_CRL_BYTES:
+        _fail('CRL exceeds size limit')
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            crl = x509.load_der_x509_crl(data)
+            if crl.issuer.public_bytes() != issuer.subject.public_bytes():
+                _fail('CRL was not issued by the TSA certificate\'s issuer')
+            usage = _extension(issuer, x509.KeyUsage)
+            if usage is not None and not usage.value.crl_sign:
+                _fail('the TSA certificate\'s issuer may not sign CRLs')
+            _verify_signature(issuer, crl.signature_algorithm_oid.dotted_string, None,
+                              crl.tbs_certlist_bytes, crl.signature, 'CRL')
+            for extension in crl.extensions:
+                if extension.oid == ExtensionOID.DELTA_CRL_INDICATOR:  # critical or not (RFC 5280: MUST be)
+                    _fail('a delta CRL lists only changes; a complete CRL is needed')
+                if extension.critical and extension.oid not in HANDLED_CRL_CRITICAL:
+                    _fail('CRL has a critical extension this verifier does not handle')
+            point = next((e.value for e in crl.extensions
+                          if e.oid == ExtensionOID.ISSUING_DISTRIBUTION_POINT), None)
+            if point is not None and (point.indirect_crl or point.only_some_reasons
+                                      or point.only_contains_ca_certs
+                                      or point.only_contains_attribute_certs):
+                _fail('CRL does not cover every reason for end-entity certificates of its issuer')
+            if point is not None and not _crl_covers(point, leaf):
+                _fail('CRL is a partition that does not cover the TSA certificate (its issuing '
+                      'distribution point is not one the certificate names)')
+            this_update, next_update = crl.last_update_utc, crl.next_update_utc
+            if next_update is not None and next_update < this_update:
+                _fail('CRL times are inconsistent')
+            _within(this_update, gen_time, window, 'CRL')
+            entry = crl.get_revoked_certificate_by_serial_number(leaf.serial_number)
+            revoked, reason, invalid_since = None, None, None
+            if entry is not None:
+                if any(e.critical for e in entry.extensions):
+                    _fail('CRL entry has a critical extension this verifier does not handle')
+                revoked = entry.revocation_date_utc
+                found = _extension(entry, x509.CRLReason)
+                reason = found.value.reason if found is not None else None
+                invalid_since = _invalidity_date(entry.extensions)
+    except TimestampError:
+        raise
+    except (*CERT_ERRORS, Warning) as exc:
+        raise TimestampError(f'malformed CRL ({type(exc).__name__})') from exc
+    return _revocation_outcome('crl', _name(issuer), this_update, revoked, reason, gen_time, {
+        'this_update': _utc_text(this_update),
+        'next_update': _utc_text(next_update) if next_update is not None else None}, invalid_since)
+
+
+def _crl_covers(point: Any, leaf: x509.Certificate) -> bool:
+    """RFC 5280 section 6.3.3 (b)(2)(i): a CRL whose issuing distribution point names a
+    distribution point covers only certificates that name the same one in their CRL
+    distribution points. Only full names (URIs) are compared; a relative name is refused."""
+    if point.relative_name is not None:
+        return False
+    if point.full_name is None:
+        return True
+    named = _extension(leaf, x509.CRLDistributionPoints)
+    if named is None:
+        return False
+    wanted = {name for name in point.full_name}
+    return any(name in wanted for dp in named.value for name in dp.full_name or ())
+
+
+def verify_token(token: bytes, digest: bytes, roots: Sequence[x509.Certificate], *,
+                 ocsp: bytes | None = None, crl: bytes | None = None,
+                 window: dt.timedelta = REVOCATION_WINDOW) -> dict[str, Any]:
+    """Verify an RFC 3161 TimeStampToken over a SHA-256 digest; return what the TSA signed.
+
+    With `ocsp` (a DER OCSPResponse) or `crl` (a DER CRL), also check that evidence about
+    the TSA certificate (see verify_ocsp, verify_crl); the result then carries `revocation`.
+    """
+    if ocsp is not None and crl is not None:
+        _fail('give one piece of revocation evidence, an OCSP response or a CRL')
+    try:
+        result, leaf, issuer = _verify_token(token, digest, roots)
+        if ocsp is not None:
+            result['revocation'] = verify_ocsp(ocsp, leaf, issuer, _gentime_of(result), window)
+        elif crl is not None:
+            result['revocation'] = verify_crl(crl, leaf, issuer, _gentime_of(result), window)
+        return result
     except CERT_ERRORS as exc:  # a certificate field failed to parse: never a pass
         raise TimestampError(f'malformed certificate data ({type(exc).__name__})') from exc
 
 
-def _verify_token(token: bytes, digest: bytes, roots: Sequence[x509.Certificate]) -> dict[str, Any]:
+def signer_certificates(token: bytes, digest: bytes,
+                        roots: Sequence[x509.Certificate]) -> tuple[x509.Certificate, x509.Certificate]:
+    """The TSA certificate of a token that verifies, and the certificate that issued it:
+    the two an OCSP request or a CRL lookup is about."""
+    try:
+        _, leaf, issuer = _verify_token(token, digest, roots)
+    except CERT_ERRORS as exc:
+        raise TimestampError(f'malformed certificate data ({type(exc).__name__})') from exc
+    return leaf, issuer
+
+
+def _gentime_of(result: dict[str, Any]) -> dt.datetime:
+    return dt.datetime.fromisoformat(result['gen_time'].replace('Z', '+00:00'))
+
+
+def _verify_token(token: bytes, digest: bytes, roots: Sequence[x509.Certificate]
+                  ) -> tuple[dict[str, Any], x509.Certificate, x509.Certificate]:
     if len(token) > MAX_TOKEN_BYTES:
         _fail('time-stamp token exceeds size limit')
     if len(digest) != 32:
@@ -536,7 +844,7 @@ def _verify_token(token: bytes, digest: bytes, roots: Sequence[x509.Certificate]
             'serial': format(info['serial'], 'x'), 'nonce': info['nonce'],
             'tsa_certificate_sha256': hashlib.sha256(leaf_der).hexdigest(),
             'tsa_key_algorithm': key_algorithm(leaf),
-            'chain': [_name(leaf), *(_name(c) for c in chain)]}
+            'chain': [_name(leaf), *(_name(c) for c in chain)]}, leaf, chain[0]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -545,13 +853,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument('--digest', required=True, help='the SHA-256 digest it must cover (hex)')
     parser.add_argument('--roots', help=f'pinned TSA roots, PEM (default: {DEFAULT_ROOTS.name})')
     parser.add_argument('--response', action='store_true', help='the file is a TimeStampResp')
+    evidence = parser.add_mutually_exclusive_group()
+    evidence.add_argument('--ocsp', help='revocation evidence: a DER OCSP response about the TSA certificate')
+    evidence.add_argument('--crl', help='revocation evidence: a DER CRL from the TSA certificate\'s issuer')
+    parser.add_argument('--window-days', type=int, default=REVOCATION_WINDOW.days,
+                        help='how long after the token the evidence may be made (default %(default)s)')
     args = parser.parse_args(argv)
     if not HEX64.match(args.digest):
         parser.error('--digest takes 64 lowercase hex characters')
+    if not 1 <= args.window_days <= 366:
+        parser.error('--window-days takes 1 to 366')
     try:
         data = Path(args.token).read_bytes()[:MAX_TOKEN_BYTES + 1]
         token = token_from_response(data) if args.response else data
-        result = verify_token(token, bytes.fromhex(args.digest), load_roots(args.roots))
+        ocsp = Path(args.ocsp).read_bytes()[:MAX_OCSP_BYTES + 1] if args.ocsp else None
+        crl = Path(args.crl).read_bytes()[:MAX_CRL_BYTES + 1] if args.crl else None
+        result = verify_token(token, bytes.fromhex(args.digest), load_roots(args.roots), ocsp=ocsp,
+                              crl=crl, window=dt.timedelta(days=args.window_days))
     except (TimestampError, OSError, ValueError) as exc:
         print(json.dumps({'status': 'FAILED', 'error': str(exc)}))
         return 1
