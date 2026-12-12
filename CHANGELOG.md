@@ -7,6 +7,12 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **`rf oversight`: run logs nobody can delete or edit unnoticed** (`termux/rf-oversight.sh`).
+  `rf oversight run --label NAME -- COMMAND` keeps a test run's, security scan's or AI
+  coding agent's whole output and records its SHA-256, size and exit code in the ledger
+  the moment it ends. `rf oversight verify` names every log that was deleted or edited,
+  failing runs first in mind, and fails if the ledger entry was rewritten to match. The
+  ledger holds a hash of the command line, never the line or the output.
 - **Kit custody: the next-key kit lives on the PC and in Google Drive, never on the
   phone** (`termux/rf-kit.sh` as `rf kit`, `tools/rf-kit.ps1` as `rf-kit`,
   docs/CONTINUITY.md "Keeping the kit off the phone").
