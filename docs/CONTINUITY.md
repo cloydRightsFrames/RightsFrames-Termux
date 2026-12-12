@@ -81,7 +81,7 @@ Losing the phone that runs the node must not lose the record.
 |---|---|---|
 | Sealed signing keys and data directory | The node, plus a backup off the phone | Rebuilding the node on a new device |
 | Key passphrase | Off the phone, in two places | Opening the sealed keys and checkpoint key |
-| Next-key kit (`rf_rotate_keys.py prepare --kit`) | Off the phone, in two places, then deleted from it | Rotating to new keys if the current ones are lost or stolen (`rotate --recovery`), without them. If the kit itself is lost, see below |
+| Next-key kit (`rf_rotate_keys.py prepare --kit`) | On the PC and in Google Drive, checked weekly (`rf-kit`, below), never on the phone | Rotating to new keys if the current ones are lost or stolen (`rotate --recovery`), without them. If the kit itself is lost, see below |
 | Checkpoint key (`checkpoint_key.pem`, sealed) | The node, plus a copy next to the key kit | Continuing to submit to witnesses without asking each one to accept a new key |
 | `rf-node-pins` branch | GitHub, every clone, every buyer's mirror | The published record itself |
 | Repository | GitHub; source in every clone | Running the node and the verifier anywhere |
@@ -90,6 +90,35 @@ After losing the node, the maintainer restores the data directory on a new devic
 and continues. If the keys may have been exposed, the maintainer rotates with the
 kit (`rotate --recovery` when the old keys are unusable). Buyers' pins, the
 time-stamps and the witnesses then show which history is genuine.
+
+## Keeping the kit off the phone
+
+Two tools move a kit between the phone and the PC over USB (adb, which the PC tool
+downloads from Google on first use), so the kit never stays on the phone and nobody has
+to remember where a copy is:
+
+| On the phone (Termux) | On the PC (PowerShell) | What happens |
+|---|---|---|
+| `rf kit send rf-kit-N` | `rf-kit save` | The phone checks that the kit opens with the key passphrase and is the one the record commits to, and puts it in its Download folder. The PC keeps it in `RightsFrames-keys`, has it put in Google Drive, downloads the Google Drive copy and compares every file byte for byte. Only then it sends the phone a receipt (the SHA-256 of every file), and only then the phone deletes its copy. |
+| `rf kit rotate` | `rf-kit send`, then `rf-kit save` | Rotation day: the PC puts the committed kit in the phone's Download folder; the phone rotates (a suite v5 node upgrades to v6), publishes with rf-daily, deletes the used kit and sends the new kit back as above. |
+| `rf kit status` | `rf-kit check` | What the phone holds; whether the PC holds the kit the public record commits to, complete and sealed. |
+| `rf kit passphrase` | | Checks a copy of the key passphrase kept off the phone, or shows it once to make one. |
+
+`rf-kit check` runs every Sunday once `rf-kit install` has set it up, and opens a
+window when something is wrong: the committed kit missing or damaged on the PC, the
+record moving to a kit the PC does not hold, a replacement of the PC's kit (a sign of
+stolen keys while there is time to rotate past it), the record not growing for 3 days
+(rf-daily stopped), or the record unreadable for 21 days. It reads only the public
+record and the kit's public keys; it recomputes the key ids and the commitment itself
+and opens no private key. If the PC copy is lost or damaged, `rf-kit send` and
+`rf-kit drive rf-kit-N` restore it from a Google Drive download that matches the
+record. A kit used in a rotation stays on the PC as a backup of the keys in force.
+
+Install on the PC (one line, then `rf-kit` works in every new window):
+
+```
+iwr https://raw.githubusercontent.com/cloydRightsFrames/RightsFrames-Termux/main/tools/rf-kit.ps1 -OutFile $env:TEMP\rf-kit.ps1; powershell -ExecutionPolicy Bypass -File $env:TEMP\rf-kit.ps1 install
+```
 
 ## If the next-key kit is lost
 

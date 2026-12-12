@@ -9,6 +9,8 @@
 #  half. The two meet in the phone's Download folder, which the PC reaches over USB
 #  with adb.
 #
+#  (rf kit ... runs the same commands.)
+#
 #    bash termux/rf-kit.sh status          the keys, the commitment, and any kit here
 #    bash termux/rf-kit.sh send rf-kit-3   check that ~/rf-kit-3 opens and is the
 #                                          committed kit, put it in Download for the PC

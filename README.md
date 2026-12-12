@@ -209,6 +209,12 @@ the owner made it ([docs/CONTINUITY.md](docs/CONTINUITY.md#if-the-next-key-kit-i
 
     python tools/rf_rotate_keys.py --data-dir /data replace-lost-kit --new-kit /media/usb/rf-kit-2
 
+On a Termux node the kit goes to a Windows PC over USB and from there to Google Drive:
+`rf kit send rf-kit-N` on the phone, `rf-kit save` on the PC (`tools/rf-kit.ps1`). The
+phone deletes its copy only after the PC has compared both copies byte for byte with
+it, and `rf-kit check` warns every week if the kit the public record commits to goes
+missing from the PC ([docs/CONTINUITY.md](docs/CONTINUITY.md#keeping-the-kit-off-the-phone)).
+
 ## Signing Keys in a Device
 
 Any signing key can stay in an HSM, KMS or other device: set
@@ -356,7 +362,7 @@ the node's menu, Disable key expiry) avoids renewals altogether.
 Every other tool is a subcommand with the node's settings, the same defaults cron uses:
 `rf verify` (ledger, anchor log and pins, read-only; or `rf verify FILE` for a bundle,
 receipt or proof), `rf receipt ENTRY_ID`, `rf proof FROM_SEQ`, `rf evidence`, `rf demo`,
-`rf check`, `rf rotate`, `rf seal`, `rf witness`, `rf repair`, `rf logs`, and the node
+`rf check`, `rf rotate`, `rf kit`, `rf seal`, `rf witness`, `rf repair`, `rf logs`, and the node
 scripts themselves as `rf sync`, `rf attest`, `rf daily` and `rf pinnacle`.
 
 Exit codes of `rf up`: 0 all good, 4 needs attention, 5 anchored and pinned on the phone

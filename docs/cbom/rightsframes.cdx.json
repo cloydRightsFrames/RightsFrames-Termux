@@ -1141,6 +1141,10 @@
             "symbol": "sha256sum"
           },
           {
+            "location": "termux/rf-kit.sh",
+            "symbol": "sha256sum"
+          },
+          {
             "location": "tools/provenance/cross_env_verify.ps1",
             "symbol": "Get-FileHash -Algorithm SHA256"
           },
@@ -1150,6 +1154,10 @@
           },
           {
             "location": "tools/rf-buyer-check.ps1",
+            "symbol": "Get-FileHash -Algorithm SHA256"
+          },
+          {
+            "location": "tools/rf-kit.ps1",
             "symbol": "Get-FileHash -Algorithm SHA256"
           },
           {
@@ -1649,5 +1657,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:ac088bb0-efce-89ec-b202-9f7ca737ddb3"
+  "serialNumber": "urn:uuid:97bd759b-d352-8efe-9f29-e763b909cb6c"
 }

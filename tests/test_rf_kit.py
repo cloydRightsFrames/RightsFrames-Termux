@@ -85,6 +85,35 @@ def _manifest(kit: Path) -> dict:
     return json.loads((kit / 'rf-next-key.json').read_text(encoding='utf-8'))
 
 
+class Background:
+    """A command running while the test acts: subprocess.run in a thread, output in a file."""
+
+    def __init__(self, cmd: list[str], env: dict, out: Path, timeout: float = 600):
+        self.out, self.returncode = out, None
+        out.write_bytes(b'')
+
+        def work():
+            with open(out, 'ab') as sink:
+                try:
+                    self.returncode = subprocess.run(cmd, env=env, stdout=sink, stderr=subprocess.STDOUT,
+                                                     stdin=subprocess.DEVNULL, timeout=timeout).returncode
+                except subprocess.TimeoutExpired:
+                    self.returncode = -9
+        self.thread = threading.Thread(target=work, daemon=True)
+        self.thread.start()
+
+    def text(self) -> str:
+        return self.out.read_bytes().decode('utf-8', 'replace')
+
+    def poll(self) -> int | None:
+        return None if self.thread.is_alive() else self.returncode
+
+    def communicate(self, timeout: float = 120) -> tuple[str, None]:
+        self.thread.join(timeout)
+        assert not self.thread.is_alive(), 'still running:\n' + self.text()
+        return self.text(), None
+
+
 # ------------------------------------------------------------- check-kit ---
 def _point(mp, base: Path) -> Path:
     base.mkdir(parents=True, exist_ok=True)
@@ -247,9 +276,9 @@ class Phone:
         return subprocess.run([BASH, str(SH), *args], env={**self.env, **env}, input=input,
                               capture_output=True, text=True, timeout=600)
 
-    def start(self, *args: str, **env) -> subprocess.Popen:
-        return subprocess.Popen([BASH, str(SH), *args], env={**self.env, **env}, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True)
+    def start(self, *args: str, **env) -> Background:
+        self.started = getattr(self, 'started', 0) + 1
+        return Background([BASH, str(SH), *args], {**self.env, **env}, self.tmp / f'phone-{self.started}.out')
 
 
 @pytest.fixture
@@ -591,22 +620,21 @@ class PC:
     def run(self, *args: str, react: dict | None = None, timeout: float = 300, **env) -> tuple[int, str]:
         """Run rf-kit; react maps a text the tool prints to what the person does then."""
         cmd = [self.shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(PS1), *args]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**self.env, **env},
-                                text=True, encoding='utf-8', errors='replace')
+        self.runs = getattr(self, 'runs', 0) + 1
+        job = Background(cmd, {**self.env, **env}, self.tmp / f'pc-{self.runs}.out', timeout=timeout)
         pending = dict(react or {})
-        lines = []
-        timer = threading.Timer(timeout, proc.kill)
-        timer.start()
-        try:
-            for line in proc.stdout:
-                lines.append(line)
-                for trigger in [t for t in pending if t in line]:
-                    pending.pop(trigger)()
-            proc.wait()
-        finally:
-            timer.cancel()
-        assert not pending, f'never printed {list(pending)}:\n' + ''.join(lines)
-        return proc.returncode, ''.join(lines)
+        while True:
+            done = job.poll() is not None or not job.thread.is_alive()
+            text = job.text()
+            for trigger in [t for t in pending if t in text]:
+                pending.pop(trigger)()
+            if done:
+                break
+            time.sleep(0.1)
+        job.thread.join()
+        text = job.text()
+        assert not pending, f'never printed {list(pending)}:\n' + text
+        return job.returncode, text
 
     def stage(self, name: str, **kit) -> dict:
         """bash termux/rf-kit.sh send NAME: the kit in Download, then its marker."""
