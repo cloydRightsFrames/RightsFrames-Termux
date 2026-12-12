@@ -47,6 +47,9 @@ python3 tools/rf_cbom.py generate
     time-stamping authorities signed. Verifying signatures made before 2036 remains
     legacy use after NIST disallows these algorithms. New tokens will need a
     post-quantum time-stamping authority.
+- **Witness cosignatures can be post-quantum.** Witnesses may cosign with ML-DSA-44 (C2SP
+  type 0x06) beside Ed25519. `--witness-pq-only` (verifier) and `--pq-only` (buyer check)
+  count only those.
 - **Deadlines.**
   - NIST deprecates Ed25519, RSA and ECDSA after 2030 and disallows them after 2035.
   - SHA-1 serves only as the name-based UUIDv5 serial number of the release SBOM. It
@@ -111,18 +114,19 @@ platform's OpenSSL, and the SBOM lists that dependency.
 | Algorithm | Standard | Use in RightsFrames | Where | NIST (IR 8547) | CNSA 2.0 |
 |---|---|---|---|---|---|
 | ECDSA P-256/P-384/P-521 (SHA-256/384/512) | FIPS 186-5, SEC 1 | Verifies RFC 3161 time-stamp tokens and TSA certificate chains signed with ECDSA. | `verifier/rf_timestamp.py` | Deprecated after 2030, disallowed after 2035 | Not approved |
-| Ed25519 | FIPS 186-5 (EdDSA), RFC 8032 | Classical half of the hybrid anchor signatures (suites v4 to v6); C2SP checkpoint and witness cosignatures (signed-note type 0x01, cosignature type 0x04); agent-gate authorization tokens and evidence-pack signatures; and verification of Ed25519-signed RFC 3161 tokens. | 16 files: `core/` 9, `tools/` 4, `verifier/` 3 | Deprecated after 2030, disallowed after 2035 | Not approved |
+| Ed25519 | FIPS 186-5 (EdDSA), RFC 8032 | Classical half of the hybrid anchor signatures (suites v4 to v6); C2SP checkpoint and witness cosignatures (signed-note type 0x01, cosignature type 0x04); agent-gate authorization tokens and evidence-pack signatures; and verification of Ed25519-signed RFC 3161 tokens. | 17 files: `core/` 9, `tools/` 4, `verifier/` 4 | Deprecated after 2030, disallowed after 2035 | Not approved |
 | RSASSA-PKCS1-v1_5 (SHA-256/384/512) | FIPS 186-5, RFC 8017 | Verifies RFC 3161 time-stamp tokens and TSA certificate chains signed by the public time-stamping authorities (RSA keys of 2048 bits or more). | `verifier/rf_timestamp.py` | Deprecated after 2030, disallowed after 2035 | Not approved |
 | AES-256-GCM | FIPS 197, NIST SP 800-38D | Encrypts sealed private keys, with the role and KDF header as associated data (core/rf_keyseal.py). | `core/rf_keyseal.py` | Approved (SP 800-38D); no transition | Approved |
 | OS CSPRNG (getrandom) | Platform (NIST SP 800-90A/B/C in FIPS-mode platforms) | Key generation seeds, AES-GCM nonces, KDF salts, API secrets, request nonces and RFC 3161 nonces, through Python secrets and os.urandom. | 7 files: `core/` 4, `tools/` 2, `verifier/` 1 | Platform-dependent | Not applicable |
 | SHA-1 | FIPS 180-4, RFC 9562 (UUIDv5) | Name-based UUIDv5 serial number of the release SBOM (tools/rf_release_sbom.py). No signature, commitment or integrity check uses SHA-1. | `tools/rf_release_sbom.py` | Retired after 2030 | Not approved |
-| SHA-256 | FIPS 180-4 | Entry hashes and the hash chain, RFC 9162 Merkle trees, anchor and key ids, RFC 3161 message imprints, C2SP checkpoint key ids, file and release digests, and SLH-DSA-SHA2 (F, PRF). | 48 files: `core/` 13, `enterprise/` 3, `provenance/` 4, `termux/` 2, `tools/` 22, `verifier/` 4 | Approved (FIPS 180-4); no transition | Not approved |
+| SHA-256 | FIPS 180-4 | Entry hashes and the hash chain, RFC 9162 Merkle trees, anchor and key ids, RFC 3161 message imprints, C2SP checkpoint key ids, file and release digests, and SLH-DSA-SHA2 (F, PRF). | 50 files: `core/` 13, `enterprise/` 3, `provenance/` 4, `termux/` 3, `tools/` 22, `verifier/` 5 | Approved (FIPS 180-4); no transition | Not approved |
 | SHA-384 | FIPS 180-4 | Message imprints and signatures inside third-party RFC 3161 tokens. | `verifier/rf_timestamp.py` | Approved (FIPS 180-4); no transition | Approved |
 | SHA-512 | FIPS 180-4 | SLH-DSA-SHA2 at categories 3 and 5 (H, T, H_msg via MGF1) and message imprints inside third-party RFC 3161 tokens. | `verifier/rf_slhdsa.py`<br>`verifier/rf_timestamp.py` | Approved (FIPS 180-4); no transition | Approved |
 | Argon2id | RFC 9106 | Derives the key that seals private signing keys from the passphrase (t=3, p=4, m=64 MiB) when the OpenSSL build provides it. | `core/rf_keyseal.py` | Not NIST-approved (RFC 9106; memory-hard password hashing) | Not applicable |
 | PBKDF2-HMAC-SHA-256 | NIST SP 800-132, RFC 8018 | Hashes API credentials at rest (310,000 iterations, 16-byte random salt, constant-time comparison) in core/rf_auth.py. | `core/rf_auth.py` | Approved (SP 800-132); no transition | Not applicable |
 | scrypt | RFC 7914 | Fallback key derivation for sealed private keys when Argon2id is unavailable. | `core/rf_keyseal.py` | Not NIST-approved (RFC 7914) | Not applicable |
 | HMAC-SHA-256 / HMAC-SHA-512 | FIPS 198-1, RFC 2104 | PRF_msg of SLH-DSA-SHA2 (FIPS 205 section 11.2). | `verifier/rf_slhdsa.py` | Approved (FIPS 198-1); no transition | Not applicable |
+| ML-DSA-44 | FIPS 204, C2SP tlog-cosignature | Post-quantum witness cosignatures (C2SP signed-note type 0x06, over the CosignedSubtree structure): the reference witness signs them; the node, the verifier and the buyer check verify them; logs may sign checkpoints with it. | `core/rf_checkpoint.py`<br>`verifier/rf_witness.py` | Approved (FIPS 204); no transition | Not approved |
 | ML-DSA-65 | FIPS 204 | Post-quantum signature of suite v5 anchors (rf.anchor.v5), inclusion receipts and consistency proofs. | `core/rf_core.py`<br>`core/rf_keys.py`<br>`tools/rf_export_evidence.py`<br>`verifier/rf_verify.py` | Approved (FIPS 204); no transition | Not approved |
 | ML-DSA-87 | FIPS 204 | Post-quantum lattice signature of suite v6 anchors (rf.anchor.v6). | `core/rf_keys.py`<br>`tools/rf_export_evidence.py`<br>`verifier/rf_verify.py` | Approved (FIPS 204); no transition | Approved |
 | SLH-DSA-SHA2-256s | FIPS 205 | Post-quantum hash-based signature of suite v6 anchors, so the record does not rest on lattices alone. | `core/rf_keys.py`<br>`tools/rf_export_evidence.py`<br>`verifier/rf_slhdsa.py`<br>`verifier/rf_verify.py` | Approved (FIPS 205); no transition | Not approved |

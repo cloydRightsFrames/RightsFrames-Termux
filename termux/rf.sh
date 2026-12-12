@@ -38,6 +38,8 @@
 #
 #  Every other tool, with the node's settings (the defaults cron uses too):
 #    rf sync|attest|daily|pinnacle [ARGS]  the node scripts, unchanged
+#    rf reclaim [--apply] [--git] [--dupes]  free storage: caches, unfinished
+#                                          downloads (rf-reclaim.sh; dry run first)
 #    rf verify                             ledger, anchor log and pins, read-only
 #    rf verify FILE [ARGS]                 a bundle, receipt or proof, offline
 #    rf receipt ENTRY_ID [OUT]             prove one entry, disclose nothing else
@@ -1146,7 +1148,7 @@ cmd_completion() {
 _rf() {
   local cur=${COMP_WORDS[COMP_CWORD]} cmd=${COMP_WORDS[1]:-}
   if ((COMP_CWORD == 1)); then
-    COMPREPLY=($(compgen -W "status up doctor install tailscale sync attest daily pinnacle verify receipt proof evidence demo check rotate kit oversight seal witness repair pin logs completion version help" -- "$cur"))
+    COMPREPLY=($(compgen -W "status up doctor install tailscale sync attest daily pinnacle reclaim verify receipt proof evidence demo check rotate kit oversight seal witness repair pin logs completion version help" -- "$cur"))
     return
   fi
   case $cmd in
@@ -1159,6 +1161,7 @@ _rf() {
     attest) COMPREPLY=($(compgen -W "--json --strict --record" -- "$cur")) ;;
     daily) COMPREPLY=($(compgen -W "run status" -- "$cur")) ;;
     pinnacle) COMPREPLY=($(compgen -W "install diagnose status pause resume uninstall --dry-run" -- "$cur")) ;;
+    reclaim) COMPREPLY=($(compgen -W "--apply --yes --git --dupes --big --help" -- "$cur")) ;;
     rotate) COMPREPLY=($(compgen -W "status prepare rotate upgrade check-kit replace-lost-kit" -- "$cur")) ;;
     kit) COMPREPLY=($(compgen -W "status send take rotate passphrase" -- "$cur")) ;;
     oversight) COMPREPLY=($(compgen -W "run verify list show" -- "$cur")) ;;
@@ -1547,6 +1550,7 @@ main() {
     attest) exec "$BASH" "$TERMUX_DIR/rf-attest.sh" "$@" ;;
     daily) exec "$BASH" "$TERMUX_DIR/rf-daily.sh" "$@" ;;
     pinnacle|heal) exec "$BASH" "$TERMUX_DIR/rf-pinnacle.sh" "$@" ;;
+    reclaim) exec "$BASH" "$TERMUX_DIR/rf-reclaim.sh" "$@" ;;
     verify)
       if (($#)) && [[ $1 != -* ]]; then
         need_python; exec "$PYTHON" "$CODE_DIR/verifier/rf_verify.py" "$@"

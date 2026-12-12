@@ -34,6 +34,38 @@ every release is an annotated tag built, reproduced and attested by
     (the next keys, a pending replacement and from when, the keys in force, nothing).
   - Runs on Windows PowerShell 5.1 and PowerShell 7; tested end to end against a real
     node, a stand-in adb and the tools rf-daily publishes with (`tests/test_rf_kit.py`).
+- **Design notes for the independent review** (`docs/DESIGN-TIMESTAMP-RENEWAL.md`,
+  `docs/DESIGN-TSA-REVOCATION.md`, `docs/DESIGN-SUITE-V7.md`):
+  - Renewing every RFC 3161 token with a post-quantum archive time-stamp (RFC 4998
+    evidence records, ML-DSA tokens per RFC 9882) before 2029. This includes where
+    post-quantum tokens can come from, and ML-DSA-44 witness cosignatures as interim
+    post-quantum time evidence.
+  - The decision to capture OCSP or CRL revocation evidence for TSA certificates when
+    tokens are fetched, and to verify it offline. It gives the reasons online checks
+    were rejected, and the acceptance rules.
+  - Suite v7 (SHA-384, the CNSA 2.0 profile): its triggers, a bridge anchor that moves
+    existing history, and the C2SP witnessing constraint.
+- **Reviewed gitleaks allowlist** (`.gitleaksignore`, `.gitleaks.toml`). The 53 historical
+  findings (51 on GitHub, 2 on the node's local branches) were each checked at their commit
+  and line: published proof JSON (public keys,
+  hashes, signatures), key file names such as `signing_key_mldsa65.pem`, a sealed-key
+  format marker in a docstring, a type annotation, and test-only dummy values. None is a
+  secret. `.gitleaks.toml` keeps every built-in rule and exempts only the
+  `generic-api-key` rule on `proofs/NNNNNNNN-NNNNNNNN.json`, so the daily proofs stop
+  adding findings while the private-key rule still scans them (gitleaks 8.25+).
+  `tests/test_secret_scan_config.py` keeps both files exact and scoped.
+- **COSE Receipts (RFC 9942)** beside the JSON receipts and proofs.
+  - `rf_export_receipt.py --cose-dir` and `rf_export_consistency.py --cose-dir` write the
+    same proofs as COSE_Sign1 receipts. The detached payload is the RFC 9162 root, the
+    proof sits in the unprotected header (vdp), and vds is 1.
+  - The node signs each anchored root once, with ML-DSA-65 or ML-DSA-87 (COSE -49/-50)
+    and Ed25519 (-19), using `tools/rf_cose_roots.py sign`. rf-daily 1.3.4 runs it after
+    each anchor; `RF_COSE_ROOTS=off` turns it off. The exporters stay read-only.
+  - Roots are signed only after the anchor log verifies and the root is recomputed. Every
+    signature and receipt is checked by the independent `verifier/rf_cose.py`, which has
+    its own strict deterministic CBOR decoder.
+  - The tree size is bound in the protected header, because RFC 9942 does not sign the
+    size inside the proof.
 - **Cryptographic inventory (CBOM)** (`tools/rf_cbom.py`, `docs/cbom/rightsframes.cdx.json`,
   `docs/CRYPTOGRAPHY-INVENTORY.md`). A CycloneDX 1.6 cryptographic bill of materials of
   the 17 algorithms RightsFrames uses, with the files and symbols where each is used, its
@@ -48,6 +80,25 @@ every release is an annotated tag built, reproduced and attested by
     date. Deprecated algorithms, and verifying old third-party time-stamps, are warnings.
   - The SBOM job checks the CBOM, validates it against the CycloneDX 1.6 schema and
     uploads it with each build.
+- **Post-quantum witness cosignatures: ML-DSA-44** (c2sp.org/tlog-cosignature, signature
+  type 0x06), alongside Ed25519 `cosignature/v1` (type 0x04). FIPS 204 with an empty
+  context, over the `CosignedSubtree` structure that also commits to the witness's name.
+  - The reference witness (`verifier/rf_witness.py`):
+    - `init` makes an ML-DSA-44 key and an Ed25519 key, and `add-key --algorithm mldsa44`
+      upgrades an existing witness.
+    - It cosigns with every key it has. It refuses ML-DSA-44 on checkpoints with extension
+      lines, as the Go reference (filippo.io/torchwood) does.
+    - It accepts ML-DSA-44 log keys.
+  - The node (`core/rf_checkpoint.py`):
+    - A witness may be configured with both keys (two `add-witness` lines, one URL).
+    - It is asked once, every returned cosignature is checked, and it counts once toward
+      the quorum.
+  - The verifier (`verifier/rf_verify.py`) accepts type 0x06 `--witness` keys and counts
+    witnesses, not keys. `--witness-pq-only` counts only ML-DSA-44 cosignatures.
+  - The buyer check (`tools/rf_buyer_check.py`):
+    - With `--pq-only`, the witness check counts when the named witnesses reach the quorum
+      with ML-DSA-44.
+    - The quantum posture then lists witness cosignatures as post-quantum.
 - **One command for the Termux node: `rf`** (`termux/rf.sh`, README "Termux Node: One
   Command"). `rf up` runs the whole day in one command: rf-sync, then rf-daily (attest,
   anchor, pin, append-only proof, RFC 3161 time-stamps, witnesses, push), then a summary
@@ -85,6 +136,20 @@ every release is an annotated tag built, reproduced and attested by
     show the same line. `rf tailscale renew` runs `tailscale up --force-reauth` on that
     socket; when Tailscale asks for the node's other settings to be restated, it runs the
     command Tailscale prints, only if that is plain flags.
+- **`rf reclaim`: free storage safely** (`termux/rf-reclaim.sh`). A full phone stops the daily
+  run, and a missed day breaks the record's run of days. It runs as a dry run by default.
+  `--apply` deletes, after one prompt (or with `--yes`), only what rebuilds itself:
+  - unfinished Ollama downloads;
+  - the apt cache and packages apt no longer needs;
+  - the pip, uv, npm, Go and Cargo caches, and tool caches under `~/.cache`;
+  - `__pycache__` folders, old Termux temp files, and ELF core dumps.
+
+  It never touches `~/.rightsframes`, the RightsFrames repository, `~/.bitcoin`, keys,
+  `~/Music`, shared storage, or another operating system's rootfs. It reports those
+  instead. `--git --apply` makes a clone shallow only when it is clean and fully pushed,
+  then verifies it with `git fsck`. `--dupes` reports duplicate files by content.
+  `tests/test_rf_reclaim.py` builds a node in a temporary folder and checks that every
+  protected file survives.
 - **Replacing a lost next-key kit** (`tools/rf_rotate_keys.py replace-lost-kit --new-kit
   NEW`; docs/EVIDENCE-BUNDLE-SPEC.md, docs/CONTINUITY.md). The keys in force sign an
   anchor whose `kit_replacement` commits to a new kit in place of the lost one. It takes

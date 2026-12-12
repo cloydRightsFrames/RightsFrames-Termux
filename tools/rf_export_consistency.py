@@ -11,6 +11,11 @@ check everything written since and move their pin forward:
     python tools/rf_export_consistency.py --data-dir /data --from-seq 3 --out since-3.json
     python verifier/rf_verify.py since-3.json --consistency --pin-anchor 3:HASH
 
+With --cose-dir DIR it also writes the proof as COSE Receipts (RFC 9942), signed over
+the later anchor's root (tools/rf_cose_roots.py): consistency-<from>-<to>.<alg>.cose,
+each checked by verifier/rf_cose.py before it is written; verify one with
+verifier/rf_cose.py --old-root <the earlier anchor's merkle_root>.
+
 --to-seq defaults to the newest anchor. Read-only: never reads a private key, refuses
 to overwrite an existing file, and refuses to emit a proof whose Merkle roots, path or
 key identities do not match the anchors.
@@ -57,6 +62,26 @@ def export_consistency(data_dir: str | os.PathLike[str], from_seq: int,
     return proof
 
 
+def export_cose(data_dir: str | os.PathLike[str], from_seq: int, out_dir: str | os.PathLike[str],
+                to_seq: int | None = None) -> list[Path]:
+    """Write COSE consistency receipts into out_dir (never over a file)."""
+    _load_consistency_module()
+    import rf_cose
+    built = rf_cose.consistency_receipts(data_dir, from_seq, to_seq)
+    first, second = built['proof']['first_anchor']['seq'], built['proof']['second_anchor']['seq']
+    folder = Path(out_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    written = []
+    for algorithm, blob in built['cose']:
+        path = folder / f'consistency-{first}-{second}.{algorithm}.cose'
+        with open(path, 'xb') as handle:
+            handle.write(blob)
+            handle.flush()
+            os.fsync(handle.fileno())
+        written.append(path)
+    return written
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description='Export an append-only consistency proof between two anchors.')
@@ -64,11 +89,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--from-seq', type=int, required=True,
                         help='earlier rf.anchor.v4, v5 or v6 anchor (the one already pinned)')
     parser.add_argument('--to-seq', type=int, help='later rf.anchor.v4, v5 or v6 anchor (default: newest)')
-    parser.add_argument('--out', required=True, help='output file (must not exist)')
+    parser.add_argument('--out', help='output file (must not exist)')
+    parser.add_argument('--cose-dir', help='also write COSE Receipts (RFC 9942) into this directory')
     args = parser.parse_args(argv)
     if not args.data_dir:
         parser.error('--data-dir or RF_DATA_DIR is required')
+    if not args.out and not args.cose_dir:
+        parser.error('--out, --cose-dir or both are required')
     try:
+        if args.cose_dir:
+            for path in export_cose(args.data_dir, args.from_seq, args.cose_dir, args.to_seq):
+                print(f'cose: {path}')
+        if not args.out:
+            return 0
         proof = export_consistency(args.data_dir, args.from_seq, args.out, args.to_seq)
     except FileExistsError:
         print(f'rf-export-consistency: refusing to overwrite {args.out}', file=sys.stderr)

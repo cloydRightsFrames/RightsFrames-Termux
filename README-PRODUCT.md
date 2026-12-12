@@ -15,7 +15,7 @@ This is a tested **candidate** implementation, not a certification or a claimed 
 
 ## Exact status
 
-Eight pure grant tests, a mocked SDK smoke test, syntax checks, and shell parsing were run in the authoring environment. Prior nine grant/ledger tests were observed passing on the user's Android device. **The new RC2 full HTTP suite has not yet been run on that device.** It will report `FULL_HTTP_PASS` only after independent v4 receipt verification and forged-proof rejection.
+Eight pure grant tests, a mocked SDK smoke test, syntax checks, and shell parsing passed in the authoring environment, and nine earlier grant and ledger tests passed on the maintainer's Android device. **As of RC2 (27 November 2026), the full HTTP acceptance suite (`tools/rf_agent_acceptance.py`) had not been run on that device.** It reports `FULL_HTTP_PASS` only after independent v4 receipt verification and forged-proof rejection, so run it on your own deployment before relying on the gate.
 
 The code does not execute arbitrary external agent tools or make a claim of independent witnessing. All production operation requires reviewed integration, privately controlled signing keys, and an approved deployment configuration.
 

@@ -206,8 +206,11 @@ def test_merkle_verify_proof_rejects_invalid_leaf_index():
 
     assert verify_proof(proof, "a" * 64) is False
 
-def test_rf_core_init_db_rolls_back_and_closes_on_failure():
+def test_rf_core_init_db_rolls_back_and_closes_on_failure(tmp_path, monkeypatch):
     from core import rf_core
+    # Never let this test reach the node's real data directory or ledger.
+    monkeypatch.setattr(rf_core, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(rf_core, "DB_PATH", tmp_path / "ledger.db")
 
     class FakeConnection:
         def __init__(self):

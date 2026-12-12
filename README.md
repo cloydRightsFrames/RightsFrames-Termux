@@ -365,6 +365,25 @@ receipt or proof), `rf receipt ENTRY_ID`, `rf proof FROM_SEQ`, `rf evidence`, `r
 `rf check`, `rf rotate`, `rf kit`, `rf seal`, `rf witness`, `rf repair`, `rf logs`, and the node
 scripts themselves as `rf sync`, `rf attest`, `rf daily` and `rf pinnacle`.
 
+`rf reclaim` (`termux/rf-reclaim.sh`) frees storage before a full phone stops the daily
+run. It runs as a dry run by default and only reports. `--apply` deletes, after one prompt,
+only what rebuilds itself:
+
+- unfinished Ollama downloads;
+- the apt cache and packages apt marks as no longer needed;
+- the pip, uv, npm, Go and Cargo caches, and tool caches under `~/.cache`;
+- `__pycache__` folders, old Termux temp files, and ELF core dumps.
+
+It never deletes or changes `~/.rightsframes`, this repository, `~/.bitcoin`, `~/.ssh`,
+`~/.gnupg`, `~/Music`, shared storage, or another operating system's rootfs. It reports
+those instead, with the large caches that may hold models you use offline. Add more
+protected folders with `RF_RECLAIM_PROTECT=dir1:dir2`.
+
+- `rf reclaim --git` lists big git clones. `--git --apply` makes a clone shallow only if
+  it is clean, has no stash, has one branch, and every commit is pushed. Its history then
+  stays on the remote, and `git fetch --unshallow` restores it.
+- `rf reclaim --dupes [DIR]` reports duplicate files by content and deletes nothing.
+
 Exit codes of `rf up`: 0 all good, 4 needs attention, 5 anchored and pinned on the phone
 but not pushed, 1 usage or setup error. `rf` and `rf doctor` exit 4 on a failure
 (`--strict`: on a warning too). Log: `~/.rightsframes/rf/rf-up.log`.
@@ -500,12 +519,17 @@ anchor hashes pinned outside the operator's infrastructure (`pins/`,
 covered by any signature until the next anchor. Anchor times come from the
 node's own clock. RFC 3161 time-stamps bound them from one side only: each shows
 its anchor existed no later than the authority's time, which rests on trusting
-DigiCert and Sectigo; revocation of their certificates is not checked, and pins
-made before time-stamping began carry only a later token. No third-party security
+DigiCert and Sectigo; revocation of their certificates is not checked yet
+([docs/DESIGN-TSA-REVOCATION.md](docs/DESIGN-TSA-REVOCATION.md)), the tokens are
+RSA or ECDSA until they are renewed with a post-quantum time-stamp
+([docs/DESIGN-TIMESTAMP-RENEWAL.md](docs/DESIGN-TIMESTAMP-RENEWAL.md)), and pins
+made before time-stamping began carry only a later token. Everything is hashed with
+SHA-256, which CNSA 2.0 does not accept; [docs/DESIGN-SUITE-V7.md](docs/DESIGN-SUITE-V7.md)
+says when and how a SHA-384 suite would be built. No third-party security
 audit has been performed yet; [docs/INDEPENDENT-REVIEW-SCOPE.md](docs/INDEPENDENT-REVIEW-SCOPE.md)
 is the statement of work for one. Changes to `main` need two approvals, but
-today those come from the maintainer's second account and one collaborator,
-so they are not an independent code review.
+the second comes from one of two reviewers who are close to the maintainer,
+so neither is an independent code review.
 
 ## License
 

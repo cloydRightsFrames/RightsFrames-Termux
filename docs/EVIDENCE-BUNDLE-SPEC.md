@@ -179,17 +179,24 @@ The node's anchor log is a C2SP transparency log, and witnesses cosign its check
   lines are `— <name> <base64(key hash || signature)>`, with key hash = SHA-256(name || 0x0A || type ||
   public key)[:4]:
   - the node's checkpoint key: name = the origin, type 0x01, Ed25519 over the note text;
-  - each witness: type 0x04, `cosignature/v1` (c2sp.org/tlog-cosignature), whose signature is the
-    8-byte big-endian time T followed by an Ed25519 signature over
-    `cosignature/v1\ntime <T>\n` || note text.
+  - each witness key (c2sp.org/tlog-cosignature), its signature being the 8-byte big-endian time T
+    followed by:
+    - type 0x06, ML-DSA-44: a FIPS 204 signature (empty context, 2420 bytes) over the
+      `CosignedSubtree` structure `"subtree/v1\n\0"` || len(name) || name || T || len(origin) ||
+      origin || 0 || S || root, the integers big-endian 64-bit and each length one byte; or
+    - type 0x04, Ed25519 `cosignature/v1`: an Ed25519 signature over `cosignature/v1\ntime <T>\n` ||
+      note text.
+
+    One witness may sign with one key of each type under its name.
   At most 64 KiB.
 - **`checkpoint_key.pub.pem`.** The checkpoint key, Ed25519 SPKI PEM. `checkpoint_key_id` =
   `ed25519:` + SHA-256(raw public key). Its verifier key is `<origin>+<key hash hex>+<base64(0x01 ||
   public key)>`.
 - **Checks.** The verifier recomputes the root from the bundle's anchors 1..S and, when the bundle
-  carries the checkpoint key (v3, or v4 with a checkpoint), checks that key's signature. With `--witness VKEY` (type 0x04 verifier keys, repeatable) it checks every
-  cosignature by those witnesses, refuses a cosignature dated more than 5 minutes in the future, and
-  requires `--witness-quorum` of them (default: all) to have cosigned; `--witness-max-age HOURS` counts
+  carries the checkpoint key (v3, or v4 with a checkpoint), checks that key's signature. With `--witness VKEY` (type 0x04 or 0x06 verifier keys, repeatable; a witness may be
+  named once per key) it checks every cosignature by those keys, refuses a cosignature dated more than
+  5 minutes in the future, and requires `--witness-quorum` witnesses (default: all named, each counted
+  once) to have cosigned. With `--witness-pq-only`, only ML-DSA-44 cosignatures count; `--witness-max-age HOURS` counts
   only recent ones. A cosignature by a named witness that does not verify fails the bundle.
   `--require-witnessed-head` requires S to equal the number of anchors; otherwise the entries after
   anchor S are reported as not covered by the witnessed checkpoint. `--checkpoint FILE` checks a checkpoint obtained
@@ -253,3 +260,57 @@ restate a replacement the proof does not show, or commit to other keys than the 
 the first anchor restates a pending replacement, its `replaces` is taken as the commitment in force. A proof whose first anchor is v4 cannot show the
 commitment in force at that time; the verifier says so, and only the bundle checks every rotation
 against its commitment.
+
+## COSE Receipts (RFC 9942)
+
+The same inclusion and consistency proofs, in the IETF's standard COSE form, so that COSE and
+SCITT (RFC 9943) tooling can check them. Each receipt is a COSE_Sign1 (CBOR tag 18) in core
+deterministic CBOR (RFC 8949 section 4.2.1):
+
+- **The protected header**, which the signature covers:
+  - `1` alg: `-49` ML-DSA-65 or `-50` ML-DSA-87 (the anchor's post-quantum key), or `-19` Ed25519.
+  - `4` kid: the RightsFrames key id as UTF-8 bytes (`mldsa65:<hex>`, `ed25519:<hex>`).
+  - `15` CWT claims:
+    - `1` iss: the node's origin, `rightsframes/anchor-log/<anchor 1 hash>`;
+    - `6` iat: the anchor's `created_at` in POSIX seconds;
+    - `7` cti: the 32-byte anchor hash.
+  - `395` vds: `1`, RFC9162_SHA256.
+  - `-65537`: the tree size, the anchor's `ledger_count`. RFC 9942 signs the root but not the
+    tree size inside the proof, and an inclusion path can yield the same root under two tree
+    sizes. RightsFrames therefore binds the size in this private-use label, and a verifier must
+    require the proof's size to equal it.
+- **The payload** is detached (`nil`). It is the anchor's `merkle_root`, which the verifier
+  recomputes from the proof. A payload carried in the receipt must equal it.
+- **The unprotected header**, `396` vdp, holds one of:
+  - `-1`: `[bstr .cbor [tree_size, leaf_index, inclusion_path]]`. The leaf is the entry's
+    32-byte `entry_hash`, and its leaf hash is SHA-256(0x00 || entry_hash), as in the JSON
+    receipt.
+  - `-2`: `[bstr .cbor [size_1, size_2, consistency_path]]`, with the second anchor's root as
+    the payload. The verifier needs the first anchor's root.
+- **The signature** is over the Sig_structure `["Signature1", protected, h'', root]`. ML-DSA
+  uses the empty context. The anchors' own ML-DSA signatures use the anchor schema as their
+  context and sign an anchor hash, not CBOR, so neither signature can be taken for the other.
+
+**Root signatures.** The signature covers the root and the protected header, not the proof.
+The node therefore signs each anchored root once (`tools/rf_cose_roots.py sign`, which the
+daily run calls after each anchor) and keeps it in `cose_roots.jsonl` in the data directory.
+The exporters (`rf_export_receipt.py --cose-dir`, `rf_export_consistency.py --cose-dir`) build
+receipts from it without a private key. Before signing a root, the node checks three things:
+- the whole anchor log verifies;
+- the root matches the one recomputed from the ledger;
+- the anchor belongs to the current key period.
+
+It checks each new signature with the independent verifier before storing it.
+
+SLH-DSA has no COSE algorithm identifier yet, so a v6 anchor's COSE receipts carry ML-DSA-87 and
+Ed25519. Its JSON receipts carry all three signatures.
+
+**Verification** (`verifier/rf_cose.py`, MIT, independent of the node) rejects:
+- any CBOR that is not deterministic;
+- an untagged receipt;
+- an unknown alg, `vds ≠ 1`, or any `crit` header;
+- a key whose type, key id or `--pin-key-id` does not match;
+- a mismatched `--origin`;
+- a malformed proof, or a leaf index at or beyond the tree size;
+- a proof size that differs from the signed size;
+- a signature that does not verify.

@@ -6,6 +6,9 @@
     python tools/rf_checkpoint.py show                 # origin, log verifier key, witnesses
     python tools/rf_checkpoint.py request [--contact WHERE]  # the witness network request
     python tools/rf_checkpoint.py add-witness --vkey VKEY --url https://witness.example/
+                                                       # once per key: a witness with an
+                                                       # ML-DSA-44 and an Ed25519 key is
+                                                       # added twice, with one URL
     python tools/rf_checkpoint.py remove-witness --name NAME
     python tools/rf_checkpoint.py quorum N
     python tools/rf_checkpoint.py submit [--out-dir DIR --have-file FILE]
@@ -57,17 +60,23 @@ def _print_status(report: dict) -> None:
             print(f'{label}: {report[key]}')
     for item in report.get('witnesses', []):
         size = item['cosigned_size']
-        print(f"witness: {item['name']} {item['url']} (last cosigned: "
+        algorithms = ' + '.join(item.get('algorithms') or ['Ed25519'])
+        print(f"witness: {item['name']} {item['url']} [{algorithms}] (last cosigned: "
               f"{'never' if size is None else f'{size} anchors'})")
     witnessed = report.get('witnessed')
     if witnessed:
-        names = ', '.join(item['name'] for item in witnessed['cosigners']) or 'no configured witness'
+        by_name: dict[str, list[str]] = {}
+        for item in witnessed['cosigners']:
+            by_name.setdefault(item['name'], []).append(item.get('algorithm', 'Ed25519'))
+        names = ', '.join(f"{name} ({' + '.join(sorted(algs))})" for name, algs in by_name.items()) \
+            or 'no configured witness'
         print(f"witnessed: anchors 1..{witnessed['size']}, cosigned by {names}")
 
 
 def _print_config(config: dict) -> None:
     if config['witnesses']:
-        print(f"witnesses: {len(config['witnesses'])}, quorum: {config['quorum']}")
+        names = list(dict.fromkeys(item['name'] for item in config['witnesses']))
+        print(f"witnesses: {len(names)} ({len(config['witnesses'])} keys), quorum: {config['quorum']}")
     else:
         print('witnesses: 0 (witnessing is off)')
 
@@ -84,7 +93,8 @@ def main(argv: list[str] | None = None) -> int:
     p_request = sub.add_parser('request', help='print the participation request for witness-network.org')
     p_request.add_argument('--contact', help='where witness operators can reach you (email or web page)')
     p_add = sub.add_parser('add-witness', help='ask this witness to cosign')
-    p_add.add_argument('--vkey', required=True, help="the witness's verifier key")
+    p_add.add_argument('--vkey', required=True,
+                       help="the witness's verifier key (ML-DSA-44 or Ed25519; add each key it has)")
     p_add.add_argument('--url', required=True, help="the witness's submission URL prefix")
     p_remove = sub.add_parser('remove-witness', help='stop asking a witness')
     p_remove.add_argument('--name', required=True)

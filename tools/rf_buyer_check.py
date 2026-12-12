@@ -59,9 +59,11 @@ that:
            SHA-256 hashing every proof rests on, and the classical signatures (RSA or
            ECDSA, Ed25519) of time-stamps, checkpoints and witness cosignatures
 
-With --pq-only, only post-quantum evidence counts: the time-stamp and witness checks,
-which rest on classical signatures alone, are still run and shown, and can still fail
-the check, but never count as a pass, and the verdict's summary leaves them out.
+With --pq-only, only post-quantum evidence counts. The time-stamp check, which rests on
+classical signatures, is still run and shown, and can still fail the check, but never
+counts as a pass. The witness check counts only when the witnesses you name reach the
+quorum with ML-DSA-44 cosignatures (c2sp.org/tlog-cosignature, type 0x06); with Ed25519
+cosignatures alone it is shown and not counted, like the time-stamps.
 
 and writes rf-buyer-report.html and rf-buyer-report.json (into .rf-buyer-check/ by
 default). No ledger entry is needed or disclosed. On Windows, tools/rf-buyer-check.ps1
@@ -876,7 +878,8 @@ def check_witnesses(git: Git, witness, files: dict[str, str], pins: list[dict[st
         problems.append(f'pin(s) {_span(disagree)} disagree with the anchor log the witnesses cosigned: '
                         'the node published one history here and had witnesses cosign another')
     results: dict[int, dict[str, Any]] = {}
-    need = len(trusted) if quorum is None else quorum
+    # A witness may be named with an ML-DSA-44 and an Ed25519 key: it counts once.
+    need = len(dict.fromkeys(key['name'] for key in trusted)) if quorum is None else quorum
     if not problems and sizes:
         for size in sizes:
             try:
@@ -897,9 +900,13 @@ def check_witnesses(git: Git, witness, files: dict[str, str], pins: list[dict[st
 
     newest_size = sizes[-1]
     newest = results[newest_size]
-    cosigners = [{'name': c['name'], 'cosigned_at': _utc(c['timestamp'])} for c in newest['cosigners']]
+    cosigners = [{'name': c['name'], 'cosigned_at': _utc(c['timestamp']), 'algorithms': c['algorithms'],
+                  'post_quantum': c['post_quantum']} for c in newest['cosigners']]
+    pq_count = sum(1 for c in cosigners if c['post_quantum'])
     record.update({'witnessed_size': newest_size, 'witness_checkpoints': len(sizes),
                    'witness_cosigners': cosigners, 'witness_quorum': need if trusted else 0,
+                   'witness_pq_cosigners': pq_count,
+                   'witness_pq_quorum_met': bool(trusted) and pq_count >= need,
                    'witness_unchecked': newest['untrusted_cosigners']})
     details, warnings = [], []
     newest_pin = pins[-1]['seq'] if pins else 0
@@ -913,7 +920,7 @@ def check_witnesses(git: Git, witness, files: dict[str, str], pins: list[dict[st
                        'witnesses vouch for their place in the history, the pins do not')
     covered = f'{len(sizes)} checkpoint(s) agree with the pins; the newest covers anchors #1 to #{newest_size}'
     if trusted:
-        names = ', '.join(f'{c["name"]} ({c["cosigned_at"]})' for c in cosigners)
+        names = ', '.join(f'{c["name"]} ({" + ".join(c["algorithms"])}, {c["cosigned_at"]})' for c in cosigners)
         summary = (f'{covered}, cosigned by {names}: {len(cosigners)} of the {len(trusted)} witness(es) '
                    f'you named, {need} required')
         if newest['untrusted_cosigners']:
@@ -1045,11 +1052,24 @@ def check_posture(pins: list[dict[str, Any]], verified: dict[tuple[int, int], di
                      'note': 'A quantum computer could forge these tokens. Tokens published before one '
                              'exists stay fixed in the branch history, which --since checks.'})
     if record.get('witnessed_size'):
-        rows.append({'evidence': 'Anchor-log checkpoints and witness cosignatures',
-                     'short': 'checkpoints and witness cosignatures (Ed25519)',
-                     'algorithms': 'Ed25519 (C2SP signed note, cosignature/v1)', 'quantum_safe': False,
-                     'note': 'A quantum computer could forge cosignatures, and with them show someone '
-                             'a different history.'})
+        algorithms = sorted({alg for c in record.get('witness_cosigners') or [] for alg in c['algorithms']})
+        if record.get('witness_pq_quorum_met'):
+            rows.append({'evidence': 'Anchor-log checkpoints and witness cosignatures',
+                         'short': f'witness cosignatures ({" + ".join(algorithms)})',
+                         'algorithms': ', '.join({'ML-DSA-44': 'ML-DSA-44 (C2SP signed note, subtree/v1)',
+                                                  'Ed25519': 'Ed25519 (C2SP signed note, cosignature/v1)'}[a]
+                                                 for a in algorithms),
+                         'quantum_safe': True,
+                         'note': f'{record["witness_pq_cosigners"]} of the witnesses you named cosigned with '
+                                 'ML-DSA-44, enough for the quorum: showing someone a different history '
+                                 'would take forging post-quantum signatures.'})
+        else:
+            rows.append({'evidence': 'Anchor-log checkpoints and witness cosignatures',
+                         'short': 'checkpoints and witness cosignatures (Ed25519)',
+                         'algorithms': 'Ed25519 (C2SP signed note, cosignature/v1)', 'quantum_safe': False,
+                         'note': 'A quantum computer could forge cosignatures, and with them show someone '
+                                 'a different history. Witnesses with ML-DSA-44 keys (type 0x06) remove '
+                                 'this: name them with --witness.'})
     record['signature_suites'] = suites
     record['posture'] = [{k: v for k, v in row.items() if k != 'short'} for row in rows]
     if not suites:
@@ -1071,6 +1091,10 @@ def apply_pq_only(report: Report, record: dict[str, Any]) -> None:
     rests_on = {'timestamps': ('time-stamps', ', '.join(tsa) or 'RSA or ECDSA'),
                 'witnesses': ('witness cosignatures', 'Ed25519')}
     for check in report.checks:
+        if check['name'] == 'witnesses' and record.get('witness_pq_quorum_met') and check['status'] in ('pass', 'warn'):
+            check['summary'] = (f'counted (--pq-only: {record["witness_pq_cosigners"]} witness(es) you named '
+                                f'cosigned with ML-DSA-44, post-quantum): {check["summary"]}')
+            continue
         if check['name'] in CLASSICAL_CHECKS and check['status'] in ('pass', 'warn'):
             what, algorithms = rests_on[check['name']]
             check['status'] = 'info'
@@ -1118,8 +1142,14 @@ def headline(record: dict[str, Any], verdict: str, checks: list[dict[str, Any]],
                          f'witness{"" if count == 1 else "es"} you named.')
         if pq_only:
             stamps = ''
-            witnessed = (' Post-quantum evidence only (--pq-only): time-stamps and witness '
-                         'cosignatures are not counted.')
+            if record.get('witness_pq_quorum_met'):
+                count = record['witness_pq_cosigners']
+                witnessed = (f' Witnessed through anchor #{record["witnessed_size"]} by {count} '
+                             f'witness{"" if count == 1 else "es"} you named, with ML-DSA-44 cosignatures. '
+                             'Post-quantum evidence only (--pq-only): time-stamps are not counted.')
+            else:
+                witnessed = (' Post-quantum evidence only (--pq-only): time-stamps and witness '
+                             'cosignatures are not counted.')
         return (f'{record["longest_run"]} consecutive append-only proofs verify '
                 f'(anchors #{record["run_first_anchor"]} to #{record["run_last_anchor"]}, signed on '
                 f'{days} day{"" if days == 1 else "s"}{stamps}), {_suites_text(record)}, '
@@ -1237,16 +1267,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--tsa-roots', help='pinned time-stamping authority roots, PEM '
                         '(default: verifier/tsa-roots.pem)')
     parser.add_argument('--witness', action='append', default=[], metavar='VKEY',
-                        help='verifier key of a witness you trust (repeat for each); the newest '
-                        'published checkpoint must carry its cosignature')
+                        help='verifier key of a witness you trust, ML-DSA-44 or Ed25519 (repeat for '
+                        'each key); the newest published checkpoint must carry its cosignature')
     parser.add_argument('--witness-quorum', type=int, metavar='N',
                         help='how many of the --witness witnesses must have cosigned (default: all)')
     parser.add_argument('--max-age-hours', type=float, metavar='H',
                         help='fail unless the newest signed anchor, and the newest anchor an '
                         'independent authority time-stamped, are at most H hours old')
     parser.add_argument('--pq-only', action='store_true',
-                        help='count only post-quantum evidence: time-stamps and witness cosignatures, '
-                        'which rest on classical signatures, are shown but can only fail the check')
+                        help='count only post-quantum evidence: time-stamps, and Ed25519-only witness '
+                        'cosignatures, are shown but can only fail the check; ML-DSA-44 witness '
+                        'cosignatures that reach the quorum count')
     parser.add_argument('--known-kit-replacements', metavar='SEQS|none',
                         help='the lost-kit replacements you know the owner made, as anchor numbers '
                         '(comma-separated), or none: any other replacement fails the check')
@@ -1260,8 +1291,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.since is not None and not re.fullmatch(r'[0-9a-fA-F]{7,64}', args.since):
         parser.error('--since takes a commit id (7 to 64 hex characters)')
-    if args.witness_quorum is not None and not 1 <= args.witness_quorum <= len(args.witness):
-        parser.error('--witness-quorum must be between 1 and the number of --witness keys')
+    named = len({text.partition('+')[0] for text in args.witness})
+    if args.witness_quorum is not None and not 1 <= args.witness_quorum <= named:
+        parser.error('--witness-quorum must be between 1 and the number of witnesses named with --witness')
     if args.max_age_hours is not None and not (math.isfinite(args.max_age_hours)
                                                and 0 < args.max_age_hours <= MAX_AGE_LIMIT):
         parser.error(f'--max-age-hours takes a number of hours above 0 and at most {MAX_AGE_LIMIT}')

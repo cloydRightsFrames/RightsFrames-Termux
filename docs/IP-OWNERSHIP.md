@@ -31,12 +31,22 @@ Commit counts are those GitHub lists for `main` on 2026-12-04: 121 commits from
 | Account | Kind | Commits | Basis |
 |---|---|---|---|
 | `cloydRightsFrames` | owner | 60 | The owner's primary GitHub account. |
-| `JessicaGypsy` | owner | 5 | The owner's account, confirmed by the owner on 2026-12-04. Used for the pull requests opened from the owner's Claude Code sessions (#134 to #137). |
-| `charlieloydrightsframes2027` | owner | 1 | The owner's account, under the owner's name. |
-| `dependabot[bot]` | automation | 50 | GitHub Dependabot: dependency version and hash updates, merged by the owner. These change version numbers and hashes, not original expression. |
+| `JessicaGypsy` | contributor | 5 | Used by a reviewer who is not the owner, to review, approve and merge at the owner's request; see Signed assignments below. Four of its commits (#134 to #137, 2026-12-03 and 04) were made by the owner's Claude Code sessions while they were connected to GitHub through this account; the fifth is a merge of a Dependabot update (#64). |
+| `charlieloydrightsframes2027` | contributor | 1 | Used by a reviewer who is not the owner, to review, approve and merge at the owner's request; see Signed assignments below. The owner's Claude Code sessions also work through this account; what they make is the owner's. |
+| `dependabot[bot]` | automation | 50 | GitHub Dependabot: dependency version and hash updates, merged by the owner or, at his request, by a reviewer. These change version numbers and hashes, not original expression. |
 | `claude` | AI tool | (co-author) | Claude Code (Anthropic), operated by the owner. |
 | `github-advanced-security[bot]` | AI tool | (co-author) | GitHub Copilot Autofix suggestions accepted by the owner (2 commits). |
 | `web-flow` | platform | (committer) | GitHub's committer identity for merges and web edits. It authors nothing. |
+
+## Signed assignments
+
+The two `contributor` accounts above are used by reviewers who are not the owner. On
+2026-12-11 each reviewer signed, before a witness, a written confirmation and
+assignment to the owner of any right, title or interest they have or may have in the
+Project. In it they confirm that, to the best of their knowledge, they wrote and edited
+no part of the Project, and that changes appearing under their accounts which they did
+not make were made by the owner or by tools he used. The owner holds the signed
+originals; a buyer's or licensee's advisers can see them on request.
 
 Two identities have no GitHub account. They come from early work, PRs #36 to #80,
 before commits were made under the owner's GitHub accounts:

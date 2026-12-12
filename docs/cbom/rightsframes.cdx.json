@@ -390,6 +390,10 @@
             "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
           },
           {
+            "location": "verifier/rf_cose.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
             "location": "verifier/rf_timestamp.py",
             "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
           },
@@ -505,6 +509,86 @@
         {
           "name": "rightsframes:cbom:quantum-vulnerable",
           "value": "false"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ml-dsa-44",
+      "name": "ML-DSA-44",
+      "description": "Post-quantum witness cosignatures (C2SP signed-note type 0x06, over the CosignedSubtree structure): the reference witness signs them; the node, the verifier and the buyer check verify them; logs may sign checkpoints with it.",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "certificationLevel": [
+            "none"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "parameterSetIdentifier": "44",
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 2
+        },
+        "oid": "2.16.840.1.101.3.4.3.17"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "core/rf_checkpoint.py",
+            "symbol": "MLDSA44PublicKey"
+          },
+          {
+            "location": "verifier/rf_witness.py",
+            "symbol": "MLDSA44PrivateKey"
+          },
+          {
+            "location": "verifier/rf_witness.py",
+            "symbol": "MLDSA44PublicKey"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "rightsframes:cbom:standard",
+          "value": "FIPS 204, C2SP tlog-cosignature"
+        },
+        {
+          "name": "rightsframes:cbom:usage",
+          "value": "sign-verify"
+        },
+        {
+          "name": "rightsframes:cbom:role",
+          "value": "Post-quantum witness cosignatures (C2SP signed-note type 0x06, over the CosignedSubtree structure): the reference witness signs them; the node, the verifier and the buyer check verify them; logs may sign checkpoints with it."
+        },
+        {
+          "name": "rightsframes:cbom:nist-status",
+          "value": "approved (FIPS 204); no transition"
+        },
+        {
+          "name": "rightsframes:cbom:nist-deprecated-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:nist-disallowed-after",
+          "value": "none"
+        },
+        {
+          "name": "rightsframes:cbom:cnsa-2.0",
+          "value": "not approved: CNSA 2.0 requires ML-DSA-87"
+        },
+        {
+          "name": "rightsframes:cbom:quantum-vulnerable",
+          "value": "false"
+        },
+        {
+          "name": "rightsframes:cbom:note",
+          "value": "The parameter set C2SP specifies for witness cosignatures; the anchors themselves use ML-DSA-65 or ML-DSA-87."
         }
       ]
     },
@@ -1145,6 +1229,10 @@
             "symbol": "sha256sum"
           },
           {
+            "location": "termux/rf-oversight.sh",
+            "symbol": "sha256sum"
+          },
+          {
             "location": "tools/provenance/cross_env_verify.ps1",
             "symbol": "Get-FileHash -Algorithm SHA256"
           },
@@ -1231,6 +1319,10 @@
           {
             "location": "tools/verify_release_external.sh",
             "symbol": "sha256sum"
+          },
+          {
+            "location": "verifier/rf_cose.py",
+            "symbol": "hashlib.sha256"
           },
           {
             "location": "verifier/rf_slhdsa.py",
@@ -1630,6 +1722,7 @@
         "crypto/algorithm/argon2id",
         "crypto/algorithm/ecdsa",
         "crypto/algorithm/ed25519",
+        "crypto/algorithm/ml-dsa-44",
         "crypto/algorithm/ml-dsa-65",
         "crypto/algorithm/ml-dsa-87",
         "crypto/algorithm/rsassa-pkcs1-v1_5",
@@ -1657,5 +1750,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:97bd759b-d352-8efe-9f29-e763b909cb6c"
+  "serialNumber": "urn:uuid:09ae7ca1-2b62-88d5-a03b-4f388bc0765c"
 }

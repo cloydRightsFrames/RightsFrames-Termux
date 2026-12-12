@@ -28,8 +28,10 @@ def _commit(sha='a' * 40, author='cloydRightsFrames', committer='web-flow', mess
 def test_the_register_names_the_owner_accounts_and_tools():
     accounts = REGISTER['accounts']
     assert REGISTER['owner'] == 'Charlie Loyd'
-    assert {a for a, e in accounts.items() if e['kind'] == 'owner'} == {
-        'cloydRightsFrames', 'charlieloydrightsframes2027', 'JessicaGypsy'}
+    assert {a for a, e in accounts.items() if e['kind'] == 'owner'} == {'cloydRightsFrames'}
+    assert {a for a, e in accounts.items() if e['kind'] == 'contributor'} == {
+        'charlieloydrightsframes2027', 'JessicaGypsy'}
+    assert all('assignment' in accounts[a]['basis'] for a in ('charlieloydrightsframes2027', 'JessicaGypsy'))
     assert accounts['web-flow']['committer_only'] is True
     assert all(e.get('holder') == 'Charlie Loyd' for e in accounts.values() if e['kind'] != 'platform')
 
@@ -188,7 +190,7 @@ def test_every_merged_history_identity_is_documented():
     for login in REGISTER['accounts']:
         assert login in doc, login
     for login, entry in REGISTER['accounts'].items():
-        if entry['kind'] == 'owner':
+        if entry['kind'] in ('owner', 'contributor'):
             assert login in declaration, login
     for identity in ('RightsFrames.onmicrosoft.com', 'rightsframes.local'):
         assert identity in doc and identity in declaration
