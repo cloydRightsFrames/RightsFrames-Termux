@@ -285,7 +285,6 @@ take_one() {
     mv -- "$tmp" "$dst" || { rm -rf -- "$tmp"; return 1; }
   fi
   rm -rf -- "$src" "$src.to-phone"
-  TAKEN=$name
   say "took $name into ~/$name: it holds $(role_text). Its copy in Download is deleted."
 }
 
@@ -295,7 +294,6 @@ take_one() {
 declare -A TAKE_FAILED=()
 take_any() {
   local d sig
-  TAKEN=
   for d in "$SHARED"/rf-kit-*; do
     [[ -d $d && ! -e $d.to-pc ]] || continue
     if [[ -n ${1:-} ]]; then [[ ${d##*/} == "$1" ]] || continue

@@ -29,7 +29,7 @@ third party can verify offline, without trusting the operator.
 | Daily time-stamps | `tools/rf_timestamp_anchor.py` | Gets and verifies DigiCert and Sectigo tokens over each pinned anchor hash for `rf-daily` |
 | Live record check | `tools/rf_buyer_check.py`, `tools/rf-buyer-check.ps1` | Verifies the node's published daily pins, proofs, time-stamps and witness checkpoints (`rf-node-pins`), and how recent they are, and writes a report |
 | Daily record check | `.github/workflows/record-check.yml` | Runs the live record check every day on GitHub's machines and fails when the record breaks, is rewritten or goes stale |
-| Fuzz targets | `fuzz/`, `.github/workflows/fuzz.yml` | Atheris / libFuzzer runs of the verifier's parsers, of the time-stamp verifier, of both Merkle implementations, and of the reference witness with the checkpoint verifier |
+| Fuzz targets | `fuzz/`, `.github/workflows/fuzz.yml` | Atheris / libFuzzer runs of the verifier's parsers, of the time-stamp verifier and the OCSP/CRL revocation evidence it checks, of both Merkle implementations, and of the reference witness with the checkpoint verifier |
 | Release provenance | `.github/workflows/slsa-build-l3.yml`, `tools/verify_release_external.sh` | Reproducible release tarball with SLSA provenance |
 
 ## Security model

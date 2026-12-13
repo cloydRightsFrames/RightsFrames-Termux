@@ -194,9 +194,10 @@ collusion of every witness a party relies on.
   `tests/test_key_rotation.py`, `tests/test_external_signer.py`,
   `tests/test_witness.py` and `tests/test_rf_buyer_check.py`, and the C2SP test
   vectors in `tests/data/c2sp/`, written with the Go reference implementations.
-- Six coverage-guided fuzz targets (`fuzz/`): the verifier's three document parsers,
-  the time-stamp verifier, the two Merkle implementations against each other, and
-  the reference witness with the checkpoint verifier.
+- Seven coverage-guided fuzz targets (`fuzz/`): the verifier's three document parsers,
+  the time-stamp verifier, the OCSP responses and CRLs it accepts as revocation
+  evidence, the two Merkle implementations against each other, and the reference
+  witness with the checkpoint verifier.
 - The live record on the `rf-node-pins` branch, which `tools/rf_buyer_check.py`
   checks in one command.
 - [EVALUATION.md](EVALUATION.md): known limitations already acknowledged by the
