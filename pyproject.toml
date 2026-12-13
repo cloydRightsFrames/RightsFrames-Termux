@@ -1,0 +1,14 @@
+[build-system]
+requires=["setuptools>=68.0","wheel"]
+build-backend="setuptools.build_meta"
+[project]
+name="rightsframes-verify"
+version="0.5.0"
+description="Offline cryptographic verifier for RightsFrames"
+readme="README.md"
+requires-python=">=3.11"
+license={text="MIT"}
+[project.scripts]
+rightsframes-verify="verifier.rf_verify:main"
+[tool.setuptools.packages.find]
+include=["verifier*","cli*","core*","enterprise*","tools*"]
