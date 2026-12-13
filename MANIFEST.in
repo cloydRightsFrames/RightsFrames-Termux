@@ -1,0 +1,3 @@
+# The sdist carries the MIT verifier only, as the wheel does (see pyproject.toml).
+# setuptools adds tests/test*.py to every sdist by default; those are FSL-1.1-ALv2.
+prune tests

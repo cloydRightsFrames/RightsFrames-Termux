@@ -1,0 +1,50 @@
+# Threat model
+
+This page is the short version. The full model, with every check and its limits, is
+[EVALUATION.md](EVALUATION.md) ("Security model" and "Known limitations");
+[INDEPENDENT-REVIEW-SCOPE.md](INDEPENDENT-REVIEW-SCOPE.md) lists the claims an
+independent review must confirm or refute, and
+[CRYPTOGRAPHY-INVENTORY.md](CRYPTOGRAPHY-INVENTORY.md) the algorithms.
+
+```mermaid
+flowchart LR
+  E[Ledger entries<br/>SHA-256 hash chain] --> A[Anchors<br/>signed, RFC 9162 Merkle root]
+  A --> C[Anchor-log checkpoint<br/>C2SP tlog-checkpoint]
+  C --> W[Witness cosignatures]
+  A --> P[Anchor pins held<br/>outside the operator]
+  A --> T[RFC 3161 time-stamps]
+  W --> V[Independent verifier<br/>verifier/rf_verify.py]
+  P --> V
+  T --> V
+```
+
+## What the verifier detects
+
+- **Changed, removed or reordered entries.** It recomputes every entry hash and the
+  chain from content, and each anchor commits to a ledger head and Merkle root.
+- **History rewritten by someone holding the operator's data and keys**, but only
+  against an anchor pin held outside the operator (`anchor_pinned`) or witnesses
+  (`witnessed`). A bundle that is only self-consistent (`internal_only`) proves
+  nothing about history: anyone with the data directory can produce one.
+- **Different histories shown to different parties (split view).** A witness never
+  cosigns two diverging histories of one log, so everyone relying on the same
+  witnesses sees the same history. Without witnesses, pin holders find it only by
+  comparing pins.
+- **A forged anchor from breaking one signature algorithm**, a quantum computer
+  included: hybrid anchors carry Ed25519 with ML-DSA-65 (suite v5), or Ed25519,
+  ML-DSA-87 and SLH-DSA (suite v6), and every signature must verify. A move back to
+  a weaker suite fails.
+- **Hostile input to the verifier.** It fails closed; the fuzz targets in `fuzz/`
+  and the tests check that malformed evidence ends in a verification failure, not a
+  crash.
+
+## What it does not cover
+
+- Entries written after the newest anchor (reported as unanchored).
+- Whether the system that wrote an entry recorded the truth: the ledger shows
+  records were not altered afterwards, nothing more.
+- A thief holding the current keys can sign anchors until a key rotation; pins held
+  elsewhere decide which fork is genuine.
+- RFC 3161 time-stamps and Ed25519 witness cosignatures are classical signatures.
+- Witnesses are supported but not yet cosigning the live record, and no independent
+  security review has been done yet.

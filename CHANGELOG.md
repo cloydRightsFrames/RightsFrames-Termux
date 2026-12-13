@@ -7,6 +7,19 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **`pip install` for the independent verifier** (`pyproject.toml`). The distribution
+  `rightsframes-verify` holds `verifier/` only, under MIT as REUSE.toml records it, and
+  installs the `rightsframes-verify` command (`verifier/rf_verify.py`) with its one
+  dependency, `cryptography`. `tests/test_verifier_package.py` keeps it in agreement
+  with REUSE.toml and the locks, builds the wheel and runs it outside the checkout.
+- **`scripts/cut_release.sh`** tags a release as CONTRIBUTING.md describes: an annotated
+  (or signed) `v*` tag on a clean `main` equal to `origin/main`, whose checks are all
+  green and whose `pyproject.toml` version matches. It pushes only the tag.
+- **`docs/THREAT_MODEL.md`**, a one-page summary of what the verifier detects and what
+  it does not, pointing to `docs/EVALUATION.md` for the full model.
+- **Malformed JSON at the command line** (`tests/test_verifier_malformed_json.py`):
+  seeded documents of arbitrary shape, as bundle, receipt and consistency proof, must
+  fail closed with a verification error, never the internal-error catch-all.
 - **Fuzzing of revocation evidence** (`fuzz/fuzz_revocation.py`, a seventh target in
   `fuzz.yml`). OCSP responses and CRLs come from the network, so they are hostile input.
   It fails if the verifier raises anything but `TimestampError`, or accepts evidence whose
