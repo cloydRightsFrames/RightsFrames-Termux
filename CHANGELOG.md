@@ -7,6 +7,14 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **Fuzzing of revocation evidence** (`fuzz/fuzz_revocation.py`, a seventh target in
+  `fuzz.yml`). OCSP responses and CRLs come from the network, so they are hostile input.
+  It fails if the verifier raises anything but `TimestampError`, or accepts evidence whose
+  verdict differs from a genuine seed's (the fuzzer holds no CA key). Seeds are fixed
+  fixtures from a throwaway PKI (`tests/data/revocation/`, written by its `generate.py`, no
+  private keys kept), so crashes reproduce anywhere. `tests/test_tsa_revocation.py` runs
+  1,500 mutations of the same property on every platform the test suite runs on.
+  `fuzz/_der.py` holds the structure-aware DER mutator both DER targets now share.
 - **Revocation evidence for time-stamps** (`docs/DESIGN-TSA-REVOCATION.md`, item 9 of the
   independent-review plan). Until now the authorities' certificates were never checked
   for revocation. Now each new token is kept with an OCSP response or CRL showing its
@@ -245,6 +253,10 @@ every release is an annotated tag built, reproduced and attested by
 - The API container image includes `verifier/rf_slhdsa.py` and `verifier/rf_witness.py`.
 
 ### Removed
+- Code that nothing ran, tested, documented or launched: the three self-assessment
+  scripts `tools/rf_apex_gate.py`, `tools/rf_apex_nextgen_upgrade.py` and
+  `tools/rf_apex_enterprise_suite.py` (about 1,240 lines), and `core/config_validator.py`.
+  Less code for a reviewer to read and nothing that could drift out of date unnoticed.
 - `provenance/rf_automation.sh`, an early bootstrap script that nothing called. Run today, it
   would have switched to an old branch, overwritten the 762-line
   `.github/workflows/provenance-gate.yml` with a 225-line copy that grants `id-token: write`
