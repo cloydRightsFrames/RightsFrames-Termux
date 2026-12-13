@@ -1,14 +1,29 @@
+# Packaging for the independent verifier only (verifier/, MIT; see LICENSING.md).
+# The rest of the repository is FSL-1.1-ALv2 and is not part of this distribution.
+# tests/test_verifier_package.py keeps this file in agreement with REUSE.toml and
+# the hash-locked dependencies, and builds the wheel when setuptools is installed.
 [build-system]
-requires=["setuptools>=68.0","wheel"]
-build-backend="setuptools.build_meta"
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
-name="rightsframes-verify"
-version="0.5.0"
-description="Offline cryptographic verifier for RightsFrames"
-readme="README.md"
-requires-python=">=3.11"
-license={text="MIT"}
+name = "rightsframes-verify"
+version = "0.7.0.dev0"
+description = "Independent offline verifier for RightsFrames evidence bundles, receipts and consistency proofs"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["verifier/LICENSE"]
+dependencies = ["cryptography>=51.0.0"]
+
+[project.urls]
+Source = "https://github.com/cloydRightsFrames/RightsFrames-Termux"
+
 [project.scripts]
-rightsframes-verify="verifier.rf_verify:main"
-[tool.setuptools.packages.find]
-include=["verifier*","cli*","core*","enterprise*","tools*"]
+rightsframes-verify = "verifier.rf_verify:main"
+
+[tool.setuptools]
+packages = ["verifier"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+verifier = ["tsa-roots.pem"]

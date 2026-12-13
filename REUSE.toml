@@ -35,6 +35,7 @@ path = [
     "tests/tsa_stub.py",
     "tests/data/tsa/**",
     "tests/test_verifier_hostile_input.py",
+    "tests/test_verifier_malformed_json.py",
     "tests/test_evidence_verifier.py",
     "tests/test_rf_buyer_check.py",
     "fuzz/_harness.py",
