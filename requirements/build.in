@@ -1,0 +1,3 @@
+# Release builds: the sdist and wheel are built with these, without build isolation.
+build
+setuptools>=77

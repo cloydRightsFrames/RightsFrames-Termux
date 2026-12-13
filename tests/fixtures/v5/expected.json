@@ -1,0 +1,22 @@
+{
+  "suite": "v5",
+  "entries": 10,
+  "anchors": 4,
+  "pins": [
+    "1:d19974b2bf2c187de0a2ab1f04e1d944b0ebff987e67bc9ee31673e353b456b2",
+    "2:9af890e1b4a6c6feb85cd373d72ef0d87f5340fc3a17d6ceae9fe5e73cedfafb",
+    "3:b43bda945d4aa8dca7e5a846391776b72d34bf6bc38e4a43073d03f8100c1d29",
+    "4:9fc303355828fe1263d4cf4ed19616f9fdf90bc2d52b7d4b6aabfe910e5ed53e"
+  ],
+  "key_id": "ed25519:d26d542a107755544cdfbbbcc76afa6c11b5c3db6d18509e371f200b95dda95f",
+  "pq_key_id": "mldsa65:854c7fb67b460b42d7fac8205f809af8c00dd4a08803620d515b9bbf0f29fcdf",
+  "slh_key_id": null,
+  "witness_vkey": "witness.example/w1+d19acfcb+BA5hTUusD9usklbF4I3127L/XTCPBBJ2DYVVF6bx7otj",
+  "witness_name": "witness.example/w1",
+  "witnessed_through_anchor": 3,
+  "receipt_entry_id": 2,
+  "consistency": [
+    1,
+    4
+  ]
+}

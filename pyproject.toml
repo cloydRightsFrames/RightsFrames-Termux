@@ -1,0 +1,70 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rightsframes-verify"
+version = "0.1.0"
+description = "Independent offline verifier for RightsFrames evidence bundles, receipts and consistency proofs"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Charlie Loyd", email = "charlieloydrightsframes2027@gmail.com" }]
+keywords = ["transparency-log", "tamper-evident", "post-quantum", "ml-dsa", "slh-dsa", "rfc3161", "c2sp", "verifier"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Security :: Cryptography",
+]
+dependencies = ["cryptography>=51.0.0"]
+
+[project.urls]
+Homepage = "https://github.com/cloydRightsFrames/rightsframes-verify"
+Source = "https://github.com/cloydRightsFrames/rightsframes-verify"
+Issues = "https://github.com/cloydRightsFrames/rightsframes-verify/issues"
+Changelog = "https://github.com/cloydRightsFrames/rightsframes-verify/blob/main/CHANGELOG.md"
+Security = "https://github.com/cloydRightsFrames/rightsframes-verify/blob/main/SECURITY.md"
+
+[project.scripts]
+rightsframes-verify = "rightsframes_verify.rf_verify:main"
+
+[tool.setuptools]
+packages = ["rightsframes_verify"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+rightsframes_verify = ["tsa-roots.pem"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-p no:cacheprovider"
+
+[tool.ruff]
+line-length = 150
+target-version = "py311"
+extend-exclude = ["tests/data"]
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, bugbear and bandit (security) rules. S101 (assert), S603/S607
+# (subprocess with fixed argument lists) and S310 (urllib on configured witness URLs) are
+# reviewed patterns here.
+select = ["E", "F", "W", "B", "S"]
+ignore = ["S101", "S603", "S607", "S310"]
+
+[tool.ruff.lint.per-file-ignores]
+# PASSPHRASE_ENV names an environment variable; it holds no secret.
+"rightsframes_verify/rf_witness.py" = ["S105"]
+"rightsframes_verify/rf_verify.py" = ["W292"]
+"tests/**" = ["S", "B"]
+"tests/fixtures/generate.py" = ["E402"]

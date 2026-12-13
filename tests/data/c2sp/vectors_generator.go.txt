@@ -1,0 +1,203 @@
+// C2SP interop vectors for RightsFrames witnessing, produced and checked with the Go
+// reference implementations: golang.org/x/mod/sumdb/note (signed notes),
+// github.com/transparency-dev/formats (checkpoints, cosignature/v1) and
+// github.com/transparency-dev/merkle (RFC 6962 trees and consistency proofs).
+//
+//	go run . generate > vectors.json     # Go writes, Python must accept
+//	go run . verify python-output.json   # Python wrote, Go must accept
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+
+	"github.com/transparency-dev/formats/log"
+	fnote "github.com/transparency-dev/formats/note"
+	"github.com/transparency-dev/merkle/proof"
+	"github.com/transparency-dev/merkle/rfc6962"
+	"github.com/transparency-dev/merkle/testonly"
+	"golang.org/x/mod/sumdb/note"
+)
+
+const leaves = 20
+
+type consistency struct {
+	Size1 uint64   `json:"size1"`
+	Size2 uint64   `json:"size2"`
+	Proof []string `json:"proof"`
+}
+
+type vectors struct {
+	Generator   string            `json:"generator"`
+	Modules     map[string]string `json:"modules"`
+	Leaves      []string          `json:"leaves"`
+	Roots       []string          `json:"roots"`
+	Consistency []consistency     `json:"consistency"`
+	Origin      string            `json:"origin"`
+	LogSeed     string            `json:"log_seed"`
+	LogVkey     string            `json:"log_vkey"`
+	WitnessName string            `json:"witness_name"`
+	WitnessSeed string            `json:"witness_seed"`
+	WitnessVkey string            `json:"witness_vkey"`
+	Size        uint64            `json:"checkpoint_size"`
+	Text        string            `json:"checkpoint_text"`
+	Signed      string            `json:"signed_note"`
+	Cosigned    string            `json:"cosigned_note"`
+}
+
+func seed(label string) []byte { s := sha256.Sum256([]byte(label)); return s[:] }
+
+func keyHash(name string, alg byte, pub []byte) uint32 {
+	h := sha256.New()
+	h.Write([]byte(name))
+	h.Write([]byte{'\n', alg})
+	h.Write(pub)
+	s := h.Sum(nil)
+	return uint32(s[0])<<24 | uint32(s[1])<<16 | uint32(s[2])<<8 | uint32(s[3])
+}
+
+func skey(name string, alg byte, sd []byte) string {
+	pub := ed25519.NewKeyFromSeed(sd).Public().(ed25519.PublicKey)
+	return fmt.Sprintf("PRIVATE+KEY+%s+%08x+%s", name, keyHash(name, alg, pub),
+		base64.StdEncoding.EncodeToString(append([]byte{alg}, sd...)))
+}
+
+func must(err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func generate() {
+	tree := testonly.New(rfc6962.DefaultHasher)
+	v := vectors{
+		Generator: "go run . generate (scratch program; see tests/data/c2sp/README.md)",
+		Modules: map[string]string{"golang.org/x/mod": "v0.43.0",
+			"github.com/transparency-dev/formats": "v0.1.1", "github.com/transparency-dev/merkle": "v0.0.2"},
+	}
+	v.Roots = append(v.Roots, hex.EncodeToString(rfc6962.DefaultHasher.EmptyRoot()))
+	for i := 0; i < leaves; i++ {
+		leaf := seed(fmt.Sprintf("rightsframes anchor %d", i+1))
+		v.Leaves = append(v.Leaves, hex.EncodeToString(leaf))
+		tree.AppendData(leaf)
+		v.Roots = append(v.Roots, hex.EncodeToString(tree.Hash()))
+	}
+	for n := uint64(1); n <= leaves; n++ {
+		for m := uint64(1); m < n; m++ {
+			p, err := tree.ConsistencyProof(m, n)
+			must(err)
+			root1 := tree.HashAt(m)
+			root2 := tree.HashAt(n)
+			must(proof.VerifyConsistency(rfc6962.DefaultHasher, m, n, p, root1, root2))
+			c := consistency{Size1: m, Size2: n, Proof: []string{}}
+			for _, node := range p {
+				c.Proof = append(c.Proof, hex.EncodeToString(node))
+			}
+			v.Consistency = append(v.Consistency, c)
+		}
+	}
+	v.Origin = "rightsframes/anchor-log/" + v.Leaves[0]
+	logSeed, witnessSeed := seed("rightsframes test log key"), seed("rightsframes test witness key")
+	v.LogSeed, v.WitnessSeed = hex.EncodeToString(logSeed), hex.EncodeToString(witnessSeed)
+	v.WitnessName = "witness.example.org/w1"
+	logPub := ed25519.NewKeyFromSeed(logSeed).Public().(ed25519.PublicKey)
+	witnessPub := ed25519.NewKeyFromSeed(witnessSeed).Public().(ed25519.PublicKey)
+	var err error
+	v.LogVkey, err = note.NewEd25519VerifierKey(v.Origin, logPub)
+	must(err)
+	plain, err := note.NewEd25519VerifierKey(v.WitnessName, witnessPub)
+	must(err)
+	v.WitnessVkey, err = fnote.VKeyToCosignatureV1(plain)
+	must(err)
+
+	v.Size = 13
+	root := tree.HashAt(v.Size)
+	v.Text = string(log.Checkpoint{Origin: v.Origin, Size: v.Size, Hash: root}.Marshal())
+	logSigner, err := note.NewSigner(skey(v.Origin, 0x01, logSeed))
+	must(err)
+	signed, err := note.Sign(&note.Note{Text: v.Text}, logSigner)
+	must(err)
+	v.Signed = string(signed)
+	logVerifier, err := note.NewVerifier(v.LogVkey)
+	must(err)
+	n, err := note.Open(signed, note.VerifierList(logVerifier))
+	must(err)
+	witnessSigner, err := fnote.NewSignerForCosignatureV1(skey(v.WitnessName, 0x04, witnessSeed))
+	must(err)
+	cosigned, err := note.Sign(n, witnessSigner)
+	must(err)
+	v.Cosigned = string(cosigned)
+	out, err := json.MarshalIndent(v, "", " ")
+	must(err)
+	fmt.Println(string(out))
+}
+
+type pythonOutput struct {
+	LogVkey     string        `json:"log_vkey"`
+	WitnessVkey string        `json:"witness_vkey"`
+	Notes       []string      `json:"cosigned_notes"`
+	Leaves      []string      `json:"leaves"`
+	Consistency []consistency `json:"consistency"`
+}
+
+func verify(path string) {
+	data, err := os.ReadFile(path)
+	must(err)
+	var p pythonOutput
+	must(json.Unmarshal(data, &p))
+	logVerifier, err := note.NewVerifier(p.LogVkey)
+	must(err)
+	witnessVerifier, err := fnote.NewVerifierForCosignatureV1(p.WitnessVkey)
+	must(err)
+	for i, msg := range p.Notes {
+		n, err := note.Open([]byte(msg), note.VerifierList(logVerifier, witnessVerifier))
+		must(err)
+		if len(n.Sigs) != 2 || len(n.UnverifiedSigs) != 0 {
+			must(fmt.Errorf("note %d: %d verified, %d unverified signatures", i, len(n.Sigs), len(n.UnverifiedSigs)))
+		}
+		cp := &log.Checkpoint{}
+		if _, err := cp.Unmarshal([]byte(n.Text)); err != nil {
+			must(fmt.Errorf("note %d: checkpoint: %v", i, err))
+		}
+		ts, err := fnote.CoSigV1Timestamp(n.Sigs[1])
+		must(err)
+		fmt.Printf("note %d: origin %s size %d cosigned at %s: OK\n", i, cp.Origin, cp.Size, ts.UTC().Format("2006-01-02T15:04:05Z"))
+	}
+	tree := testonly.New(rfc6962.DefaultHasher)
+	for _, leaf := range p.Leaves {
+		raw, err := hex.DecodeString(leaf)
+		must(err)
+		tree.AppendData(raw)
+	}
+	for _, c := range p.Consistency {
+		var nodes [][]byte
+		for _, h := range c.Proof {
+			raw, err := hex.DecodeString(h)
+			must(err)
+			nodes = append(nodes, raw)
+		}
+		root1 := tree.HashAt(c.Size1)
+		root2 := tree.HashAt(c.Size2)
+		if err := proof.VerifyConsistency(rfc6962.DefaultHasher, c.Size1, c.Size2, nodes, root1, root2); err != nil {
+			must(fmt.Errorf("consistency %d -> %d: %v", c.Size1, c.Size2, err))
+		}
+	}
+	fmt.Printf("%d Python consistency proofs: OK\n", len(p.Consistency))
+}
+
+func main() {
+	if len(os.Args) == 2 && os.Args[1] == "generate" {
+		generate()
+	} else if len(os.Args) == 3 && os.Args[1] == "verify" {
+		verify(os.Args[2])
+	} else {
+		fmt.Fprintln(os.Stderr, "usage: go run . generate | verify FILE")
+		os.Exit(2)
+	}
+}

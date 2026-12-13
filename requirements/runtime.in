@@ -1,0 +1,2 @@
+# The verifier's one third-party dependency (pyproject.toml declares the same floor).
+cryptography>=51.0.0
