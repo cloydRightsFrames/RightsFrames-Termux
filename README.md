@@ -14,6 +14,11 @@ the ledger it signs is the previous day's ledger with entries appended.
   authority at HOST (DigiCert, Sectigo) over the anchor hash of pin S. It shows, without
   trusting the phone's clock, that the anchor existed no later than the time the
   authority signed. A published token is never changed or removed.
+- `revocation/SSSSSSSS-HOST.ocsp` (or `.crl`): evidence that the certificate the
+  authority signed token SSSSSSSS-HOST.tst with was not revoked at the token's time: an
+  OCSP response (RFC 6960) or CRL (RFC 5280) from the authority's CA, produced after the
+  token and at most 7 days later, so anyone can check it offline for good. Published
+  once, never changed or removed.
 - `checkpoints/SSSSSSSS.checkpoint`: a C2SP checkpoint (signed note) of the node's
   anchor log through anchor S, cosigned by independent witnesses. A witness cosigns only
   checkpoints that extend the ones it cosigned before, so the node cannot show anyone a
