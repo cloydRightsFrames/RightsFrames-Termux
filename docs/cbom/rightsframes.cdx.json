@@ -1145,10 +1145,6 @@
             "symbol": "hashlib.sha256"
           },
           {
-            "location": "core/config_validator.py",
-            "symbol": "hashlib.sha256"
-          },
-          {
             "location": "core/evidence/envelope.py",
             "symbol": "hashlib.sha256"
           },
@@ -1254,18 +1250,6 @@
           },
           {
             "location": "tools/rf_agent_sign.py",
-            "symbol": "hashlib.sha256"
-          },
-          {
-            "location": "tools/rf_apex_enterprise_suite.py",
-            "symbol": "hashlib.sha256"
-          },
-          {
-            "location": "tools/rf_apex_gate.py",
-            "symbol": "hashlib.sha256"
-          },
-          {
-            "location": "tools/rf_apex_nextgen_upgrade.py",
             "symbol": "hashlib.sha256"
           },
           {
@@ -1746,5 +1730,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:329793a3-f9e2-8328-a367-a6e30137691a"
+  "serialNumber": "urn:uuid:a21395f0-d226-8b46-84ea-51b4ce78c85d"
 }

@@ -626,3 +626,60 @@ def test_command_line_reports_evidence(services, tmp_path, capsys):
     assert 'evidence_new' not in capsys.readouterr().out          # off without --evidence-dir
     with pytest.raises(SystemExit):
         tool.main(args + ['--published-dir', str(tmp_path)])
+
+
+# ------------------------------------------- hostile evidence (fixed fixtures) ---
+# tests/data/revocation: one token and genuine OCSP responses and CRLs about it, from a
+# throwaway PKI (generate.py). fuzz/fuzz_revocation.py fuzzes the same property for
+# minutes; this runs a fixed sample of it everywhere the test suite runs.
+FIXTURES = ROOT / 'tests' / 'data' / 'revocation'
+FIXTURE_DIGEST = hashlib.sha256(b'rightsframes revocation evidence seed').digest()
+
+
+def _fixtures():
+    roots = ts.load_roots(str(FIXTURES / 'roots.pem'))
+    token = (FIXTURES / 'token.tst').read_bytes()
+    seeds = {f'{name}.{kind}': (kind, (FIXTURES / f'{name}.{kind}').read_bytes())
+             for name, kind in (('good', 'ocsp'), ('delegated', 'ocsp'), ('revoked-after', 'ocsp'),
+                                ('good', 'crl'), ('revoked-after', 'crl'))}
+    return roots, token, seeds
+
+
+def test_the_revocation_fixtures_verify_as_named():
+    roots, token, seeds = _fixtures()
+    for name, (kind, data) in seeds.items():
+        revocation = ts.verify_token(token, FIXTURE_DIGEST, roots, **{kind: data})['revocation']
+        assert revocation['kind'] == kind
+        assert revocation['status'] == ('revoked-after' if name.startswith('revoked') else 'good'), name
+
+
+def test_mutated_evidence_is_refused_cleanly_or_means_the_same():
+    """Bit flips, truncations, insertions and splices of genuine evidence: the verifier
+    raises only TimestampError, and accepts only evidence whose verdict is a genuine one."""
+    import random
+    roots, token, seeds = _fixtures()
+    genuine = {tuple(sorted(ts.verify_token(token, FIXTURE_DIGEST, roots, **{kind: data})['revocation'].items()))
+               for kind, data in seeds.values()}
+    blobs = [data for _, data in seeds.values()]
+    rng = random.Random(20261212)
+    for _ in range(1500):
+        data = bytearray(rng.choice(blobs))
+        operation = rng.randrange(4)
+        if operation == 0:
+            for _ in range(rng.randint(1, 4)):
+                data[rng.randrange(len(data))] ^= 1 << rng.randrange(8)
+        elif operation == 1:
+            del data[rng.randrange(len(data)):]
+        elif operation == 2:
+            at = rng.randrange(len(data))
+            data[at:at] = bytes(rng.randrange(256) for _ in range(rng.randint(1, 8)))
+        else:
+            other = rng.choice(blobs)
+            cut = rng.randrange(1, min(len(data), len(other)))
+            data = data[:cut] + other[cut:]
+        for kind in ('ocsp', 'crl'):
+            try:
+                result = ts.verify_token(token, FIXTURE_DIGEST, roots, **{kind: bytes(data)})
+            except ts.TimestampError:
+                continue
+            assert tuple(sorted(result['revocation'].items())) in genuine, (kind, bytes(data).hex())
