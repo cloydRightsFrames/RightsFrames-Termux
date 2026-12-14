@@ -3,8 +3,8 @@
 #
 #   uv pip compile .github/scripts/requirements-sbom.in --universal --generate-hashes \
 #     --python-version 3.12 -o .github/scripts/requirements-sbom.txt
-cyclonedx-bom==9.0.0
+cyclonedx-bom==9.0.2
 
 typing-extensions==4.16.0
 
-cyclonedx-python-lib[validation]==11.13.0
+cyclonedx-python-lib[validation]==11.14.0
