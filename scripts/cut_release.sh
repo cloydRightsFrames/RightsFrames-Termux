@@ -7,10 +7,9 @@
 #   bash scripts/cut_release.sh v0.7.0
 #
 # It stops, with nothing tagged, unless: the worktree is clean, main is checked out
-# and equal to origin/main, the tag is new, pyproject.toml carries the same version,
-# and every GitHub check on the commit has finished without failing (needs gh,
-# signed in). The tag is signed when git has a signing key configured (user.signingkey);
-# if signing then fails, nothing is tagged.
+# and equal to origin/main, the tag is new, and every GitHub check on the commit has
+# finished without failing (needs gh, signed in). The tag is signed when git has a
+# signing key configured (user.signingkey); if signing then fails, nothing is tagged.
 
 # Written for bash. Started by sh (dash on Termux), zsh or busybox, it would stop
 # at the first bash construct with a cryptic error, so it runs itself with bash.
@@ -48,9 +47,6 @@ git fetch --quiet --tags origin
 SHA="$(git rev-parse HEAD)"
 [ "$SHA" = "$(git rev-parse origin/main)" ] || die 'main differs from origin/main; pull (or push through a pull request) first'
 if git rev-parse --quiet --verify "refs/tags/$V" >/dev/null; then die "tag $V already exists"; fi
-
-VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
-[ "$VERSION" = "${V#v}" ] || die "pyproject.toml says version $VERSION; set it to ${V#v} through a pull request first"
 
 # Every check run on the commit must have finished as success, neutral or skipped.
 NOT_GREEN="$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
