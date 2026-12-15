@@ -7,14 +7,16 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
-- **`pip install` for the independent verifier** (`pyproject.toml`). The distribution
-  `rightsframes-verify` holds `verifier/` only, under MIT as REUSE.toml records it, and
-  installs the `rightsframes-verify` command (`verifier/rf_verify.py`) with its one
-  dependency, `cryptography`. `tests/test_verifier_package.py` keeps it in agreement
-  with REUSE.toml and the locks, builds the wheel and runs it outside the checkout.
+- **The independent verifier has a home of its own:**
+  [rightsframes-verify](https://github.com/cloydRightsFrames/rightsframes-verify), MIT,
+  published as `pip install rightsframes-verify` with its own CI, tests on genuine node
+  evidence, and releases by trusted publishing with build provenance. `verifier/` is an
+  exact copy of release 0.1.0; `verifier/UPSTREAM.json` records it and
+  `tests/test_verifier_upstream.py` fails if a file drifts from it. The in-repository
+  packaging (`pyproject.toml`, `MANIFEST.in`) is gone with it.
 - **`scripts/cut_release.sh`** tags a release as CONTRIBUTING.md describes: an annotated
-  (or signed) `v*` tag on a clean `main` equal to `origin/main`, whose checks are all
-  green and whose `pyproject.toml` version matches. It pushes only the tag.
+  (or signed) `v*` tag on a clean `main` equal to `origin/main` whose checks are all
+  green. It pushes only the tag.
 - **`docs/THREAT_MODEL.md`**, a one-page summary of what the verifier detects and what
   it does not, pointing to `docs/EVALUATION.md` for the full model.
 - **Malformed JSON at the command line** (`tests/test_verifier_malformed_json.py`):

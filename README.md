@@ -550,7 +550,9 @@ so neither is an independent code review.
 
 - **MIT: the independent verifier and the buyer's tools.** That is `verifier/`, the
   one-command buyer check, the release verifier, and the evidence-bundle spec. Anyone
-  can audit and run them without asking.
+  can audit and run them without asking. The verifier's own home is
+  [rightsframes-verify](https://github.com/cloydRightsFrames/rightsframes-verify)
+  (`pip install rightsframes-verify`); `verifier/` holds an exact copy of a release of it.
 - **Functional Source License 1.1 (FSL-1.1-ALv2): everything else, from v0.5.0 on.**
   You can read, run, evaluate and pilot it, and use it inside your own organisation.
   Offering it to others as a competing commercial product or service needs a

@@ -7,7 +7,7 @@ It is not legal advice.
 
 | What | License | Why |
 |---|---|---|
-| `verifier/` (independent bundle, receipt, proof and time-stamp verifiers, pinned TSA roots) | MIT | Anyone must be able to audit and run the verifier without asking us. |
+| `verifier/` (independent bundle, receipt, proof and time-stamp verifiers, pinned TSA roots; a copy of [rightsframes-verify](https://github.com/cloydRightsFrames/rightsframes-verify)) | MIT | Anyone must be able to audit and run the verifier without asking us. |
 | `tools/rf_buyer_check.py`, `tools/rf-buyer-check.ps1`, `tools/requirements-buyer-check.txt` | MIT | A buyer checks the live record without depending on our permission. |
 | `tools/verify_release_external.sh`, `docs/EXTERNAL-VERIFICATION.md` | MIT | Anyone can verify a release independently. |
 | `docs/EVIDENCE-BUNDLE-SPEC.md` | MIT | Anyone can write a second, independent verifier. |
