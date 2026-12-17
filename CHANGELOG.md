@@ -289,6 +289,16 @@ every release is an annotated tag built, reproduced and attested by
   and `attestations: write` to every job, and force-pushed it.
 
 ### Fixed
+- **`rf sync` no longer rolls back on a slow `git stash list`** (rf-sync 1.1.2). Dropping
+  its stash, it piped `git stash list` into an `awk` that quit at the match. On Termux,
+  whose awk reads line by line, git could still be writing: it died of SIGPIPE, `pipefail`
+  made that a failure and the ERR trap a rollback. A clean update was undone with exit 141,
+  and a conflict printed three "Rollback" lines instead of one "Rolled back" and exit 2.
+  awk now reads the whole list, and a failure while rolling back no longer starts another
+  rollback.
+- **`rf demo` runs where sealed keys are required.** `termux/rf.sh` exports
+  `RF_REQUIRE_SEALED_KEYS=1`, and the demo node, which keeps its keys in plain files on
+  purpose, inherited it and failed at its first ledger build. It no longer gets it.
 - **The tests ignore a live node's own settings and commands** (`tests/conftest.py`). Run on
   the node (`rf oversight run -- python -m pytest`), they inherited its `RF_*` settings: 40
   failed under `RF_REQUIRE_SEALED_KEYS`, its passphrase file, its own `rf` and `rfn` and its
