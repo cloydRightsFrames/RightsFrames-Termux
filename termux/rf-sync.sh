@@ -61,7 +61,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-readonly RF_SYNC_VERSION="1.1.1"
+readonly RF_SYNC_VERSION="1.1.2"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
@@ -175,6 +175,8 @@ acquire_lock() {
 # If anything fails while edits are stashed, put the checkout back exactly as it was.
 restore_on_error() {
   local status=$?
+  # One rollback: a failure while rolling back must not start another.
+  trap - ERR
   if [[ -n $STASH_SHA && -n $PRE_HEAD ]]; then
     g reset --quiet --hard "$PRE_HEAD" >/dev/null 2>&1 || true
     if g stash apply --index --quiet "$STASH_SHA" >/dev/null 2>&1; then
@@ -207,7 +209,9 @@ short() { printf '%s' "${1:0:10}"; }
 
 drop_stash() {
   local ref
-  ref="$(g stash list --format='%gd %H' | awk -v sha="$STASH_SHA" '$2 == sha {print $1; exit}')"
+  # awk reads the whole list. Quitting at the match can kill git mid-write (SIGPIPE, 141
+  # on Termux), which pipefail makes a failure and the ERR trap a rollback.
+  ref="$(g stash list --format='%gd %H' | awk -v sha="$STASH_SHA" '$2 == sha && ref == "" {ref = $1} END {print ref}')"
   [[ -n $ref ]] && g stash drop --quiet "$ref" >/dev/null 2>&1 || true
 }
 

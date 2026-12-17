@@ -148,6 +148,52 @@ def test_conflicting_local_edits_roll_back_exactly(world):
     assert _git(world.env, world.node, 'stash', 'list') == ''
 
 
+def _slow_stash_list(world: World) -> dict[str, str]:
+    """git whose `stash list` keeps writing after its first line, as on a slow phone with
+    a long list: a reader that quits at its match makes the later write fail (on Termux,
+    SIGPIPE and exit 141). awk reads line by line, as Termux's does; mawk, Debian's
+    default, reads whole blocks unless told -W interactive, and would hide the failure."""
+    real_git = shutil.which('git')
+    world.stub('git', 'if [[ -n ${RF_TEST_SLOW_STASH_LIST:-} && " $* " == *" stash list "* ]]; then\n'
+                      f'  {real_git} "$@" || exit\n'
+                      '  sleep 1\n'
+                      'fi\n'
+                      f'exec {real_git} "$@"\n')
+    real_awk = shutil.which('awk', path=os.environ['PATH'])
+    version = subprocess.run([real_awk, '-W', 'version'], capture_output=True, text=True)
+    interactive = '-W interactive ' if 'mawk' in version.stdout + version.stderr else ''
+    world.stub('awk', f'exec {real_awk} {interactive}"$@"\n')
+    return {'RF_TEST_SLOW_STASH_LIST': '1'}
+
+
+def test_dropping_the_stash_survives_a_slow_stash_list(world):
+    """Re-applied edits must not be rolled back because `git stash list` died of SIGPIPE."""
+    target = world.commit_upstream('upstream edit', {'tools/extra.txt': 'x\n'})
+    notes = world.node / 'notes.txt'
+    notes.write_text('line one\nline two\nlocal note\n', encoding='utf-8')
+    r = world.run(**_slow_stash_list(world))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert 'Rollback' not in r.stdout + r.stderr
+    assert world.head() == target
+    assert notes.read_text(encoding='utf-8').endswith('local note\n')
+    assert _git(world.env, world.node, 'stash', 'list') == ''
+
+
+def test_conflict_rolls_back_once_with_a_slow_stash_list(world):
+    """A conflict ends with one 'Rolled back' and exit 2, not the ERR rollback and 141."""
+    before = world.head()
+    world.commit_upstream('upstream rewrites notes', {'notes.txt': 'upstream version\n'})
+    notes = world.node / 'notes.txt'
+    notes.write_text('my local version\n', encoding='utf-8')
+    r = world.run(**_slow_stash_list(world))
+    out = r.stdout + r.stderr
+    assert r.returncode == 2, out
+    assert out.count('Rolled back') == 1 and 'Rollback' not in out, out
+    assert world.head() == before
+    assert notes.read_text(encoding='utf-8') == 'my local version\n'
+    assert _git(world.env, world.node, 'stash', 'list') == ''
+
+
 def test_untracked_file_in_the_way_changes_nothing(world):
     before = world.head()
     world.commit_upstream('adds file', {'newfile.txt': 'upstream\n'})
@@ -215,7 +261,7 @@ def test_missing_repo_and_bad_arguments(world):
     assert 'repository not found' in world.run(RF_REPO_DIR=str(world.tmp / 'nope')).stderr
     assert world.run('--bogus').returncode == 1
     assert world.run('--restart', 'bad name!').returncode == 1
-    assert 'rf-sync 1.1.1' in world.run('--version').stdout
+    assert 'rf-sync 1.1.2' in world.run('--version').stdout
     assert 'Fast-forward only' in world.run('--help').stdout
 
 
