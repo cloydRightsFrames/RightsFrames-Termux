@@ -25,6 +25,15 @@
 #                                          to the PC as above
 #    bash termux/rf-kit.sh passphrase      check your copy of the key passphrase that is
 #                                          kept off the phone (or see it once to make one)
+#    bash termux/rf-kit.sh rekey           change the key passphrase (when the old one is
+#                                          seen by anyone), right before a rotation: take
+#                                          the committed kit from the PC, make a new
+#                                          passphrase, show it once and check your copy,
+#                                          re-seal the node's keys and the kit with it,
+#                                          then rotate as above, so the new kit is sealed
+#                                          with the new passphrase. rf-kit retire on the PC
+#                                          then deletes the used kit's copies there and in
+#                                          Google Drive, which the old one opens
 #
 #  A kit leaves the phone only when its private keys open with the key passphrase
 #  and match its public keys (rf_rotate_keys.py check-kit), only sealed, and only if
@@ -71,6 +80,7 @@ SHARED="${RF_KIT_SHARED_DIR:-$HOME/storage/downloads}"
 WAIT_SECONDS="${RF_KIT_WAIT_SECONDS:-3600}"
 PUBLISH="${RF_KIT_PUBLISH:-bash $CODE_DIR/termux/rf-daily.sh}"
 SENDING="$HOME/.rightsframes/rf-kit-sending"   # the kit a rotation made, until it is off the phone
+REKEYED="$HOME/.rightsframes/rf-kit-rekeyed"   # the kit a passphrase change re-sealed, until it is used
 PYTHON="${PYTHON:-$(command -v python || command -v python3 || echo python)}"
 SEALED='BEGIN RF SEALED PRIVATE KEY'
 if [[ -z ${RF_KEY_PASSPHRASE_FILE:-} && -z ${RF_KEY_PASSPHRASE:-} \
@@ -119,7 +129,8 @@ check_kit() {
   err="$(mktemp)" || return 1
   json="$(rk check-kit --kit "$1" 2>"$err")" || rc=$?
   if [[ -z $json ]]; then
-    sed -n 's/^rf-rotate-keys: //p' "$err" | tail -n 3; rm -f -- "$err"; return 1
+    [[ -n ${QUIET_CHECK:-} ]] || sed -n 's/^rf-rotate-keys: //p' "$err" | tail -n 3
+    rm -f -- "$err"; return 1
   fi
   rm -f -- "$err"
   read -r ROLE DIGEST EFFECTIVE CHAIN_ANCHORS < <(printf '%s' "$json" | "$PYTHON" -c 'import json, sys
@@ -127,6 +138,36 @@ r = json.load(sys.stdin)
 print(r["role"].replace(" ", "-"), r["next_key_digest"], r.get("effective_at") or "-",
       (r.get("chain") or "") + "; " + (r.get("anchors") or ""))')
   if ((rc)); then say "the node's ledger does not verify ($CHAIN_ANCHORS)"; return 1; fi
+}
+# with_passphrase FILE CMD...: CMD with the key passphrase in FILE.
+with_passphrase() {
+  local saved=${RF_KEY_PASSPHRASE_FILE:-} rc=0
+  export RF_KEY_PASSPHRASE_FILE=$1; shift
+  "$@" || rc=$?
+  export RF_KEY_PASSPHRASE_FILE=$saved
+  return $rc
+}
+# printf '%s' TEXT | matches_file FILE: TEXT is the passphrase in FILE (compared in constant time).
+matches_file() {
+  "$PYTHON" -c 'import hmac, sys
+raw = open(sys.argv[1], "rb").read()
+raw = raw[:-2] if raw.endswith(b"\r\n") else raw[:-1] if raw.endswith(b"\n") else raw
+sys.exit(0 if hmac.compare_digest(sys.stdin.buffer.read(), raw) else 1)' "$1"
+}
+# show_once FILE: the passphrase in FILE on screen until Enter, then the screen is wiped.
+show_once() {
+  printf 'Press Enter to show it (Ctrl+C to stop): '
+  read -r _ || return 1
+  say ""
+  "$PYTHON" -c 'import sys
+raw = open(sys.argv[1], "rb").read()
+raw = raw[:-2] if raw.endswith(b"\r\n") else raw[:-1] if raw.endswith(b"\n") else raw
+print("    " + raw.decode("utf-8"))' "$1"
+  say ""
+  printf 'Press Enter once it is written down: the screen is then wiped. '
+  read -r _ || true
+  clear 2>/dev/null || true
+  printf '\033[3J\033[H\033[2J'
 }
 role_text() {
   case "$ROLE" in
@@ -193,6 +234,9 @@ cmd_status() {
     say "on phone ${d##*/} (${d}), commits to $(manifest_value "$d" next_key_digest | cut -c1-12)"
   done
   ((found)) || say "on phone no kit (as it should be: kits live on the PC and in Google Drive)"
+  if [[ -n ${RF_KEY_PASSPHRASE_FILE:-} && -e $RF_KEY_PASSPHRASE_FILE.new ]]; then
+    say "passphrase a change of the key passphrase did not finish: run  bash termux/rf-kit.sh rekey"
+  fi
   if [[ -d $SHARED ]]; then
     for d in "$SHARED"/rf-kit-*; do
       [[ -e $d ]] && say "Download ${d##*/}"
@@ -329,8 +373,29 @@ publish() {
   if ((rc == 0)); then say "rf-daily published it."; else say "rf-daily exit code $rc: the rotation is done, but send me its output."; fi
 }
 
+# committed_kit: KIT, the name of the committed kit in ~, taken from Download once the PC
+# sends it (rf-kit send); waits for it, and exits 3 if it does not come.
+committed_kit() {
+  local waited=0
+  KIT="$(kit_with_digest "$COMMITMENT")" || KIT=
+  if [[ -z $KIT ]]; then
+    take_any || true
+    KIT="$(kit_with_digest "$COMMITMENT")" || KIT=
+  fi
+  if [[ -z $KIT ]]; then
+    say "The committed kit is not on the phone. On the PC, run:  rf-kit send"
+    say "Waiting for it (Ctrl+C stops waiting)..."
+    while [[ -z $KIT ]] && ((waited < WAIT_SECONDS)); do
+      sleep 3; waited=$((waited + 3))
+      take_any || true
+      KIT="$(kit_with_digest "$COMMITMENT")" || KIT=
+    done
+    [[ -n $KIT ]] || { say "No kit arrived. Run this again after  rf-kit send  on the PC."; exit 3; }
+  fi
+}
+
 cmd_rotate() {
-  local yes=${1:-} kit new out rc=0 waited=0
+  local yes=${1:-} kit new out rc=0
   need_shared
   in_daily_window && stop "rf-daily runs at 03:17: run this again after 03:45"
   if [[ -f $SENDING ]]; then
@@ -356,21 +421,7 @@ cmd_rotate() {
       stop "the replacement kit can be used from $(local_time "$PENDING_EFFECTIVE") (phone time). Run this again then."
     fi
     [[ $COMMITMENT != - ]] || stop "no kit is committed, so there is none to rotate with"
-    kit="$(kit_with_digest "$COMMITMENT")" || kit=
-    if [[ -z $kit ]]; then
-      take_any || true
-      kit="$(kit_with_digest "$COMMITMENT")" || kit=
-    fi
-    if [[ -z $kit ]]; then
-      say "The committed kit is not on the phone. On the PC, run:  rf-kit send"
-      say "Waiting for it (Ctrl+C stops waiting)..."
-      while [[ -z $kit ]] && ((waited < WAIT_SECONDS)); do
-        sleep 3; waited=$((waited + 3))
-        take_any || true
-        kit="$(kit_with_digest "$COMMITMENT")" || kit=
-      done
-      [[ -n $kit ]] || { say "No kit arrived. Run this again after  rf-kit send  on the PC."; exit 3; }
-    fi
+    committed_kit; kit=$KIT
     check_kit "$HOME/$kit" || stop "~/$kit does not open (above). Nothing was rotated."
     [[ $ROLE == next ]] || stop "~/$kit holds $(role_text). Nothing was rotated."
     new="$(next_kit_name "$kit")"
@@ -394,6 +445,11 @@ cmd_rotate() {
   publish
   rm -rf -- "${HOME:?}/$kit"
   say "Deleted the used kit ~/$kit from the phone (the node holds its keys now)."
+  if [[ -f $REKEYED ]]; then
+    rm -f -- "$REKEYED"
+    say "The old passphrase still opens the copies of $kit on the PC and in Google Drive. On the PC, after"
+    say "rf-kit save, run  rf-kit retire: it deletes them, here and in Google Drive."
+  fi
   cmd_send "$new"
 }
 
@@ -407,10 +463,7 @@ cmd_passphrase() {
   IFS= read -rs typed || true
   say ""
   if [[ -n $typed ]]; then
-    if printf '%s' "$typed" | "$PYTHON" -c 'import hmac, sys
-raw = open(sys.argv[1], "rb").read()
-raw = raw[:-2] if raw.endswith(b"\r\n") else raw[:-1] if raw.endswith(b"\n") else raw
-sys.exit(0 if hmac.compare_digest(sys.stdin.buffer.read(), raw) else 1)' "$file"; then
+    if printf '%s' "$typed" | matches_file "$file"; then
       say "OK: your copy matches the key passphrase. Keep it away from the PC and Google Drive copies of the kit."
       return 0
     fi
@@ -420,19 +473,104 @@ sys.exit(0 if hmac.compare_digest(sys.stdin.buffer.read(), raw) else 1)' "$file"
   say "The key passphrase opens the kits. Without it, the kit copies on the PC and in Google Drive are"
   say "useless if this phone is lost. It is shown ONCE now: write it on paper, or save it in a password"
   say "manager, NOT next to the kit copies. Do not paste or screenshot this screen."
-  printf 'Press Enter to show it (Ctrl+C to stop): '
-  read -r _ || return 1
-  say ""
-  "$PYTHON" -c 'import sys
-raw = open(sys.argv[1], "rb").read()
-raw = raw[:-2] if raw.endswith(b"\r\n") else raw[:-1] if raw.endswith(b"\n") else raw
-print("    " + raw.decode("utf-8"))' "$file"
-  say ""
-  printf 'Press Enter once it is written down: the screen is then wiped. '
-  read -r _ || true
-  clear 2>/dev/null || true
-  printf '\033[3J\033[H\033[2J'
+  show_once "$file" || return 1
   say "Wiped. Now check your copy:  bash termux/rf-kit.sh passphrase"
+}
+
+# --------------------------------------------------------------------- rekey ---
+# reseal DIR: re-seal the private keys in DIR from the passphrase in use to the new one.
+reseal() {
+  local out rc=0 old=$RF_KEY_PASSPHRASE_FILE
+  out="$(cd "$CODE_DIR" && RF_KEY_PASSPHRASE_FILE="$NEW_PASSPHRASE" "$PYTHON" tools/rf_seal_keys.py \
+    --data-dir "$1" --old-passphrase-file "$old" --resume 2>&1)" || rc=$?
+  if ((rc)); then
+    RESEAL_ERROR="$(sed -n 's/^rf-seal-keys: //p' <<<"$out" | tail -n 1)"
+    [[ -n $RESEAL_ERROR ]] || RESEAL_ERROR="${out##*$'\n'}"
+  fi
+  return $rc
+}
+
+cmd_rekey() {
+  local yes=${1:-} file=${RF_KEY_PASSPHRASE_FILE:-} kit made answer typed tries ok=0 d
+  [[ -n $file && -f $file ]] || stop "this phone keeps no key passphrase file (RF_KEY_PASSPHRASE_FILE), so there is no passphrase to change"
+  NEW_PASSPHRASE="$file.new"
+  need_shared
+  in_daily_window && stop "rf-daily runs at 03:17: run this again after 03:45"
+  # The passphrase was changed and the kit re-sealed, but the rotation did not happen: do it now.
+  if [[ -f $REKEYED && ! -e $NEW_PASSPHRASE ]]; then
+    kit="$(cat "$REKEYED")"
+    if valid_name "$kit" && [[ -d $HOME/$kit ]]; then
+      say "The key passphrase is changed already, and ~/$kit re-sealed with it: rotating with $kit now."
+      cmd_rotate --yes; return
+    fi
+    rm -f -- "$REKEYED"
+  fi
+  [[ ! -f $SENDING ]] || stop "the last rotation's new kit is still on the phone: run  bash termux/rf-kit.sh rotate  first (it sends it to the PC)"
+  read_status
+  [[ $UPGRADING != True ]] || stop "an upgrade was interrupted: run the same tools/rf_rotate_keys.py upgrade command again, then this"
+  [[ $INSTALL_PENDING != True ]] || stop "a rotation was interrupted: run  bash termux/rf-kit.sh rotate  first"
+  if [[ $PENDING_SEQ != - ]]; then
+    stop "the passphrase is changed right before a rotation, and the replacement kit can be used from $(local_time "$PENDING_EFFECTIVE") (phone time). Run this again then."
+  fi
+  [[ $COMMITMENT != - ]] || stop "no kit is committed, so there is no rotation to change the passphrase with"
+  committed_kit; kit=$KIT
+  # The kit opens with the passphrase in use, or, after a change that did not finish, the new one.
+  if ! { [[ -s $NEW_PASSPHRASE ]] && QUIET_CHECK=1 with_passphrase "$NEW_PASSPHRASE" check_kit "$HOME/$kit"; }; then
+    check_kit "$HOME/$kit" || stop "~/$kit does not open (above). Nothing was changed."
+  fi
+  [[ $ROLE == next ]] || stop "~/$kit holds $(role_text). Nothing was changed."
+  made="$(next_kit_name "$kit")"
+  if [[ $yes != --yes ]]; then
+    say "This makes a new key passphrase and re-seals the node's keys and $kit with it: the old"
+    say "passphrase opens nothing on this phone any more. Then it rotates the node's signing keys to"
+    say "the keys in $kit, in public and for good, and makes $made, sealed with the new passphrase."
+    printf 'Type yes to go on: '
+    answer=; IFS= read -r answer || true
+    [[ $answer == yes ]] || stop "nothing was changed"
+  fi
+  if [[ -s $NEW_PASSPHRASE ]]; then
+    say "A new passphrase was made already, by a change that did not finish: it is the same one."
+  else
+    "$PYTHON" -c 'import secrets
+letters = "abcdefghjkmnpqrstuvwxyz23456789"
+print("-".join("".join(secrets.choice(letters) for _ in range(5)) for _ in range(6)))' > "$NEW_PASSPHRASE.tmp" \
+      && chmod 600 "$NEW_PASSPHRASE.tmp" && mv -f -- "$NEW_PASSPHRASE.tmp" "$NEW_PASSPHRASE" \
+      || { rm -f -- "$NEW_PASSPHRASE.tmp" "$NEW_PASSPHRASE"; stop "could not write $NEW_PASSPHRASE. Nothing was changed."; }
+  fi
+  say "The NEW key passphrase is shown once now: write it on paper, or save it in a password manager,"
+  say "NOT on this phone and NOT next to the kit copies. Do not paste or screenshot this screen."
+  for tries in 1 2 3; do
+    show_once "$NEW_PASSPHRASE" || stop "the passphrase was not changed. Run this again: it shows the same new one."
+    say "Type the new passphrase from your copy, then press Enter (it is not shown):"
+    printf '> '
+    typed=; IFS= read -rs typed || true
+    say ""
+    if printf '%s' "$typed" | matches_file "$NEW_PASSPHRASE"; then ok=1; break; fi
+    ((tries < 3)) && say "NO MATCH (dashes, letters and digits count): it is shown again."
+  done
+  ((ok)) || stop "your copy did not match: the passphrase was not changed. Run this again: it shows the same new one."
+  say "OK: your copy matches."
+  mkdir -p -- "${REKEYED%/*}" && printf '%s\n' "$kit" > "$REKEYED"
+  say "Re-sealing the node's keys with the new passphrase..."
+  reseal "$DATA_DIR" || stop "the node's keys could not be re-sealed ($RESEAL_ERROR). Run this again now: it finishes the change."
+  for d in "$HOME"/rf-kit-*; do
+    [[ -f $d/rf-next-key.json ]] && valid_name "${d##*/}" || continue
+    say "Re-sealing ~/${d##*/} with the new passphrase..."
+    if ! reseal "$d"; then
+      rm -f -- "$d/anchors.lock"
+      [[ ${d##*/} != "$kit" ]] || stop "~/$kit could not be re-sealed ($RESEAL_ERROR). Run this again now: it finishes the change."
+      say "~/${d##*/} could not be re-sealed ($RESEAL_ERROR): it is not needed for the rotation; delete it."
+      continue
+    fi
+    rm -f -- "$d/anchors.lock"
+  done
+  QUIET_CHECK=1 with_passphrase "$NEW_PASSPHRASE" check_kit "$HOME/$kit" \
+    || stop "~/$kit does not open with the new passphrase after re-sealing. Send me this output."
+  mv -f -- "$NEW_PASSPHRASE" "$file" || stop "could not put the new passphrase in $file. Run this again now: it finishes the change."
+  say "The key passphrase is changed: the node's keys and ~/$kit open with the new one only."
+  say "Destroy your copy of the OLD passphrase. It still opens the copies of $kit on the PC and in"
+  say "Google Drive, until the rotation below and rf-kit retire on the PC."
+  cmd_rotate --yes
 }
 
 usage() { sed -n '/^#    bash termux/,/^#$/p' "${BASH_SOURCE[0]}" | sed 's/^#//'; }
@@ -443,5 +581,6 @@ case "${1:-}" in
   take) cmd_take "${2:-}" ;;
   rotate) cmd_rotate "${2:-}" ;;
   passphrase) cmd_passphrase ;;
+  rekey) cmd_rekey "${2:-}" ;;
   *) usage; exit 1 ;;
 esac

@@ -23,6 +23,11 @@
     rf-kit drive rf-kit-N   check the Google Drive copy: download it, this compares it with
                             the copy here (and restores the copy here from it if that one
                             is missing or damaged)
+    rf-kit retire           delete the used kits, whose keys the node signs with now (the
+                            record says so), here and in Google Drive: after the key
+                            passphrase changed (bash termux/rf-kit.sh rekey), the old one
+                            still opens them. Otherwise a used kit is kept, as a backup of
+                            the keys in force
     rf-kit install          copy this tool to RightsFrames-keys\tools, make the rf-kit
                             command, and run rf-kit check every week (Task Scheduler)
     rf-kit update           replace this tool with the one on GitHub main
@@ -345,6 +350,55 @@ function Test-InForce($KitInfo, $Record) {
   if ($null -eq $Record -or -not $KitInfo.Ids.Count) { return $false }
   $ids = @($KitInfo.Ids) + @('', '', '') | Select-Object -First 3
   return ($ids -join ' ') -eq ($Record.InForce -join ' ')
+}
+
+# A kit whose keys the public record says are in force: the node holds those keys, and the kit
+# is their backup. After the key passphrase changed, the old one still opens it: then it is
+# deleted here and in Google Drive for desktop's folder, with its -old- copies, and only while
+# the kit the record commits to is here and intact. Never another kit: this goes by key ids,
+# which a kit's manifest holds and the record shows only once the kit is used.
+function Remove-UsedKits($Record) {
+  $next = @(Get-Kits | Where-Object { -not $_.Problems.Count -and $_.Digest -eq $Record.Next })
+  if (-not $next.Count) {
+    Say "STOP: the kit the public record commits to ($(Get-Short $Record.Next)) is not on this PC, so no kit is deleted. Run  rf-kit check" 'Red'
+    return 1
+  }
+  $pattern = '^rf-kit-[1-9][0-9]{0,5}(-old-[0-9]{14})?$'
+  $gd = Find-DriveFolder
+  $roots = @($Keys)
+  if ($gd) { $roots += $gd }
+  $names = @(); $failed = @()
+  foreach ($root in $roots) {
+    $where = if ($root -eq $Keys) { 'this PC' } else { 'Google Drive for desktop' }
+    foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $pattern })) {
+      $k = Read-Kit $d.FullName
+      if ($k.Problems.Count -or -not (Test-InForce $k $Record)) { continue }
+      Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue
+      if (Test-Path -LiteralPath $d.FullName) { $failed += $d.FullName; continue }
+      Say "Deleted $($d.Name) from ${where}: the node signs with its keys now (anchor #$($Record.Seq))." 'Green'
+      Write-Log "deleted the used kit $($d.Name) from $($d.FullName)"
+      $names += ($d.Name -replace '-old-[0-9]{14}$', '')
+    }
+  }
+  $names = @($names | Select-Object -Unique)
+  if ($names.Count) {
+    $state = Read-State
+    $state.drive = @($state.drive | Where-Object { $_.kit -notin $names })
+    Write-State $state
+    $list = $names -join ', '
+    if ($gd) {
+      Say "Google Drive keeps deleted folders in its Trash for 30 days: in the Google Drive page that opens, delete $list forever there." 'Yellow'
+      Open-Page 'https://drive.google.com/drive/trash'
+    } else {
+      Say "Now delete $list from Google Drive too: in the Google Drive page that opens, right-click each $list folder, click Move to trash, then open Trash and delete it forever." 'Yellow'
+      Open-Page 'https://drive.google.com/drive/my-drive'
+    }
+  } elseif (-not $failed.Count) {
+    Say "No used kit here: none holds the keys the node signs with now (anchor #$($Record.Seq))." 'Green'
+  }
+  foreach ($f in $failed) { Say "Could not delete $f (is a file in it open?): close it, then run  rf-kit retire" 'Red' }
+  if ($failed.Count) { return 1 }
+  return 0
 }
 
 # ------------------------------------------------------------------ the phone ---
@@ -903,6 +957,13 @@ function Invoke-Check {
   return 0
 }
 
+function Invoke-Retire {
+  Initialize-Keys
+  $record = Get-RecordOrStop
+  if ($null -eq $record) { return 1 }
+  return [int](@(Remove-UsedKits $record)[-1])
+}
+
 function Invoke-Install {
   Initialize-Keys
   $dir = Join-Path $Keys 'tools'
@@ -962,6 +1023,7 @@ function Show-Usage {
   Say 'rf-kit send [rf-kit-N]  put the committed kit in the phone''s Download folder (for rf-kit.sh rotate)'
   Say 'rf-kit check            is the kit the public record commits to here and intact?'
   Say 'rf-kit drive rf-kit-N   check the Google Drive copy (download it; this compares it)'
+  Say 'rf-kit retire           delete the used kits (after rf-kit.sh rekey), here and in Google Drive'
   Say 'rf-kit install          the rf-kit command and a weekly check'
   Say 'rf-kit update           the newest rf-kit from GitHub main'
 }
@@ -971,6 +1033,7 @@ switch ($Command.ToLower()) {
   'send' { $code = @(Invoke-Send $Target)[-1] }
   'check' { $code = @(Invoke-Check)[-1] }
   'drive' { $code = @(Invoke-Drive $Target)[-1] }
+  'retire' { $code = @(Invoke-Retire)[-1] }
   'install' { $code = @(Invoke-Install)[-1] }
   'update' { $code = @(Invoke-Update)[-1] }
   default { Show-Usage; $code = if ($Command -in 'help', '-h', '--help', '/?') { 0 } else { 1 } }

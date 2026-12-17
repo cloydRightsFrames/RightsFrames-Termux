@@ -12,6 +12,9 @@
     RF_KEY_PASSPHRASE_FILE=/run/secrets/new python tools/rf_seal_keys.py --data-dir /data \
         --old-passphrase-file /run/secrets/old
 
+A change of passphrase that was interrupted is finished by running it again with --resume:
+a key that opens with the new passphrase already is checked and left as it is.
+
 Every key present (Ed25519 signing_key.pem, ML-DSA-65 signing_key_mldsa65.pem, ML-DSA-87
 signing_key_mldsa87.pem, SLH-DSA signing_key_slhdsa.pem and the witness checkpoint key
 checkpoint_key.pem) is processed as one unit: every key is
@@ -116,10 +119,15 @@ def status(data_dir: Path) -> dict[str, Any]:
 
 
 def seal_keys(data_dir: Path, new_passphrase: bytes, old_passphrase: bytes | None = None,
-              kdf: str | None = None) -> list[str]:
-    """Seal every present private key under new_passphrase. Returns the roles sealed."""
+              kdf: str | None = None, resume: bool = False) -> list[str]:
+    """Seal every present private key under new_passphrase. Returns the roles sealed.
+
+    With resume, a key that opens with new_passphrase instead of old_passphrase is checked
+    and left as it is: running an interrupted change of passphrase again finishes it.
+    """
     plan: list[tuple[Path, bytes]] = []
     roles: list[str] = []
+    done: list[str] = []  # sealed under new_passphrase already: a re-key that was interrupted
     for role, private_name, public_name in KEYS:
         private_path, public_path = data_dir / private_name, data_dir / public_name
         if not private_path.exists():
@@ -133,7 +141,13 @@ def seal_keys(data_dir: Path, new_passphrase: bytes, old_passphrase: bytes | Non
                 if old_passphrase is None:
                     raise SealError(f'{private_name} is already sealed; pass --old-passphrase-file '
                                     'to change its passphrase')
-                der = rf_keyseal.unseal_der(current, old_passphrase, role)
+                try:
+                    der = rf_keyseal.unseal_der(current, old_passphrase, role)
+                except rf_keyseal.SealedKeyError:
+                    if not resume or new_passphrase == old_passphrase:
+                        raise
+                    der = rf_keyseal.unseal_der(current, new_passphrase, role)
+                    done.append(role)
                 private = rf_keys.load_private_der(der)
             else:
                 private = rf_keys.load_private_pem(current)
@@ -151,14 +165,19 @@ def seal_keys(data_dir: Path, new_passphrase: bytes, old_passphrase: bytes | Non
             raise SealError(f'{public_name} does not hold an {alg.name} public key') from None
         if _public_raw(stored_public) != _public_raw(private.public_key()):
             raise SealError(f'{private_name} does not match {public_name}; refusing to seal')
+        if role in done:
+            roles.append(role)
+            continue
         sealed = rf_keyseal.seal_der(der, new_passphrase, role, kdf)
         reopened = rf_keys.load_private_der(rf_keyseal.unseal_der(sealed, new_passphrase, role))
         if _public_raw(reopened.public_key()) != _public_raw(private.public_key()):
             raise SealError(f'{private_name}: sealed copy failed its round-trip check')
         plan.append((private_path, sealed))
         roles.append(role)
-    if not plan:
+    if not roles:
         raise SealError(f'no private signing keys found in {data_dir}')
+    if not plan:
+        return roles
     with _anchor_lock(data_dir):
         for path, sealed in plan:
             _atomic_replace(path, sealed)
@@ -170,6 +189,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--data-dir', default=os.environ.get('RF_DATA_DIR'))
     parser.add_argument('--status', action='store_true', help='report key custody and exit')
     parser.add_argument('--old-passphrase-file', help='current passphrase of already sealed keys')
+    parser.add_argument('--resume', action='store_true',
+                        help='with --old-passphrase-file: leave keys that open with the new passphrase '
+                             'already as they are (finish an interrupted change)')
     parser.add_argument('--kdf', choices=('argon2id', 'scrypt'),
                         help='default: argon2id when available, else scrypt')
     args = parser.parse_args(argv)
@@ -191,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
                if args.old_passphrase_file else None)
         if args.kdf == 'argon2id' and not rf_keyseal.argon2_available():
             raise SealError('Argon2id is not available in this cryptography/OpenSSL build')
-        roles = seal_keys(data_dir, new_passphrase, old, args.kdf)
+        roles = seal_keys(data_dir, new_passphrase, old, args.kdf, resume=args.resume)
     except (SealError, rf_keyseal.SealedKeyError, OSError, ValueError, TypeError) as exc:
         print(f'rf-seal-keys: {exc}', file=sys.stderr)
         return 1

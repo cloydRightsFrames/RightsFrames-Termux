@@ -88,7 +88,7 @@ def _manifest(kit: Path) -> dict:
 class Background:
     """A command running while the test acts: subprocess.run in a thread, output in a file."""
 
-    def __init__(self, cmd: list[str], env: dict, out: Path, timeout: float = 600):
+    def __init__(self, cmd: list[str], env: dict, out: Path, timeout: float = 600, input: str | None = None):
         self.out, self.returncode = out, None
         out.write_bytes(b'')
 
@@ -96,7 +96,9 @@ class Background:
             with open(out, 'ab') as sink:
                 try:
                     self.returncode = subprocess.run(cmd, env=env, stdout=sink, stderr=subprocess.STDOUT,
-                                                     stdin=subprocess.DEVNULL, timeout=timeout).returncode
+                                                     stdin=None if input is not None else subprocess.DEVNULL,
+                                                     input=None if input is None else input.encode(),
+                                                     timeout=timeout).returncode
                 except subprocess.TimeoutExpired:
                     self.returncode = -9
         self.thread = threading.Thread(target=work, daemon=True)
@@ -276,9 +278,10 @@ class Phone:
         return subprocess.run([BASH, str(SH), *args], env={**self.env, **env}, input=input,
                               capture_output=True, text=True, timeout=600)
 
-    def start(self, *args: str, **env) -> Background:
+    def start(self, *args: str, input: str | None = None, **env) -> Background:
         self.started = getattr(self, 'started', 0) + 1
-        return Background([BASH, str(SH), *args], {**self.env, **env}, self.tmp / f'phone-{self.started}.out')
+        return Background([BASH, str(SH), *args], {**self.env, **env}, self.tmp / f'phone-{self.started}.out',
+                          input=input)
 
 
 @pytest.fixture
@@ -419,6 +422,71 @@ def test_the_phone_checks_a_written_copy_of_the_passphrase(phone):
     assert Phone.PASSPHRASE not in result.stdout
     result = phone.sh('passphrase', input='\n\n\n')  # no copy yet: shown once, then wiped
     assert result.returncode == 0 and Phone.PASSPHRASE in result.stdout and '\033[3J' in result.stdout
+
+
+@pq
+@phone_runs
+def test_the_phone_changes_the_passphrase_right_before_a_rotation(phone):
+    kit = phone.home / 'rf-kit-1'
+    used = _manifest(kit)
+    old = phone.passphrase.read_text()
+    new_file = phone.passphrase.with_name('rf_key_passphrase.new')
+    result = phone.sh('rekey', input='no\n')
+    assert result.returncode == 1 and 'nothing was changed' in result.stdout and not new_file.exists()
+    # Three copies that do not match: nothing changes, and the next run shows the same new passphrase.
+    result = phone.sh('rekey', input='yes\n' + '\n\nnot it\n' * 3)
+    assert result.returncode == 1 and 'your copy did not match' in result.stdout, result.stdout
+    new = new_file.read_text().strip()
+    assert new_file.stat().st_mode & 0o077 == 0 and len(new) == 35
+    assert all(len(part) == 5 and part.isalnum() and part == part.lower() for part in new.split('-'))
+    assert result.stdout.count(new) == 3 and Phone.PASSPHRASE not in result.stdout
+    assert phone.passphrase.read_text() == old
+    phone.rotate_keys('check-kit', '--kit', str(kit))  # still sealed with the old passphrase
+    assert 'a change of the key passphrase did not finish' in phone.sh('status').stdout
+    # Interrupted after the node's keys were re-sealed, before the kit was.
+    seal = subprocess.run([sys.executable, 'tools/rf_seal_keys.py', '--data-dir', str(phone.data),
+                           '--old-passphrase-file', str(phone.passphrase)], cwd=ROOT, capture_output=True, text=True,
+                          env={**phone.env, 'RF_KEY_PASSPHRASE_FILE': str(new_file)})
+    assert seal.returncode == 0, seal.stderr
+
+    rekeying = phone.start('rekey', input=f'yes\n\n\n{new}\n')
+    _wait_for((phone.download / 'rf-kit-2.to-pc').exists, timeout=300, what='the rotation and rf-kit-2')
+    made = phone.home / 'rf-kit-2'
+    kept = phone.tmp / 'rf-kit-2'
+    shutil.copytree(made, kept)
+    (phone.download / 'rf-kit-2.sha256').write_text(_receipt(made))  # rf-kit save on the PC
+    out = rekeying.communicate(timeout=180)[0]
+    assert rekeying.returncode == 0, out
+    assert 'A new passphrase was made already' in out and 'OK: your copy matches.' in out
+    assert 'The key passphrase is changed' in out and 'Rotated: the node signs with suite v6 keys now' in out
+    assert 'run  rf-kit retire' in out and 'rf-kit-2 is off the phone' in out
+    assert Phone.PASSPHRASE not in out
+    assert phone.passphrase.read_text().strip() == new and not new_file.exists()
+    assert not (phone.home / '.rightsframes' / 'rf-kit-rekeyed').exists()
+    assert not list(phone.home.glob('rf-kit-*')) and sorted(os.listdir(phone.download)) == []
+    status = phone.rotate_keys('status')  # the node opens its keys with the new passphrase
+    assert status['suite'] == 'v6' and status['key_id'] == used['key_id']
+    assert status['next_key_digest'] == _manifest(kept)['next_key_digest']
+    phone.rotate_keys('check-kit', '--kit', str(kept))  # the new kit opens with the new passphrase only
+    leaked = phone.tmp / 'leaked'
+    leaked.write_text(old)
+    leaked.chmod(0o600)
+    for folder in (kept, phone.data):
+        check = subprocess.run([sys.executable, 'tools/rf_seal_keys.py', '--data-dir', str(folder),
+                                '--old-passphrase-file', str(leaked)], cwd=ROOT, capture_output=True, text=True,
+                               env={**phone.env, 'RF_KEY_PASSPHRASE_FILE': str(leaked)})
+        assert check.returncode == 1 and 'wrong key passphrase' in check.stderr, (folder, check.stderr)
+
+
+@pq
+@phone_runs
+def test_the_phone_changes_the_passphrase_only_with_a_kit_to_rotate_with(phone):
+    result = phone.sh('rekey', input='yes\n', RF_KEY_PASSPHRASE_FILE=str(phone.tmp / 'none'))
+    assert result.returncode == 1 and 'no passphrase to change' in result.stdout
+    shutil.move(str(phone.home / 'rf-kit-1'), str(phone.tmp / 'pc-copy'))  # the kit lives on the PC
+    result = phone.sh('rekey', input='yes\n', RF_KIT_WAIT_SECONDS='3')
+    assert result.returncode == 3 and 'rf-kit send' in result.stdout
+    assert not phone.passphrase.with_name('rf_key_passphrase.new').exists()
 
 
 # -------------------------------------------------------------- the PC ---
@@ -901,6 +969,49 @@ def test_the_weekly_check_raises_each_alarm(tmp_path, shell):
     state_path.write_text(json.dumps(state))
     code, out = pc.run('check')
     assert code == 0 and 'check it again with  rf-kit drive rf-kit-3' in out
+
+
+@needs_ps
+@pytest.mark.parametrize('shell', SHELLS)
+def test_the_pc_deletes_a_used_kit_here_and_in_google_drive(tmp_path, shell):
+    pc = PC(tmp_path, shell)
+    pc.drive.mkdir(parents=True)
+    drive = {'RF_KIT_DRIVE': str(pc.drive)}
+    used = fake_kit(pc.keys / 'rf-kit-2', created_at=NOW - dt.timedelta(days=30))
+    shutil.copytree(pc.keys / 'rf-kit-2', pc.keys / 'rf-kit-2-old-20261212091430')
+    shutil.copytree(pc.keys / 'rf-kit-2', pc.drive / 'rf-kit-2')
+    fake_kit(pc.keys / 'rf-kit-1', created_at=NOW - dt.timedelta(days=60))  # not the keys in force: kept
+    in_force = (used['key_id'], used['pq_key_id'], used['slh_key_id'])
+    fake_record(pc.record, used['next_key_digest'])  # no rotation yet
+    code, out = pc.run('retire', **drive)
+    assert code == 0 and 'No used kit here' in out
+    made = tmp_path / 'phone' / 'rf-kit-3'
+    nxt = fake_kit(made)
+    fake_record(pc.record, nxt['next_key_digest'], seq=12, in_force=in_force)  # rotated to rf-kit-2's keys
+    code, out = pc.run('retire', **drive)  # the next kit is not here yet: nothing is deleted
+    assert code == 1 and 'is not on this PC, so no kit is deleted' in out
+    shutil.copytree(made, pc.phone / 'rf-kit-3')
+    (pc.phone / 'rf-kit-3.to-pc').write_text(nxt['next_key_digest'] + '\n')
+    code, out = pc.run('save', react={'click Download': lambda: pc.drive_zip(pc.keys / 'rf-kit-3')}, **drive)
+    assert code == 0 and 'Deleted rf-kit-2' not in out, out  # a used kit is a backup of the keys in force
+    code, out = pc.run('check', **drive)
+    assert code == 0 and 'rf-kit-2  used: the keys the node signs with now' in out, out
+    assert sorted(os.listdir(pc.drive)) == ['rf-kit-2', 'rf-kit-3']
+    assert (pc.keys / 'rf-kit-2-old-20261212091430').exists()
+    # After the passphrase changed (rf-kit.sh rekey): the old one opens those copies.
+    code, out = pc.run('retire', **drive)
+    assert code == 0, out
+    for gone in ('rf-kit-2 from this PC', 'rf-kit-2-old-20261212091430 from this PC',
+                 'rf-kit-2 from Google Drive for desktop'):
+        assert f'Deleted {gone}: the node signs with its keys now (anchor #12)' in out
+    assert 'Trash' in out and 'delete rf-kit-2 forever' in out
+    assert sorted(p.name for p in pc.keys.iterdir() if p.is_dir()) == ['rf-kit-1', 'rf-kit-3']
+    assert sorted(os.listdir(pc.drive)) == ['rf-kit-3']
+    assert 'deleted the used kit rf-kit-2' in (pc.keys / 'rf-kit.log').read_text()
+    code, out = pc.run('retire', **drive)
+    assert code == 0 and 'No used kit here' in out
+    code, out = pc.run('check', **drive)
+    assert code == 0 and 'rf-kit-2' not in out, out
 
 
 @needs_ps

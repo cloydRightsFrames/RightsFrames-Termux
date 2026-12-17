@@ -48,7 +48,7 @@
 #    rf demo | check [ARGS]                tamper demo; buyer check of the record
 #    rf rotate|seal|witness|repair|pin [ARGS]  key rotation, key sealing,
 #                                          witnesses, anchor-log repair, pins
-#    rf kit status|send|take|rotate|passphrase  next-key kits kept OFF the phone,
+#    rf kit status|send|take|rotate|passphrase|rekey  next-key kits kept OFF the phone,
 #                                          on the PC and in Google Drive (rf-kit.sh)
 #    rf oversight run|verify|list|show     test, scan and AI-agent run logs that
 #                                          cannot be deleted or edited unnoticed
@@ -1163,7 +1163,7 @@ _rf() {
     pinnacle) COMPREPLY=($(compgen -W "install diagnose status pause resume uninstall --dry-run" -- "$cur")) ;;
     reclaim) COMPREPLY=($(compgen -W "--apply --yes --git --dupes --big --help" -- "$cur")) ;;
     rotate) COMPREPLY=($(compgen -W "status prepare rotate upgrade check-kit replace-lost-kit" -- "$cur")) ;;
-    kit) COMPREPLY=($(compgen -W "status send take rotate passphrase" -- "$cur")) ;;
+    kit) COMPREPLY=($(compgen -W "status send take rotate passphrase rekey" -- "$cur")) ;;
     oversight) COMPREPLY=($(compgen -W "run verify list show" -- "$cur")) ;;
     witness) COMPREPLY=($(compgen -W "init show request add-witness remove-witness quorum submit" -- "$cur")) ;;
     verify) COMPREPLY=($(compgen -f -- "$cur")) ;;

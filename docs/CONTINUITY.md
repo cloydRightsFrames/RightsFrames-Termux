@@ -103,6 +103,7 @@ to remember where a copy is:
 | `rf kit rotate` | `rf-kit send`, then `rf-kit save` | Rotation day: the PC puts the committed kit in the phone's Download folder; the phone rotates (a suite v5 node upgrades to v6), publishes with rf-daily, deletes the used kit and sends the new kit back as above. |
 | `rf kit status` | `rf-kit check` | What the phone holds; whether the PC holds the kit the public record commits to, complete and sealed. |
 | `rf kit passphrase` | | Checks a copy of the key passphrase kept off the phone, or shows it once to make one. |
+| `rf kit rekey` | `rf-kit send`, then `rf-kit save` and `rf-kit retire` | Changes the key passphrase when the old one may have been seen (on a screen, in a log, pasted somewhere), right before a rotation. The phone makes a new passphrase, shows it once and checks the copy you write down, re-seals the node's keys and the committed kit with it, puts it in place of the old one, then rotates as above, so the new kit is sealed with the new passphrase. `rf-kit retire` then deletes the used kit's copies on the PC and in Google Drive, which the old passphrase still opens. |
 
 `rf-kit check` runs every Sunday once `rf-kit install` has set it up, and opens a
 window when something is wrong: the committed kit missing or damaged on the PC, the
@@ -112,7 +113,15 @@ stolen keys while there is time to rotate past it), the record not growing for 3
 record and the kit's public keys; it recomputes the key ids and the commitment itself
 and opens no private key. If the PC copy is lost or damaged, `rf-kit send` and
 `rf-kit drive rf-kit-N` restore it from a Google Drive download that matches the
-record. A kit used in a rotation stays on the PC as a backup of the keys in force.
+record. A kit used in a rotation stays on the PC as a backup of the keys in force, until
+`rf-kit retire` deletes it, here and in Google Drive: after `rf kit rekey`, because the old
+passphrase still opens it. Retire goes by the key ids the record shows in force, and deletes
+nothing while the kit the record commits to is not on the PC.
+
+A change of passphrase that stops half way (the phone off, Ctrl+C) is finished by running
+`rf kit rekey` again: it shows the same new passphrase, and `tools/rf_seal_keys.py --resume`
+leaves the keys already re-sealed with it as they are. Until then `rf kit status` says so;
+if it stopped after re-sealing the node's keys, the node cannot sign until it is finished.
 
 Install on the PC (one line, then `rf-kit` works in every new window):
 
