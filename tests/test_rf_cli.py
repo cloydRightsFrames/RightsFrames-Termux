@@ -37,22 +37,33 @@ pytestmark = pytest.mark.skipif(
 CODE = ('core', 'verifier', 'tools', 'termux')
 
 
-def _recorded_executables() -> dict[str, bool]:
-    """Whether git records each tracked file of CODE as executable (empty outside a checkout).
+def _code_files() -> dict[str, bool | None] | None:
+    """The files of CODE that the test's checkout gets: those git tracks, with whether it
+    records each as executable, and new files git does not ignore (None: keep the file's own
+    mode). None outside a git checkout.
 
-    A node's own files can lose their executable bit where its checkout has
-    core.fileMode=false (cloned on shared storage, then moved), and its git does not notice.
-    Copied as they are, the test's checkout would record those modes, and `rf install`, which
-    makes its scripts executable, would then leave an edited file behind."""
-    proc = subprocess.run(['git', 'ls-files', '-s', '-z', '--', *CODE], cwd=ROOT,
-                          capture_output=True, text=True)
-    if proc.returncode != 0:
-        return {}
-    recorded = {}
-    for entry in filter(None, proc.stdout.split('\0')):
+    A node's checkout holds more than the code, and none of it may reach the test's checkout,
+    which commits all it is given: ignored files, and nested clones, which it would commit as
+    embedded repositories that rf then counts as edited files. Nor may its modes: they can lose
+    their executable bit where the checkout has core.fileMode=false (cloned on shared storage,
+    then moved), and `rf install`, which makes its scripts executable, would then leave an
+    edited file behind."""
+    tracked = subprocess.run(['git', 'ls-files', '-s', '-z', '--', *CODE], cwd=ROOT,
+                             capture_output=True, text=True)
+    new = subprocess.run(['git', 'ls-files', '-z', '--others', '--exclude-standard', '--', *CODE],
+                         cwd=ROOT, capture_output=True, text=True)
+    if tracked.returncode != 0 or new.returncode != 0:
+        return None
+    files: dict[str, bool | None] = {}
+    for entry in filter(None, tracked.stdout.split('\0')):
         meta, rel = entry.split('\t', 1)
-        recorded[rel] = meta.split(' ', 1)[0] == '100755'
-    return recorded
+        mode = meta.split(' ', 1)[0]
+        if mode in ('100644', '100755'):  # not a submodule or a symbolic link
+            files[rel] = mode == '100755'
+    for rel in filter(None, new.stdout.split('\0')):
+        if not rel.endswith('/'):  # a nested clone is listed as its folder
+            files.setdefault(rel, None)
+    return files
 
 
 class Node(Phone):
@@ -60,13 +71,19 @@ class Node(Phone):
 
     def __init__(self, tmp: Path, pq: bool = False):
         super().__init__(tmp, pq=pq)
-        ignore = shutil.ignore_patterns('__pycache__', '*.pyc')
-        for part in CODE:
-            shutil.copytree(ROOT / part, self.repo / part, ignore=ignore)
-        # The repository's modes, not the node's: see _recorded_executables.
-        for rel, executable in _recorded_executables().items():
-            path = self.repo / rel
-            if path.is_file() and not path.is_symlink():
+        files = _code_files()
+        if files is None:  # not a git checkout: the folders as they are
+            ignore = shutil.ignore_patterns('__pycache__', '*.pyc')
+            for part in CODE:
+                shutil.copytree(ROOT / part, self.repo / part, ignore=ignore)
+        # The repository's files and modes, not the node's: see _code_files.
+        for rel, executable in (files or {}).items():
+            source, path = ROOT / rel, self.repo / rel
+            if not source.is_file():  # deleted in the working tree
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, path)
+            if executable is not None:
                 mode = path.stat().st_mode
                 path.chmod(mode | stat.S_IXUSR if executable
                            else mode & ~(stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))

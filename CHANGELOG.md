@@ -289,13 +289,16 @@ every release is an annotated tag built, reproduced and attested by
   and `attestations: write` to every job, and force-pushed it.
 
 ### Fixed
-- **The CLI tests pass on a node whose scripts lost their executable bit.** A checkout
-  with `core.fileMode=false` (cloned on shared storage, then moved) does not notice modes
-  drifting. `tests/test_rf_cli.py` copied them as they were, and `rf install`, which makes
-  its scripts executable, then left an "edited file" in the test's checkout. The copy now
-  takes each file's executable bit from git. The self-update test shows `rf up`'s output
-  when the checkout did not move, and `test_git_head_matches_origin` says how far behind
-  `origin/main` the checkout is and to run `rf sync`.
+- **The CLI tests pass in a node's own checkout.** `tests/test_rf_cli.py` copied the code
+  folders whole into the test's checkout and committed them. A node's checkout holds more
+  than git does: a nested clone hidden from git was committed as an embedded repository,
+  which rf counted as "1 edited file", so the dashboard suggested `git status` and `rf up`
+  would not update. Modes could differ as well, where `core.fileMode=false` (cloned on shared
+  storage, then moved) hides a lost executable bit, which `rf install` then restores. The
+  test now copies only what git tracks, with git's modes, plus new files git does not ignore.
+  The self-update test shows `rf up`'s output when the checkout did not move, and
+  `test_git_head_matches_origin` says how far behind `origin/main` the checkout is and to
+  run `rf sync`.
 - **`rf sync` no longer rolls back on a slow `git stash list`** (rf-sync 1.1.2). Dropping
   its stash, it piped `git stash list` into an `awk` that quit at the match. On Termux,
   whose awk reads line by line, git could still be writing: it died of SIGPIPE, `pipefail`
