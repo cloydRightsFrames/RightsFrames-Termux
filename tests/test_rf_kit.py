@@ -778,6 +778,31 @@ def test_a_bad_google_drive_copy_keeps_the_kit_on_the_phone_until_it_is_fixed(tm
 
 @needs_ps
 @pytest.mark.parametrize('shell', SHELLS)
+def test_a_folder_download_is_read_only_once_it_is_complete(tmp_path, shell):
+    pc = PC(tmp_path, shell)
+    mine = pc.keys / 'rf-kit-3'
+    fake_kit(mine)
+    files = sorted(mine.iterdir())
+    dst = pc.downloads / mine.name
+    old = time.time() - 60
+
+    def put(batch):  # an unzip or a copy: the files keep their own, older times
+        for f in batch:
+            shutil.copyfile(f, dst / f.name)
+            os.utime(dst / f.name, (old, old))
+
+    def download():
+        dst.mkdir()
+        put(files[:3])
+        threading.Timer(3, put, args=(files[3:],)).start()
+
+    code, out = pc.run('drive', 'rf-kit-3', react={'click Download': download})
+    assert code == 0, out
+    assert 'Google Drive copy OK: all 7 files of rf-kit-3 match' in out
+
+
+@needs_ps
+@pytest.mark.parametrize('shell', SHELLS)
 def test_the_pc_sends_the_committed_kit_restoring_it_from_google_drive_if_needed(tmp_path, shell):
     pc = PC(tmp_path, shell)
     kit3 = fake_kit(pc.keys / 'rf-kit-3')
