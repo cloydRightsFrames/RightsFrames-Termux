@@ -82,9 +82,12 @@ CORE_FIELDS = {ANCHOR_V2: ANCHOR_CORE_V2, ANCHOR_V3: ANCHOR_CORE_V3, ANCHOR_V4: 
 SLH_CONTEXT = b'rf.anchor.v6'
 ROTATION_CONTEXT = b'rf.key-rotation.v1'
 ROTATION_ED25519_PREFIX = b'rf.key-rotation.v1:'
-# A demo node's keys stay in plain files: the attackers read them.
+# A demo node's keys stay in plain files: the attackers read them. So it gets no
+# passphrase, no signer command, and no RF_REQUIRE_SEALED_KEYS, which would refuse
+# plain keys (termux/rf.sh exports it as 1).
 KEY_CUSTODY_PREFIXES = ('RF_KEY_PASSPHRASE',)
 KEY_CUSTODY_SUFFIX = '_SIGNER_COMMAND'
+KEY_CUSTODY_NAMES = frozenset({'RF_REQUIRE_SEALED_KEYS'})
 POST_QUANTUM = {'v5': 'hybrid ML-DSA-65', 'v6': 'hybrid ML-DSA-87 + SLH-DSA-SHA2-256s'}
 
 _LEDGER_SCRIPT = r'''
@@ -159,7 +162,8 @@ def merkle_root(entry_hashes: Sequence[str]) -> str:
 def node_env(data_dir: Path) -> dict[str, str]:
     """The environment of a demo node: its own data directory, its keys in plain files."""
     env = {name: value for name, value in os.environ.items()
-           if not name.startswith(KEY_CUSTODY_PREFIXES) and not name.endswith(KEY_CUSTODY_SUFFIX)}
+           if not name.startswith(KEY_CUSTODY_PREFIXES) and not name.endswith(KEY_CUSTODY_SUFFIX)
+           and name not in KEY_CUSTODY_NAMES}
     env['RF_DATA_DIR'] = str(data_dir)
     return env
 
