@@ -436,7 +436,6 @@ class Tailnet:
         pgrep = shutil.which('pgrep')
         if pgrep is None:
             pytest.skip('needs pgrep')
-        node.stub('pgrep', f'if [ "$1" = -x ] && [ "$2" = tailscaled ]; then exec {pgrep} "$@"; fi\nexit 1\n')
         daemon = self.dir / 'tailscaled'
         daemon.write_text(f'#!{BASH}\nsleep 600\n')
         daemon.chmod(0o755)
@@ -445,6 +444,8 @@ class Tailnet:
             [BASH, '-c', f'"{daemon}" --tun=userspace-networking --socket="{self.socket}" '
                          '>/dev/null 2>&1 </dev/null & echo $!'],
             check=True, text=True, capture_output=True).stdout.strip()
+        # Only this stand-in: a node running its own tailscaled must not answer instead.
+        node.stub('pgrep', f'if [ "$1" = -x ] && [ "$2" = tailscaled ]; then echo {self.pid}; exit 0; fi\nexit 1\n')
         node.stub('tailscale', f"""
 printf '%s\\n' "$*" >> {self.calls}
 sock=""

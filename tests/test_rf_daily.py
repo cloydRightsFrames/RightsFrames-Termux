@@ -22,6 +22,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tsa_stub  # noqa: E402
+from conftest import node_free_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'termux' / 'rf-daily.sh'
@@ -70,7 +71,7 @@ class Phone:
                     if (not k.startswith(('GIT_', 'RF_')) or k == 'RF_SIGNATURE_SUITE')
                     and k not in CREDENTIAL_VARS}
         self.env.update(
-            HOME=str(self.home), PREFIX=str(self.prefix), PATH=f'{self.stubs}:{os.environ["PATH"]}',
+            HOME=str(self.home), PREFIX=str(self.prefix), PATH=f'{self.stubs}:{node_free_path(os.environ["PATH"])}',
             GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
             GIT_AUTHOR_NAME='node', GIT_AUTHOR_EMAIL='node@example.invalid',
             GIT_COMMITTER_NAME='node', GIT_COMMITTER_EMAIL='node@example.invalid',

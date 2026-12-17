@@ -9,17 +9,70 @@ suite v6 mark themselves with @pytest.mark.suite_v6 and run with the default.
 from __future__ import annotations
 
 import os
+import shutil
+import tempfile
+from pathlib import Path
 
 import pytest
 
 SUITE_VARIABLE = 'RF_SIGNATURE_SUITE'
+# Settings that steer the test run itself, not the code under test.
+TEST_CONTROLS = frozenset({SUITE_VARIABLE, 'RF_SLOW_TESTS', 'RF_REQUIRE_SOFTHSM', 'RF_ACVP_DIR'})
+
+
+def node_settings(environ: dict[str, str]) -> list[str]:
+    """The node's own RF_* settings in an environment: its key passphrase, sealed-key
+    mode, data directory, signers and the like."""
+    return sorted(k for k in environ if k.startswith('RF_') and k not in TEST_CONTROLS
+                  and not k.startswith('RF_TEST_'))
+
+
+# Commands a node installs for itself. The tests bring stand-ins for them, and a node's own
+# (its rf launcher, rfn, a running tailscale) must not answer in their place.
+NODE_COMMANDS = frozenset({'rf', 'rfn', 'rf-node', 'rf-sync', 'rf-attest', 'rf-daily',
+                           'tailscale', 'tailscaled'})
+_MIRRORS: dict[str, str] = {}
+
+
+def node_free_path(path: str) -> str:
+    """PATH with each folder that holds a node command replaced by a mirror of it without
+    those commands; on a machine with none of them (CI), PATH unchanged."""
+    out = []
+    for folder in (p for p in path.split(os.pathsep) if p):
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            out.append(folder)
+            continue
+        if NODE_COMMANDS.isdisjoint(names):
+            out.append(folder)
+            continue
+        if folder not in _MIRRORS:
+            mirror = Path(tempfile.mkdtemp(prefix='rf-test-path-'))
+            for name in names:
+                if name not in NODE_COMMANDS:
+                    (mirror / name).symlink_to(os.path.join(folder, name))
+            _MIRRORS[folder] = str(mirror)
+        out.append(_MIRRORS[folder])
+    return os.pathsep.join(out)
 
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line('markers', 'suite_v6: run with the default signature suite (v6), '
                                        'not RF_SIGNATURE_SUITE=v5')
+    # Run on a live node (rf oversight run -- python -m pytest), the tests would otherwise
+    # inherit its settings: its real key passphrase, which a failing test's traceback then
+    # prints, and modes such as RF_REQUIRE_SEALED_KEYS that the tests do not expect.
+    # Each test sets what it needs itself.
+    for name in node_settings(dict(os.environ)):
+        del os.environ[name]
     # Module-scoped fixtures are set up before the function-scoped fixture below runs.
     os.environ[SUITE_VARIABLE] = 'v5'
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    for mirror in _MIRRORS.values():
+        shutil.rmtree(mirror, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
