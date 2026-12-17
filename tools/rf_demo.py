@@ -213,7 +213,7 @@ def build_ledger(data_dir: Path, entries: int, tag: str) -> dict[str, Any]:
     data_dir.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
         [sys.executable, '-c', _LEDGER_SCRIPT, str(ROOT), str(entries), tag],
-        cwd=str(ROOT), env=node_env(data_dir), text=True, capture_output=True, timeout=300,
+        cwd=str(ROOT), env=node_env(data_dir), text=True, capture_output=True, timeout=600,
     )
     if proc.returncode != 0:
         raise DemoError(f'ledger build failed ({tag}): {proc.stderr.strip()[-800:]}')

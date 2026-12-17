@@ -3,6 +3,7 @@ import ast
 import subprocess
 import re
 import hashlib
+import tokenize
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,7 +74,8 @@ def test_python_sources_compile():
     ]
     assert files
     for path in files:
-        ast.parse(path.read_text(), filename=str(path))
+        with tokenize.open(path) as source:
+            ast.parse(source.read(), filename=str(path))
 
 
 def test_release_tags_exist():
