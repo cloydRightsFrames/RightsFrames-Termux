@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -36,6 +37,24 @@ pytestmark = pytest.mark.skipif(
 CODE = ('core', 'verifier', 'tools', 'termux')
 
 
+def _recorded_executables() -> dict[str, bool]:
+    """Whether git records each tracked file of CODE as executable (empty outside a checkout).
+
+    A node's own files can lose their executable bit where its checkout has
+    core.fileMode=false (cloned on shared storage, then moved), and its git does not notice.
+    Copied as they are, the test's checkout would record those modes, and `rf install`, which
+    makes its scripts executable, would then leave an edited file behind."""
+    proc = subprocess.run(['git', 'ls-files', '-s', '-z', '--', *CODE], cwd=ROOT,
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        return {}
+    recorded = {}
+    for entry in filter(None, proc.stdout.split('\0')):
+        meta, rel = entry.split('\t', 1)
+        recorded[rel] = meta.split(' ', 1)[0] == '100755'
+    return recorded
+
+
 class Node(Phone):
     """The phone, with the code in its checkout and GitHub's main matching it."""
 
@@ -44,6 +63,13 @@ class Node(Phone):
         ignore = shutil.ignore_patterns('__pycache__', '*.pyc')
         for part in CODE:
             shutil.copytree(ROOT / part, self.repo / part, ignore=ignore)
+        # The repository's modes, not the node's: see _recorded_executables.
+        for rel, executable in _recorded_executables().items():
+            path = self.repo / rel
+            if path.is_file() and not path.is_symlink():
+                mode = path.stat().st_mode
+                path.chmod(mode | stat.S_IXUSR if executable
+                           else mode & ~(stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
         (self.repo / '.gitignore').write_text('__pycache__/\n*.pyc\n')
         self.git('add', '-A')
         self.git('commit', '-q', '-m', 'code')
@@ -221,7 +247,7 @@ def test_an_update_to_rf_itself_takes_over_the_rest_of_the_run(node):
         'termux/rf.sh', lambda text: text.replace('readonly RF_CLI_VERSION="', 'readonly RF_CLI_VERSION="9.', 1))
     proc = node.rf('up', '--no-anchor')
     assert proc.returncode in (0, 4), proc.out
-    assert node.git('rev-parse', 'HEAD') == target
+    assert node.git('rev-parse', 'HEAD') == target, proc.out
     assert 'updated itself' in proc.stdout
     # The new version finished the run: its version is in the summary and the dashboard.
     assert node.last_up()['version'].startswith('9.'), node.last_up()
