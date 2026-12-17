@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from importlib import metadata
 from pathlib import Path
 
 import pytest
@@ -573,12 +575,20 @@ def test_a_tailscale_wrapper_that_passes_the_socket_itself(node, tailnet):
 
 def test_doctor_names_the_lock_by_its_full_path(node):
     lock = node.repo / 'core' / 'requirements.txt'
-    text = lock.read_text()
     name = 'cryptography'
-    start = text.index(name + '==')
-    version = text[start + len(name) + 2:].split()[0]
-    lock.write_text(text.replace(f'{name}=={version}', f'{name}==0.0.1', 1))
-    proc = node.rf('doctor')
+
+    # The lock asks for what this Python has, but 0.0.1 of cryptography: other packages
+    # that differ (a phone's Python drifts from the lock) are listed first and would push
+    # cryptography out of the three the doctor names.
+    def pin(match: re.Match) -> str:
+        try:
+            have = metadata.version(match.group(1))
+        except metadata.PackageNotFoundError:
+            return match.group(0)
+        return f'{match.group(1)}=={"0.0.1" if match.group(1) == name else have}'
+
+    lock.write_text(re.sub(r'^([A-Za-z0-9][A-Za-z0-9_.-]*)==([^\s;\\]+)', pin, lock.read_text(), flags=re.M))
+    proc = node.rf('doctor', PYTHON=sys.executable)
     assert f'{name} ' in proc.stdout and '(locked 0.0.1)' in proc.stdout, proc.stdout
     assert 'every other app on this Python' in proc.stdout
     assert f'fix: python -m pip install --require-hashes -r {lock}' in proc.stdout

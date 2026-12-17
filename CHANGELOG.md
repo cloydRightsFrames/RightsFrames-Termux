@@ -293,8 +293,10 @@ every release is an annotated tag built, reproduced and attested by
   the node (`rf oversight run -- python -m pytest`), they inherited its `RF_*` settings: 40
   failed under `RF_REQUIRE_SEALED_KEYS`, its passphrase file, its own `rf` and `rfn` and its
   running tailscaled, and a failing test's traceback printed the node's key passphrase.
-  The node's `RF_*` settings are removed before any test runs, and its own commands are
-  hidden from the tests' PATH.
+  The node's `RF_*` settings are removed before each test, also those a tool run in-process
+  by an earlier test left behind, and its own commands are hidden from the tests' PATH.
+  `test_doctor_names_the_lock_by_its_full_path` no longer fails on a Python whose other
+  packages differ from the lock.
 - **`rf-kit` read a folder download before it was complete** (`tools/rf-kit.ps1`). A Google
   Drive download saved as a folder (Safari unzips it) keeps the files' own older times, so
   a half-filled folder looked finished and the Drive copy was reported missing files. It

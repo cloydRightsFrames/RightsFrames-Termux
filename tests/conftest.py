@@ -76,6 +76,14 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_node_settings() -> None:
+    # Nor does a test inherit such settings from an earlier test: a tool's main() run
+    # in-process sets RF_DATA_DIR in os.environ for the rest of the run (rf_rotate_keys does).
+    for name in node_settings(dict(os.environ)):
+        del os.environ[name]
+
+
+@pytest.fixture(autouse=True)
 def _signature_suite(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     if request.node.get_closest_marker('suite_v6') is None:
         monkeypatch.setenv(SUITE_VARIABLE, 'v5')
