@@ -7,6 +7,17 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **`rf kit rekey` changes the key passphrase** when the old one may have been seen, right
+  before a rotation: it takes the committed kit from the PC (`rf-kit send`), makes a new
+  passphrase (30 random letters and digits), shows it once and checks the copy written
+  down, re-seals the node's keys and the kit with it, puts it in place of the old one and
+  rotates, so the new kit is sealed with the new passphrase. Run again, a change that
+  stopped half way finishes with the same new passphrase. On the PC, **`rf-kit retire`**
+  then deletes the used kit's copies here and in Google Drive (the old passphrase still
+  opens them): only kits whose key ids the public record shows in force, and only while
+  the kit it commits to is on the PC.
+- **`tools/rf_seal_keys.py --resume`** finishes an interrupted change of passphrase: a key
+  that opens with the new passphrase already is checked and left as it is.
 - **The independent verifier has a home of its own:**
   [rightsframes-verify](https://github.com/cloydRightsFrames/rightsframes-verify), MIT,
   published as `pip install rightsframes-verify` with its own CI, tests on genuine node

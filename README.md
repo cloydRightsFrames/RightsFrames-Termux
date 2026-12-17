@@ -223,6 +223,8 @@ On a Termux node the kit goes to a Windows PC over USB and from there to Google 
 phone deletes its copy only after the PC has compared both copies byte for byte with
 it, and `rf-kit check` warns every week if the kit the public record commits to goes
 missing from the PC ([docs/CONTINUITY.md](docs/CONTINUITY.md#keeping-the-kit-off-the-phone)).
+If the key passphrase may have been seen, `rf kit rekey` changes it right before a
+rotation, and `rf-kit retire` deletes the used kit's copies that the old one still opens.
 
 ## Signing Keys in a Device
 

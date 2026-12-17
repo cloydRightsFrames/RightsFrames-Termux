@@ -341,6 +341,45 @@ def test_seal_tool_migrates_live_ledger_without_changing_identity(tmp_path, monk
 
 
 @needs_pq
+def test_seal_tool_finishes_an_interrupted_change_of_passphrase_only_when_asked(tmp_path, monkeypatch, capsys):
+    base = _point(monkeypatch, tmp_path / 'data')
+    rf_core.create_anchor()
+    old = _passfile(tmp_path)
+    monkeypatch.setenv(rf_keyseal.ENV_PASSPHRASE_FILE, str(old))
+    assert seal_tool.main(['--data-dir', str(base), '--kdf', 'scrypt']) == 0
+    under_old = (base / rf_core.PQ_PRIVATE_KEY_NAME).read_bytes()
+    new = _passfile(tmp_path, b'the new passphrase, after a leak', name='new')
+    monkeypatch.setenv(rf_keyseal.ENV_PASSPHRASE_FILE, str(new))
+    assert seal_tool.main(['--data-dir', str(base), '--old-passphrase-file', str(old), '--kdf', 'scrypt']) == 0
+    # Interrupted after the Ed25519 key: the ML-DSA key is still sealed with the old passphrase.
+    (base / rf_core.PQ_PRIVATE_KEY_NAME).write_bytes(under_old)
+    ed25519 = (base / 'signing_key.pem').read_bytes()
+    capsys.readouterr()
+    assert seal_tool.main(['--data-dir', str(base), '--old-passphrase-file', str(old)]) == 1
+    assert 'signing_key.pem: wrong key passphrase' in capsys.readouterr().err
+    assert (base / rf_core.PQ_PRIVATE_KEY_NAME).read_bytes() == under_old  # all or nothing
+    assert seal_tool.main(['--data-dir', str(base), '--old-passphrase-file', str(old), '--resume',
+                           '--kdf', 'scrypt']) == 0
+    assert 'sealed ed25519, mldsa65' in capsys.readouterr().out
+    assert (base / 'signing_key.pem').read_bytes() == ed25519  # it opened with the new one: left as it was
+    for name, role in (('signing_key.pem', 'ed25519'), (rf_core.PQ_PRIVATE_KEY_NAME, 'mldsa65')):
+        rf_keyseal.unseal_der((base / name).read_bytes(), b'the new passphrase, after a leak', role)
+    monkeypatch.setattr(rf_core, '_SEALED_KEY_CACHE', {})
+    rf_core.create_anchor()
+    assert rf_core.verify_anchors() == (True, 'verified 2 anchors')
+    # Finished: running it again changes nothing. A key that opens with neither still fails.
+    before = {n: (base / n).read_bytes() for n in ('signing_key.pem', rf_core.PQ_PRIVATE_KEY_NAME)}
+    assert seal_tool.main(['--data-dir', str(base), '--old-passphrase-file', str(old), '--resume']) == 0
+    assert before == {n: (base / n).read_bytes() for n in before}
+    other = _passfile(tmp_path, b'a third passphrase, not in use', name='other')
+    monkeypatch.setenv(rf_keyseal.ENV_PASSPHRASE_FILE, str(other))
+    capsys.readouterr()
+    assert seal_tool.main(['--data-dir', str(base), '--old-passphrase-file', str(old), '--resume']) == 1
+    assert 'wrong key passphrase' in capsys.readouterr().err
+    assert before == {n: (base / n).read_bytes() for n in before}
+
+
+@needs_pq
 def test_seal_tool_is_all_or_nothing(tmp_path, monkeypatch, capsys):
     base = _point(monkeypatch, tmp_path / 'data')
     rf_core.create_anchor()
