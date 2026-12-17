@@ -13,6 +13,7 @@ test. It is not a legal evidence guarantee or a substitute for independent revie
 - Cryptographically random weighted real/decoy selection.
 - Interaction events restricted to three fixed door IDs and enumerated outcomes.
   No IP addresses, cookies, user-agent strings or arbitrary URLs are accepted.
+  Resource and canary IDs are limited to 1-96 characters of `A-Za-z0-9_-`.
 - Canary content-digest registration with optional RightsFrames signed ledger anchor.
 
 ## Evidence and limitations

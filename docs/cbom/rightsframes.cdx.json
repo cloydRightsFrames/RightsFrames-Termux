@@ -794,6 +794,14 @@
             "symbol": "secrets.token_urlsafe"
           },
           {
+            "location": "core/rf_honeypot.py",
+            "symbol": "secrets.randbelow"
+          },
+          {
+            "location": "core/rf_honeypot.py",
+            "symbol": "secrets.token_bytes"
+          },
+          {
             "location": "core/rf_keyseal.py",
             "symbol": "secrets.token_bytes"
           },
@@ -1174,6 +1182,10 @@
           },
           {
             "location": "core/rf_core.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "core/rf_honeypot.py",
             "symbol": "hashlib.sha256"
           },
           {
@@ -1730,5 +1742,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:a21395f0-d226-8b46-84ea-51b4ce78c85d"
+  "serialNumber": "urn:uuid:32d731f3-0e92-8df9-aacc-ade43f46a8b4"
 }

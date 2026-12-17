@@ -1,6 +1,6 @@
 """Controlled, privacy-minimizing honeypot evidence primitives for RightsFrames-owned systems."""
 from __future__ import annotations
-import hashlib, hmac, json, secrets, time, uuid
+import hashlib, hmac, json, re, secrets, time, uuid
 from typing import Any
 
 SCHEMA = "rf.honeypot.commitment.v1"
@@ -12,6 +12,12 @@ MAX_BYTES = 262144
 DOORS = frozenset({"agent_exit", "verify_notice", "decoy_area"})
 DISPOSITIONS = frozenset({"opened", "declined", "challenged", "timed_out"})
 ACTORS = frozenset({"unclassified", "known_agent", "authenticated_customer", "human"})
+# Opaque IDs only: no dots, colons or slashes, so an IP address or URL cannot be stored.
+OPAQUE_ID = re.compile(r"[A-Za-z0-9_-]{1,96}")
+SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
+
+def _is_opaque_id(value: Any) -> bool:
+    return isinstance(value, str) and OPAQUE_ID.fullmatch(value) is not None
 
 def canonical(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
@@ -34,7 +40,7 @@ def _digest(answer, classification, context, salt, nonce):
 def create_commitment(answer: Any, *, classification: str, context: dict | None = None,
                       backend=None) -> dict:
     """Commit before action. Caller must securely retain returned reveal material."""
-    if classification not in {"real", "decoy"}:
+    if classification not in ("real", "decoy"):
         raise ValueError("classification must be real or decoy")
     context = {} if context is None else context
     if not isinstance(context, dict):
@@ -81,10 +87,10 @@ def choose_classification(*, real_weight: int = 1, decoy_weight: int = 1) -> str
 def record_interaction(*, door: str, disposition: str, actor: str = "unclassified",
                        resource_id: str | None = None, backend=None) -> dict:
     """Record only fixed route IDs and enums; never accept IP, cookie, user-agent or raw URL."""
-    if door not in DOORS or disposition not in DISPOSITIONS or actor not in ACTORS:
+    if not (_is_opaque_id(door) and _is_opaque_id(disposition) and _is_opaque_id(actor)
+            and door in DOORS and disposition in DISPOSITIONS and actor in ACTORS):
         raise ValueError("door, disposition or actor is not allowlisted")
-    if resource_id is not None and (not isinstance(resource_id, str) or not 1 <= len(resource_id) <= 96
-                                    or any(ord(c) < 32 for c in resource_id)):
+    if resource_id is not None and not _is_opaque_id(resource_id):
         raise ValueError("resource_id must be a short opaque identifier")
     return _ledger(backend).append_entry(ENTRY_INTERACTION, {
         "schema": "rf.honeypot.interaction.v1", "door": door, "disposition": disposition,
@@ -93,14 +99,10 @@ def record_interaction(*, door: str, disposition: str, actor: str = "unclassifie
 
 def register_canary(*, canary_id: str, content_sha256: str, backend=None, anchor: bool = False) -> dict:
     """Register only a digest; optional anchor is not an RFC 3161 token or outside witness."""
-    if not isinstance(canary_id, str) or not 1 <= len(canary_id) <= 96:
-        raise ValueError("canary_id must be 1..96 characters")
-    if not isinstance(content_sha256, str) or len(content_sha256) != 64:
+    if not _is_opaque_id(canary_id):
+        raise ValueError("canary_id must be 1..96 characters of A-Z, a-z, 0-9, _ or -")
+    if not isinstance(content_sha256, str) or SHA256_HEX.fullmatch(content_sha256) is None:
         raise ValueError("content_sha256 must be a SHA-256 hex digest")
-    try:
-        bytes.fromhex(content_sha256)
-    except ValueError:
-        raise ValueError("content_sha256 must be hexadecimal") from None
     rf = _ledger(backend)
     entry = rf.append_entry(ENTRY_CANARY, {
         "schema": "rf.honeypot.canary.v1", "canary_id": canary_id,

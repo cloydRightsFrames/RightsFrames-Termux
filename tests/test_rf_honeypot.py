@@ -21,7 +21,8 @@ def test_commitment_roundtrip_and_tamper():
     assert "salt" not in payload and payload["classification"] == "hidden"
 
 def test_context_and_classification_are_bound():
-    result = hp.create_commitment("answer", classification="real", context={"path":"a"})
+    result = hp.create_commitment("answer", classification="real", context={"path":"a"},
+                                  backend=MemoryLedger())
     assert not hp.verify_reveal(result["commitment_sha256"],
                                 dict(result["reveal"], classification="decoy"))
     assert not hp.verify_reveal(result["commitment_sha256"],
@@ -49,3 +50,25 @@ def test_canary_register_and_anchor():
 def test_weight_validation():
     assert hp.choose_classification() in {"real","decoy"}
     with pytest.raises(ValueError): hp.choose_classification(real_weight=0)
+
+@pytest.mark.parametrize("bad", ["203.0.113.5", "2001:db8::1", "https://x.example/a", "a b", "", "a"*97, "x\n"])
+def test_identifiers_must_be_opaque(bad):
+    ledger = MemoryLedger()
+    with pytest.raises(ValueError):
+        hp.record_interaction(door="decoy_area", disposition="opened", resource_id=bad, backend=ledger)
+    with pytest.raises(ValueError):
+        hp.register_canary(canary_id=bad, content_sha256="0"*64, backend=ledger)
+    assert ledger.entries == []
+
+@pytest.mark.parametrize("bad", ["ab " * 21 + "a", "g"*64, "0"*63, "0"*64 + "\n"])
+def test_digest_must_be_exact_hex(bad):
+    ledger = MemoryLedger()
+    with pytest.raises(ValueError):
+        hp.register_canary(canary_id="c1", content_sha256=bad, backend=ledger)
+    assert ledger.entries == []
+
+def test_unhashable_input_is_a_value_error():
+    with pytest.raises(ValueError):
+        hp.record_interaction(door=["decoy_area"], disposition="opened", backend=MemoryLedger())
+    with pytest.raises(ValueError):
+        hp.create_commitment("x", classification=["real"], backend=MemoryLedger())
