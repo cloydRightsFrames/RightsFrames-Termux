@@ -53,8 +53,7 @@ def create_commitment(answer: Any, *, classification: str, context: dict | None 
     entry = _ledger(backend).append_entry(ENTRY_COMMITMENT, {
         "schema": SCHEMA, "commitment_id": nonce, "commitment_sha256": digest,
         "classification": "hidden",
-        "context_sha256": hashlib.sha256(context_raw).hexdigest(),
-        "answer_bytes": len(answer_raw), "created_at_ns": time.time_ns()})
+        "created_at_ns": time.time_ns()})
     return {"schema": SCHEMA, "commitment_id": nonce, "commitment_sha256": digest,
             "ledger_entry": entry,
             "reveal": {"classification": classification, "answer": answer, "context": context,
