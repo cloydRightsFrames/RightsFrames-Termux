@@ -278,6 +278,10 @@ every release is an annotated tag built, reproduced and attested by
   and `attestations: write` to every job, and force-pushed it.
 
 ### Fixed
+- **`python -m pytest -q` runs only the repository's tests** (`pytest.ini` `testpaths = tests`).
+  From the root of a checkout that also held another project's folder (on a node, a
+  vendored `third_party/` tree), pytest collected that project's tests too and stopped on
+  their import errors before running any of RightsFrames'.
 - **A non-ASCII API key gave a 500, not a 401** (`core/app.py`). `hmac.compare_digest`
   refuses `str` with non-ASCII characters, and an `X-API-Key` header can carry any
   Latin-1 byte; keys are now compared as bytes.
