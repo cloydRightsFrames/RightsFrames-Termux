@@ -153,7 +153,7 @@ def test_hostile_headers_are_refused_before_key_derivation(mutate, match, monkey
     (rf_keyseal.PEM_BEGIN + b'\n' + base64.b64encode(b'[1]') + b'\n' + rf_keyseal.PEM_END,
      'unexpected fields'),
     (rf_keyseal.PEM_BEGIN + b'\n' + b'A' * 70000 + b'\n' + rf_keyseal.PEM_END, 'too large'),
-])
+], ids=['truncated-armour', 'bad-base64', 'unexpected-fields', 'oversized'])
 def test_malformed_armour(blob, match):
     with pytest.raises(rf_keyseal.SealedKeyError, match=match):
         rf_keyseal.unseal_der(blob, PASS, 'ed25519')

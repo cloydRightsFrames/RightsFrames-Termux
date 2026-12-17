@@ -748,7 +748,7 @@ def test_a_node_with_protected_keys_never_gets_a_plaintext_checkpoint_key(node, 
     assert rf_checkpoint.status()['custody'] == 'none'
     # The daily run's hint is the whole command, with the data directory and the passphrase.
     with pytest.raises(ValueError, match=r'no checkpoint key yet: run python3 tools/rf_checkpoint\.py '
-                                         r'--data-dir \S+ init with RF_KEY_PASSPHRASE_FILE set'):
+                                         r'--data-dir .+? init with RF_KEY_PASSPHRASE_FILE set'):
         rf_checkpoint.load_signer()
     monkeypatch.setenv('RF_KEY_PASSPHRASE_FILE', str(passphrase))
     assert rf_checkpoint.create_key()['custody'] == 'sealed file'

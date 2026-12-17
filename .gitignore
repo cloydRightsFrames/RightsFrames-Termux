@@ -3,6 +3,7 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.venv/
 .rightsframes/
 *.backup-*
 # Inputs saved by the fuzz targets (fuzz/)
