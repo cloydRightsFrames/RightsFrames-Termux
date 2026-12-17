@@ -9,6 +9,7 @@ test. It is not a legal evidence guarantee or a substitute for independent revie
 - Domain-separated SHA-256 commitment binding answer, real/decoy classification,
   context, random 256-bit salt and nonce. Only digest and non-sensitive metadata enter
   the existing hash-chained RightsFrames ledger.
+  The entry carries no separate context hash and no answer length.
 - Offline reveal verification; edits to answer, classification or context fail.
 - Cryptographically random weighted real/decoy selection.
 - Interaction events restricted to three fixed door IDs and enumerated outcomes.

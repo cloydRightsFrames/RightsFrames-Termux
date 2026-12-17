@@ -72,3 +72,9 @@ def test_unhashable_input_is_a_value_error():
         hp.record_interaction(door=["decoy_area"], disposition="opened", backend=MemoryLedger())
     with pytest.raises(ValueError):
         hp.create_commitment("x", classification=["real"], backend=MemoryLedger())
+
+def test_ledger_entry_leaks_nothing_about_answer_or_context():
+    ledger = MemoryLedger()
+    hp.create_commitment("yes", classification="real", context={"path":"a"}, backend=ledger)
+    assert set(ledger.entries[0]["payload"]) == {
+        "schema", "commitment_id", "commitment_sha256", "classification", "created_at_ns"}
