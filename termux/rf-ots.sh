@@ -2,38 +2,50 @@
 # =============================================================================
 #  rf-ots.sh — Bitcoin time evidence for every pinned anchor (OpenTimestamps)
 # =============================================================================
-#  The anchors' RFC 3161 time-stamps are RSA and ECDSA signatures by two authorities:
-#  they rest on trusting DigiCert and Sectigo, and a quantum computer could forge them.
-#  This commits every pinned anchor hash into Bitcoin through independent OpenTimestamps
-#  calendars. A finished proof is a chain of SHA-256 operations from the anchor hash to
-#  the Merkle root of a Bitcoin block header: no signature, key or authority, only
-#  SHA-256 and proof-of-work, so no calendar can backdate it and Shor's algorithm cannot
-#  forge it. Only the anchor hash, already public on rf-node-pins, leaves the phone. A
-#  proof counts once a block header from your own Bitcoin Core node, or from two block
-#  explorers that agree, holds its Merkle root with a valid hash and proof-of-work. At
-#  RF_OTS_CONFIRMATIONS it goes to the rf-node-ots branch as SSSSSSSS.ots: a fast-forward,
-#  never forced, never changed (rf-node-pins is never touched). Official client:
-#  ots verify -d ANCHOR_HASH SSSSSSSS.ots
+#  The anchors' RFC 3161 time-stamps are RSA and ECDSA signatures by two authorities: they rest
+#  on trusting DigiCert and Sectigo, and a quantum computer could forge them. This commits
+#  every pinned anchor hash into Bitcoin through independent OpenTimestamps calendars. A
+#  finished proof is a chain of SHA-256 operations from the anchor hash to the Merkle root of a
+#  Bitcoin block header: no signature, key or authority, only SHA-256 and proof-of-work, so no
+#  calendar can backdate it and Shor's algorithm cannot forge it. Only the anchor hash, already
+#  public on rf-node-pins, leaves the phone. A proof counts once a block header from your own
+#  Bitcoin Core node, or from two block explorers that agree, holds its Merkle root with a
+#  valid hash and proof-of-work. At RF_OTS_CONFIRMATIONS it goes to the rf-node-ots branch as
+#  SSSSSSSS.ots: a fast-forward, never forced, never changed (rf-node-pins is never touched).
+#  Official client: ots verify -d ANCHOR_HASH SSSSSSSS.ots
 #
 #    bash termux/rf-ots.sh --install   # once: the rf-ots command, a daily cron job at 04:47
 #    rf-ots                            # submit new anchors; finish, check and publish proofs
 #    rf-ots verify                     # anyone, from a clone: check every published proof
 #    rf-ots verify FILE.ots [HASH]     # check one proof, against an anchor hash if given
 #
-#  Exit codes: 0 done; 2 could not check; 4 needs attention (a proof that does not verify,
-#  too few calendars, explorers that disagree, a rewritten branch); 5 checked but not
-#  pushed; 1 usage or setup error. Settings: the RF_ variables below.
+#  Exit codes: 0 done; 2 incomplete, the next run retries (no network, too few calendars);
+#  4 needs attention (a proof that does not verify, explorers that disagree, a rewritten
+#  branch); 5 checked but not pushed; 1 usage or setup error. Settings: RF_ variables below.
 # =============================================================================
-if [ -z "${BASH_VERSION:-}" ]; then printf '%s\n' 'this script needs bash: run it with bash' >&2; exit 1; fi
+# Written for bash. Started by sh (dash on Termux), zsh or busybox, it would stop
+# at the first bash construct with a cryptic error, so it runs itself with bash.
+# Piped to a shell, or with no bash to run, it says that it needs bash and stops.
+if [ -z "${BASH_VERSION:-}" ]; then
+  rf_shebang=
+  if [ -f "$0" ] && [ -r "$0" ]; then IFS= read -r rf_shebang < "$0"; fi
+  case "$rf_shebang" in
+    '#!'*bash*)
+      if [ -z "${RF_BASH_REEXEC:-}" ] && command -v bash >/dev/null 2>&1; then
+        RF_BASH_REEXEC=1; export RF_BASH_REEXEC; exec bash -- "$0" "$@"
+      fi ;;
+  esac
+  printf '%s\n' 'this script needs bash: run it with bash' >&2
+  exit 1
+fi
 set -Eeuo pipefail
 umask 077
-readonly RF_OTS_VERSION="1.0.0" EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux" CRON_TAG="# RightsFrames-Termux rf-ots"
+readonly RF_OTS_VERSION="1.1.0" EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux" CRON_TAG="# RightsFrames-Termux rf-ots"
 SELF="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 # cron starts jobs with a bare PATH and no TMPDIR, and Android has no writable /tmp.
-[[ -d $PREFIX/bin ]] && PATH="$PREFIX/bin:$PATH"
+[[ -d $PREFIX/bin ]] && export PATH="$PREFIX/bin:$PATH"
 if [[ -z ${TMPDIR:-} && -d $PREFIX/tmp ]]; then export TMPDIR="$PREFIX/tmp"; fi
-export PATH GIT_TERMINAL_PROMPT=0
 RF_PINS_FILE="${RF_PINS_FILE:-$HOME/.rightsframes/node-pins.jsonl}"     # rf-daily's pins
 RF_REPO_DIR="${RF_REPO_DIR:-$(cd -- "$(dirname -- "$SELF")/.." && pwd -P)}"
 RF_OTS_HOME="${RF_OTS_HOME:-$HOME/.rightsframes/ots}"                    # proofs, log, lock
@@ -53,7 +65,7 @@ bad()  { printf '  %s✖%s %-10s %s\n' "$R" "$N" "$1" "$2"; }
 note() { printf '  %s○ %-10s %s%s\n' "$D" "$1" "$2" "$N"; }
 die()  { printf 'rf-ots: %s\n' "$1" >&2; exit 1; }
 log()  { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$LOG_FILE"; }
-g()    { git -C "$RF_REPO_DIR" "$@"; }
+g()    { GIT_TERMINAL_PROMPT=0 git -C "$RF_REPO_DIR" "$@"; }  # never waits for a password
 gnet() { g -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 "$@"; }  # give up on a stalled connection
 
 # The proof engine: the Python standard library only, so a buyer needs nothing but python3
@@ -62,30 +74,30 @@ PY=$(cat <<'PY'
 import functools, hashlib, http.client, json, os, re, shlex, subprocess, sys, time, urllib.parse, urllib.request
 MAGIC = b'\x00OpenTimestamps\x00\x00Proof\x00\xbf\x89\xe2\xe8\x84\xe8\x92\x94'
 PENDING, BITCOIN = bytes.fromhex('83dfe30d2ef90c8e'), bytes.fromhex('0588960d73d71901')
-SHA256, APPEND, PREPEND = 0x08, 0xf0, 0xf1
-GENESIS = '000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f'
-ENV = os.environ
+SHA256, APPEND, PREPEND, GENESIS = 0x08, 0xf0, 0xf1, '000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f'
+ENV, DOWN = os.environ, set()  # DOWN: hosts that gave no answer at all, not asked again this run
 # Calendars a proof may send this script to (RF_OTS_ALLOW): the official client's whitelist.
-ALLOW = re.compile(ENV.get('RF_OTS_ALLOW') or r'https://[a-z0-9-]+(\.[a-z0-9-]+)*\.calendar\.'
-                   r'(opentimestamps\.org|eternitywall\.com|catallaxy\.com)')
+ALLOW = re.compile(ENV.get('RF_OTS_ALLOW') or r'https://[a-z0-9-]+(\.[a-z0-9-]+)*\.calendar\.(opentimestamps\.org|eternitywall\.com|catallaxy\.com)')
 URL = re.compile(r'(https://[a-z0-9.-]+|http://(127\.0\.0\.1|localhost))(:\d{1,5})?(/[A-Za-z0-9._~/-]*)?')
 NET = (OSError, ValueError, http.client.HTTPException)
 class Bad(Exception): """A proof that is malformed or does not verify."""
 class Unchecked(Exception): """Evidence that cannot be fetched right now."""
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args): return None  # a 3xx answer is an error, never followed
+class NoRedirect(urllib.request.HTTPRedirectHandler): redirect_request = lambda *args: None  # a 3xx answer is an error, never followed
 OPENER = urllib.request.build_opener(NoRedirect)
 def say(kind, label, text): print(kind, *(re.sub(r'[^ -~]+', ' ', str(s)) for s in (label, text)), sep='\t', flush=True)
-def host(url): return urllib.parse.urlsplit(url).hostname or url[:40]
+def host(url): return urllib.parse.urlsplit(url).netloc or url[:40]
 def fetch(url, data=None, ots=True, limit=65536):
     if not URL.fullmatch(url): raise Unchecked(f'refusing address {url[:80]!r}')
     headers = {'User-Agent': 'rf-ots/1.0', **({'Accept': 'application/vnd.opentimestamps.v1'} if ots else {})}
-    with OPENER.open(urllib.request.Request(url, data=data, headers=headers), timeout=20) as reply:
-        body = reply.read(limit + 1)
+    try:
+        with OPENER.open(urllib.request.Request(url, data=data, headers=headers), timeout=20) as reply:
+            body = reply.read(limit + 1)
+    except (OSError, http.client.HTTPException) as exc:  # an HTTP error is an answer; anything else is none
+        DOWN.update(() if isinstance(exc, urllib.request.HTTPError) else [host(url)])
+        raise
     if len(body) > limit: raise Unchecked(f'{host(url)} sent more than {limit} bytes')
     return body
-class Reader:
-    """Untrusted bytes, read strictly: every length bounded, nothing left over."""
+class Reader:  # untrusted bytes, read strictly: every length bounded, nothing left over
     def __init__(self, data): self.data, self.pos = data, 0
     def take(self, n):
         if self.pos + n > len(self.data): raise Bad('proof is truncated')
@@ -105,8 +117,7 @@ class Reader:
         return value
 def leb(n): return bytes([n]) if n < 0x80 else bytes([n & 0x7f | 0x80]) + leb(n >> 7)  # unsigned LEB128
 def enc(data): return leb(len(data)) + data  # varbytes: a LEB128 length, then the bytes
-class Node:
-    """A message in a proof: the attestations to it, and the operations leading on from it."""
+class Node:  # a message in a proof: the attestations to it, and the operations leading on from it
     def __init__(self, msg): self.msg, self.atts, self.ops = msg, [], {}
     def walk(self): return [self] + [n for child in self.ops.values() for n in child.walk()]
     def kinds(self, tag): return [(n, p) for n in self.walk() for t, p in n.atts if t == tag]
@@ -117,14 +128,10 @@ class Node:
         self.atts += [att for att in other.atts if att not in self.atts]
         for op, child in other.ops.items(): self.add(op, child)
 def pending_uri(payload):
-    reader = Reader(payload)
-    if not re.fullmatch(rb'[A-Za-z0-9._/:-]+', uri := reader.end(reader.var(1000))): raise Bad('bad calendar address')
+    if not re.fullmatch(rb'[A-Za-z0-9._/:-]+', uri := (reader := Reader(payload)).end(reader.var(1000))): raise Bad('bad calendar address')
     return uri.decode()
-def height(payload):
-    reader = Reader(payload)
-    return reader.end(reader.uint())
-def parse(reader, msg, depth=0):
-    """A message and all that follows it. SHA-256, append and prepend only: no weaker hash."""
+def height(payload): return (reader := Reader(payload)).end(reader.uint())
+def parse(reader, msg, depth=0):  # a message and all that follows it; SHA-256, append and prepend only: no weaker hash
     if depth > 256: raise Bad('proof is nested too deeply')
     node, more = Node(msg), True
     while more:
@@ -144,13 +151,10 @@ def dump(node):
     items = [b'\x00' + t + enc(p) for t, p in sorted(node.atts)] + [op + dump(c) for op, c in sorted(node.ops.items())]
     if not items: raise Bad('a branch ends without an attestation')
     return b''.join(b'\xff' + item for item in items[:-1]) + items[-1]
-def answer(body, msg):
-    reader = Reader(body)
-    return reader.end(parse(reader, msg))
+def answer(body, msg): return (reader := Reader(body)).end(parse(reader, msg))  # a calendar's proof, from msg on
 def load(path):
-    with open(path, 'rb') as handle: data = handle.read((1 << 16) + 1)  # real proofs: 1-4 KB
-    reader = Reader(data)
-    if len(data) > 1 << 16 or reader.take(len(MAGIC)) != MAGIC or reader.take(2) != b'\x01\x08':
+    with open(path, 'rb') as handle: reader = Reader(handle.read((1 << 16) + 1))  # real proofs: 1-4 KB
+    if len(reader.data) > 1 << 16 or reader.take(len(MAGIC)) != MAGIC or reader.take(2) != b'\x01\x08':
         raise Bad('not an OpenTimestamps proof of a SHA-256 digest')
     return reader.end(parse(reader, reader.take(32)))
 def save(path, root):  # whole or not at all; the lock keeps it to one writer
@@ -161,7 +165,7 @@ def save(path, root):  # whole or not at all; the lock keeps it to one writer
     os.replace(path + '.part', path)
 def stamp(digest):
     root, took = Node(digest), []
-    for url in ENV['RF_OTS_CALENDARS'].split():
+    for url in [url for url in ENV['RF_OTS_CALENDARS'].split() if host(url) not in DOWN]:
         try:
             node = answer(fetch(url.rstrip('/') + '/digest', data=digest), digest)
             if node.kinds(BITCOIN) or any(ALLOW.fullmatch(pending_uri(p)) for _, p in node.kinds(PENDING)):
@@ -172,7 +176,7 @@ def stamp(digest):
 def upgrade(root):
     changed = False
     for node, payload in root.kinds(PENDING):
-        if not ALLOW.fullmatch(uri := pending_uri(payload)): continue  # never an address of a proof's choosing
+        if not ALLOW.fullmatch(uri := pending_uri(payload)) or host(uri) in DOWN: continue  # never an address of a proof's choosing
         try:  # merged only once every Bitcoin attestation in it checks out: no calendar can spoil a proof
             if bitcoin(more := answer(fetch(f'{uri}/timestamp/{node.msg.hex()}'), node.msg)):
                 node.merge(more)
@@ -184,8 +188,7 @@ def upgrade(root):
 def cli(*args):
     if (command := shlex.split(ENV.get('RF_OTS_BITCOIN_CLI', 'off'))) in ([], ['off']): raise Unchecked('no node')
     return subprocess.run(command + list(args), capture_output=True, text=True, timeout=60, check=True).stdout.strip()
-def checked(header, block_hash, at):
-    """The header, once it hashes to its block's hash and meets its proof-of-work at the floor."""
+def checked(header, block_hash, at):  # the header, once it hashes to its block's hash and meets its proof-of-work and the floor
     work = hashlib.sha256(hashlib.sha256(header).digest()).digest()
     bits = int.from_bytes(header[72:76], 'little')
     target = (bits & 0x7fffff) * 256 ** (bits >> 24) // 256 ** 3
@@ -194,8 +197,7 @@ def checked(header, block_hash, at):
         raise Bad(f'the header of block {at} fails its hash or proof-of-work check')
     return header
 @functools.lru_cache(maxsize=None)
-def block(at):
-    """(80-byte header, who vouched for it, confirmations) of the block at a height."""
+def block(at):  # (80-byte header, who vouched for it, confirmations) of the block at a height
     try:
         if cli('getblockhash', '0') != GENESIS: raise Unchecked('the node is not on Bitcoin mainnet')
         block_hash = cli('getblockhash', str(at))
@@ -203,7 +205,7 @@ def block(at):
         return header, 'your own Bitcoin node', int(cli('getblockcount')) - at + 1
     except (Unchecked, OSError, ValueError, subprocess.SubprocessError): pass  # no usable node: ask the explorers
     headers, tips = set(), []
-    for base in [url.rstrip('/') for url in ENV['RF_OTS_EXPLORERS'].split()]:
+    for base in [url.rstrip('/') for url in ENV['RF_OTS_EXPLORERS'].split() if host(url) not in DOWN]:
         try:
             block_hash = fetch(f'{base}/block-height/{at}', ots=False, limit=100).decode().strip()
             if not re.fullmatch('[0-9a-f]{64}', block_hash): raise Unchecked('no block hash in the answer')
@@ -213,16 +215,14 @@ def block(at):
     if len(headers) > 1: raise Bad(f'block explorers disagree about block {at}')
     if len(tips) < 2: raise Unchecked(f'block {at} needs your own node, or two block explorers that agree')
     return headers.pop(), f'{len(tips)} block explorers that agree', min(tips) - at + 1
-def bitcoin(root):
-    """(block, time, confirmations, source) of each Bitcoin attestation, each reaching its block's Merkle root."""
+def bitcoin(root):  # (block, time, confirmations, source) of each Bitcoin attestation, each reaching its Merkle root
     found = []
     for node, payload in root.kinds(BITCOIN):
         header, source, depth = block(at := height(payload))
         if header[36:68] != node.msg: raise Bad(f'the proof does not reach the Merkle root of block {at}')
         found.append((at, int.from_bytes(header[68:72], 'little'), depth, source))
     return found
-def report(label, root, anchor):
-    """Says what the proof shows; True once it is deep enough."""
+def report(label, root, anchor):  # says what the proof shows; True once it is deep enough
     if root.msg.hex() != anchor.lower(): raise Bad(f'the proof is of hash {root.msg.hex()[:16]}, not of this anchor')
     if not (found := bitcoin(root)):
         pending = sorted({host(pending_uri(p)) for _, p in root.kinds(PENDING)})
@@ -237,27 +237,25 @@ def pins(path):
     with open(path, encoding='utf-8') as handle:
         for line in handle:
             if not line.endswith('\n') or not line.strip(): continue  # blank, or still being written
-            pin = json.loads(line)
-            seq, anchor = (pin.get('seq'), pin.get('anchor_hash')) if isinstance(pin, dict) else (0, '')
+            seq, anchor = (pin.get('seq'), pin.get('anchor_hash')) if isinstance(pin := json.loads(line), dict) else (0, '')
             if type(seq) is not int or seq < 1 or seq in anchors or not re.fullmatch('[0-9a-f]{64}', str(anchor)):
                 raise Bad(f'malformed pin {line[:50]!r}')
             anchors[seq] = anchor
     return dict(sorted(anchors.items()))
-def run(mode, pins_path, folder, have_path=os.devnull):
-    """sync: submit, finish and check every proof not yet published. check: every published proof."""
-    anchors, status, good = pins(pins_path), 0, 0
+def run(mode, pins_path, folder, have_path=os.devnull):  # sync: submit, finish, check unpublished proofs; check: published ones
+    anchors, status, good, waiting, late, stuck = pins(pins_path), 0, 0, [], 0, set()
     with open(have_path) as handle: have = set(handle.read().split())
     for name in sorted(os.listdir(folder)) if mode == 'check' else [f'{seq:08d}.ots' for seq in anchors]:
         seq, path = int(name[:8]), os.path.join(folder, name)
         try:
             if seq not in anchors: raise Bad('not the proof of a pinned anchor')
             if name in have: continue
-            if not os.path.exists(path):
-                root, took = stamp(bytes.fromhex(anchors[seq]))
-                if len(took) < int(ENV['RF_OTS_MIN_CALENDARS']):
-                    raise Bad(f'only {len(took)} calendar(s) took the anchor hash; the next run retries')
-                save(path, root)
-                say('ok', f'#{seq}', f'submitted to {", ".join(took)}; Bitcoin confirms it within hours')
+            if not os.path.exists(path):  # once too few calendars take an anchor, the rest wait for the next run
+                root, took = stamp(bytes.fromhex(anchors[seq])) if not waiting else (None, [])
+                if len(took) >= int(ENV['RF_OTS_MIN_CALENDARS']):
+                    save(path, root)
+                    say('ok', f'#{seq}', f'submitted to {", ".join(took)}; Bitcoin confirms it within hours')
+                else: waiting.append(seq)
                 continue
             root = load(path)
             if mode == 'sync' and upgrade(root): save(path, root)
@@ -265,8 +263,14 @@ def run(mode, pins_path, folder, have_path=os.devnull):
                 good += 1
                 if mode == 'sync': print(f'ready\t{name}\t', flush=True)
             elif mode == 'check': raise Bad('published without a Bitcoin block deep enough to show')
+            elif not root.kinds(BITCOIN):  # in no block yet: did a calendar or explorer it needs give no answer?
+                late, stuck = late + 1, stuck | (DOWN & {host(u) for u in [pending_uri(p) for _, p in root.kinds(PENDING)] + ENV['RF_OTS_EXPLORERS'].split()})
         except Unchecked as exc: status = say('warn', f'#{seq}', f'not checked: {exc}') or status or 2
         except Bad as exc: status = say('bad', f'#{seq}', exc) or 4
+    if waiting:  # the calendars' notes above say why
+        status = say('warn', 'calendars', f'{len(waiting)} anchor(s) from #{waiting[0]} not submitted: too few calendars took them; the next run retries') or status or 2
+    if stuck:  # proofs that may be in a block by now, but their calendars or explorers gave no answer: not done
+        status = say('warn', 'network', f'{late} proof(s) not finished: {", ".join(sorted(stuck))} did not answer; the next run retries') or status or 2
     if mode == 'check':  # none verified and none unreachable: nothing was published to check
         status = status or (0 if good else 4)
         say({0: 'ok', 2: 'warn', 4: 'bad'}[status], 'bitcoin', f'{good} published proof(s) verified, of {len(anchors)} pinned anchors')
@@ -285,8 +289,7 @@ py() { "$PYTHON" -I -c "$PY" "$@"; }
 render() {  # Python's lines to the screen and the log; proofs ready to publish to $WORK/ready
   local kind label text
   while IFS=$'\t' read -r kind label text; do
-    log "$kind $label $text"
-    case $kind in ok|warn|bad|note) "$kind" "$label" "$text" ;; ready) printf '%s\n' "$label" >>"$WORK/ready" ;; esac
+    log "$kind $label $text"; case $kind in ok|warn|bad|note) "$kind" "$label" "$text" ;; ready) printf '%s\n' "$label" >>"$WORK/ready" ;; esac
   done
 }
 fetch() {  # a published branch, read-only: prints its tip, or nothing if it has none yet
@@ -296,11 +299,10 @@ fetch() {  # a published branch, read-only: prints its tip, or nothing if it has
 branch_readme() { cat <<'MD'
 # rf-node-ots
 
-Written only by `termux/rf-ots.sh`. `SSSSSSSS.ots` is an OpenTimestamps proof that the anchor hash of pin S
-(`node-pins.jsonl` on `rf-node-pins`) is committed in a Bitcoin block: SHA-256 operations up to the block
-header's Merkle root, with no signature, key or authority. It shows anyone that the anchor existed before
-that block (block times are good to about two hours), with nothing in it a quantum computer could forge.
-Proofs here are never changed or removed. Check one with the official client and your own Bitcoin node,
+Written only by `termux/rf-ots.sh`. `SSSSSSSS.ots` is an OpenTimestamps proof that the anchor hash of pin S (`node-pins.jsonl` on
+`rf-node-pins`) is committed in a Bitcoin block: SHA-256 operations up to the block header's Merkle root, with no signature, key or
+authority. It shows anyone that the anchor existed before that block (block times are good to about two hours), with nothing in it a
+quantum computer could forge. Proofs here are never changed or removed. Check one with the official client and your own Bitcoin node,
 `ots verify -d ANCHOR_HASH SSSSSSSS.ots`, or all of them against the pins: `bash termux/rf-ots.sh verify`.
 MD
 }
@@ -320,15 +322,15 @@ publish() {  # the proofs listed in $WORK/ready, as one fast-forward commit of t
   commit="$(printf 'ots: Bitcoin proofs of anchors %s\n\nrf-ots %s\n' "$shown" "$RF_OTS_VERSION" | g commit-tree "$tree" ${tip:+-p "$tip"})"
   # A plain push of a commit that exists (an empty one would delete the branch); never forced.
   if [[ ! $commit =~ ^[0-9a-f]{40,64}$ ]] || ! gnet push -q origin "$commit:refs/heads/$RF_OTS_BRANCH" >>"$LOG_FILE" 2>&1; then
-    bad "published" "push to $RF_OTS_BRANCH failed (see $LOG_FILE); the proofs go out with the next run"
-    return 5
+    bad "published" "push to $RF_OTS_BRANCH failed (see $LOG_FILE); the proofs go out with the next run"; return 5
   fi
   g update-ref "refs/remotes/origin/$RF_OTS_BRANCH" "$commit"
   ok "published" "$RF_OTS_BRANCH ${commit:0:12}: Bitcoin proofs of anchors $shown"
 }
 finish() {
+  local outcome=([2]="${Y}incomplete: the next run retries" [5]="${Y}not pushed: the next run retries")
   log "END rc=$1"
-  if (($1)); then printf '\n── %sneeds attention (exit %d)%s ──\n' "$R" "$1" "$N"; else printf '\n── %sdone%s ──\n' "$G" "$N"; fi
+  if (($1)); then printf '\n── %s (exit %d)%s ──\n' "${outcome[$1]:-${R}needs attention}" "$1" "$N"; else printf '\n── %sdone%s ──\n' "$G" "$N"; fi
   if (($1)) && command -v termux-notification >/dev/null 2>&1; then timeout 20 termux-notification --id rf-ots \
     --title "RightsFrames Bitcoin proofs: exit $1" --content "log: $LOG_FILE" >/dev/null 2>&1 || true; fi
   exit "$1"
@@ -386,7 +388,7 @@ MODE=${1:-run}
 case $MODE in
   run|verify|--install) shift $(($# > 0)) ;;
   --version) printf 'rf-ots %s\n' "$RF_OTS_VERSION"; exit 0 ;;
-  -h|--help) sed -n '/^#  The anchors/,/^#  pushed; 1 usage/p' "$SELF" | sed -E 's/^# {0,2}//'; exit 0 ;;
+  -h|--help) sed -n '/^#  The anchors/,/^#  branch); 5 checked/p' "$SELF" | sed -E 's/^# {0,2}//'; exit 0 ;;
   *) die "unknown argument: $1 (see --help)" ;;
 esac
 (($# == 0)) || [[ $MODE == verify && $# -le 2 ]] || die "unexpected argument: $1 (see --help)"
@@ -394,6 +396,5 @@ esac
    && $RF_OTS_BRANCH =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && $RF_OTS_BRANCH != *..* ]] || die "a malformed RF_OTS_ setting (see --help)"
 { command -v "$PYTHON" && command -v git; } >/dev/null 2>&1 || die "needs $PYTHON and git: pkg install python git"
 if [[ $MODE == verify ]]; then LOG_FILE=/dev/null; else mkdir -p -- "$RF_OTS_HOME"; fi
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/rf-ots.XXXXXX")"
-trap 'rm -rf -- "$WORK"' EXIT
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/rf-ots.XXXXXX")"; trap 'rm -rf -- "$WORK"' EXIT
 case $MODE in run) do_run ;; --install) do_install ;; verify) rc=0; do_verify "$@" || rc=$?; exit "$rc" ;; esac
