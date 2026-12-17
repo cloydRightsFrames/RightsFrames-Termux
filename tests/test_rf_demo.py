@@ -47,6 +47,26 @@ def test_demo_all_expectations_hold(capsys):
             assert item['outcome'].startswith('REJECTED'), name
 
 
+def test_demo_node_env_drops_key_custody(tmp_path, monkeypatch):
+    """A demo node keeps plain keys even where the operator requires sealed ones."""
+    for name in ('RF_REQUIRE_SEALED_KEYS', 'RF_KEY_PASSPHRASE', 'RF_KEY_PASSPHRASE_FILE',
+                 'RF_ANCHOR_SIGNER_COMMAND'):
+        monkeypatch.setenv(name, '1')
+    monkeypatch.setenv('RF_DEMO_UNRELATED', 'kept')
+    env = _load_demo().node_env(tmp_path)
+    assert not {'RF_REQUIRE_SEALED_KEYS', 'RF_KEY_PASSPHRASE', 'RF_KEY_PASSPHRASE_FILE',
+                'RF_ANCHOR_SIGNER_COMMAND'} & env.keys()
+    assert env['RF_DEMO_UNRELATED'] == 'kept'
+    assert env['RF_DATA_DIR'] == str(tmp_path)
+
+
+def test_demo_passes_where_sealed_keys_are_required(capsys, monkeypatch):
+    """termux/rf.sh exports RF_REQUIRE_SEALED_KEYS=1; `rf demo` must still run."""
+    monkeypatch.setenv('RF_REQUIRE_SEALED_KEYS', '1')
+    assert _load_demo().main(['--entries', '3', '--json']) == 0
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])['passed'] is True
+
+
 def test_demo_rejects_too_few_entries():
     assert _load_demo().main(['--entries', '2']) == 1
 
