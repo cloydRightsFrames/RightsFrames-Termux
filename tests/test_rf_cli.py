@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from importlib import metadata
 from pathlib import Path
 
 import pytest
@@ -436,7 +438,6 @@ class Tailnet:
         pgrep = shutil.which('pgrep')
         if pgrep is None:
             pytest.skip('needs pgrep')
-        node.stub('pgrep', f'if [ "$1" = -x ] && [ "$2" = tailscaled ]; then exec {pgrep} "$@"; fi\nexit 1\n')
         daemon = self.dir / 'tailscaled'
         daemon.write_text(f'#!{BASH}\nsleep 600\n')
         daemon.chmod(0o755)
@@ -445,6 +446,8 @@ class Tailnet:
             [BASH, '-c', f'"{daemon}" --tun=userspace-networking --socket="{self.socket}" '
                          '>/dev/null 2>&1 </dev/null & echo $!'],
             check=True, text=True, capture_output=True).stdout.strip()
+        # Only this stand-in: a node running its own tailscaled must not answer instead.
+        node.stub('pgrep', f'if [ "$1" = -x ] && [ "$2" = tailscaled ]; then echo {self.pid}; exit 0; fi\nexit 1\n')
         node.stub('tailscale', f"""
 printf '%s\\n' "$*" >> {self.calls}
 sock=""
@@ -572,12 +575,20 @@ def test_a_tailscale_wrapper_that_passes_the_socket_itself(node, tailnet):
 
 def test_doctor_names_the_lock_by_its_full_path(node):
     lock = node.repo / 'core' / 'requirements.txt'
-    text = lock.read_text()
     name = 'cryptography'
-    start = text.index(name + '==')
-    version = text[start + len(name) + 2:].split()[0]
-    lock.write_text(text.replace(f'{name}=={version}', f'{name}==0.0.1', 1))
-    proc = node.rf('doctor')
+
+    # The lock asks for what this Python has, but 0.0.1 of cryptography: other packages
+    # that differ (a phone's Python drifts from the lock) are listed first and would push
+    # cryptography out of the three the doctor names.
+    def pin(match: re.Match) -> str:
+        try:
+            have = metadata.version(match.group(1))
+        except metadata.PackageNotFoundError:
+            return match.group(0)
+        return f'{match.group(1)}=={"0.0.1" if match.group(1) == name else have}'
+
+    lock.write_text(re.sub(r'^([A-Za-z0-9][A-Za-z0-9_.-]*)==([^\s;\\]+)', pin, lock.read_text(), flags=re.M))
+    proc = node.rf('doctor', PYTHON=sys.executable)
     assert f'{name} ' in proc.stdout and '(locked 0.0.1)' in proc.stdout, proc.stdout
     assert 'every other app on this Python' in proc.stdout
     assert f'fix: python -m pip install --require-hashes -r {lock}' in proc.stdout
