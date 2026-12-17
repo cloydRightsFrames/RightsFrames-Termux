@@ -471,6 +471,9 @@ function Find-KitDownloads([string]$Like, [datetime]$Since = [datetime]::MinValu
           ($_.Name -like $Like -or ($_.Name -like 'drive-download-*' -and $_.LastWriteTime -gt $recent)) } |
         Sort-Object LastWriteTime -Descending)) {
     if ($i.PSIsContainer) {
+      # Still being filled: a file added in the last seconds changes the folder's own time,
+      # also when the files keep older times (an unzip, a copy).
+      if ((Get-Item -LiteralPath $i.FullName -Force).LastWriteTime -gt (Get-Date).AddSeconds(-5)) { continue }
       $files = @(Get-ChildItem -LiteralPath $i.FullName -File -Recurse -Force -ErrorAction SilentlyContinue |
           Where-Object { $_.Name -notin 'desktop.ini', 'Thumbs.db' })
       if (-not @($files | Where-Object { $_.Name -eq 'rf-next-key.json' }).Count) { continue }
