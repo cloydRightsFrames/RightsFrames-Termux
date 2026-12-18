@@ -39,7 +39,10 @@ def test_git_head_matches_origin():
         head_sha,
     )
 
-    assert ancestry.returncode == 0 or head_sha == origin_sha
+    behind = run('git', 'rev-list', '--count', f'{head_sha}..{origin_sha}').stdout.strip()
+    assert ancestry.returncode == 0 or head_sha == origin_sha, (
+        f'this checkout ({head_sha[:10]}) does not contain origin/main ({origin_sha[:10]}, '
+        f'{behind or "some"} commit(s) ahead of it): bring it up to date first (on a node: rf sync)')
 
 
 def test_git_fsck_has_no_fatal_errors():
