@@ -22,7 +22,8 @@
 #    rf-backup status                   # each target's backups, and the newest one's age
 #    rf-backup restore [TARGET|FILE]    # on a new phone too: the newest backup, proven, restored
 #
-#  TARGET: gdrive:RightsFrames, an rclone remote (pkg install rclone, then rclone config),
+#  TARGET: gdrive:RightsFrames, an rclone remote (pkg install rclone, then rclone config; for
+#  remotes only rf-backup uses: rclone --config ~/.rightsframes/backup/rclone.conf config),
 #  or a folder such as ~/storage/external-1/RightsFrames on an SD card (termux-setup-storage).
 #  Exit codes: 0 done; 2 incomplete, the next run retries (a target unreachable); 4 needs
 #  attention (an archive that does not prove, a copy that reads back different, a ledger
@@ -55,6 +56,7 @@ export RF_DATA_DIR="${RF_DATA_DIR:-$HOME/rightsframes-data}"                # th
 export RF_STATE_DIR="${RF_STATE_DIR:-$HOME/.rightsframes}"                  # pins, logs, proofs
 export RF_REPO_DIR="${RF_REPO_DIR:-$(cd -- "$(dirname -- "$SELF")/.." && pwd -P)}"
 RF_BACKUP_HOME="${RF_BACKUP_HOME:-$RF_STATE_DIR/backup}"                    # targets, log, lock
+if [[ -z ${RCLONE_CONFIG:-} && -f $RF_BACKUP_HOME/rclone.conf ]]; then export RCLONE_CONFIG="$RF_BACKUP_HOME/rclone.conf"; fi  # no password: cron types none
 RF_PINS_FILE="${RF_PINS_FILE:-$RF_STATE_DIR/node-pins.jsonl}"               # if GitHub is out of reach
 RF_BACKUP_SCHEDULE="${RF_BACKUP_SCHEDULE:-23 5 * * *}"                      # after rf-daily's 03:17
 export RF_BACKUP_KEEP="${RF_BACKUP_KEEP:-14}" RF_BACKUP_MAX_MB="${RF_BACKUP_MAX_MB:-512}"
@@ -197,7 +199,7 @@ def proven(name, files, blob, report):  # one line: what the archive holds, and 
             f'keys open: {", ".join(report["keys"]) or "none here"}')
 def remote(target): return ':' in target.split('/')[0]  # an rclone remote such as gdrive:Backups, not a folder
 def rclone(*args, data=None, missing=False):
-    try: return subprocess.run(['rclone', '--contimeout=30s', '--retries=2', *args], input=data, capture_output=True, timeout=3600, check=True).stdout
+    try: return subprocess.run(['rclone', '--ask-password=false', '--contimeout=30s', '--retries=2', *args], input=data, capture_output=True, timeout=3600, check=True).stdout
     except FileNotFoundError: raise Unreachable('rclone is not installed: pkg install rclone') from None
     except subprocess.TimeoutExpired: raise Unreachable('rclone took over an hour') from None
     except subprocess.CalledProcessError as exc:
@@ -283,8 +285,7 @@ def restore(source, pins_path, dest=''):
     data, home, moved, left = Path(ENV['RF_DATA_DIR']), Path(ENV['RF_STATE_DIR']), 0, 0
     if data.is_dir() and not any(data.iterdir()): data.rmdir()  # an empty folder holds nothing to keep
     if not data.exists():
-        data.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(root / 'data', data)
+        data.parent.mkdir(parents=True, exist_ok=True); shutil.move(root / 'data', data)
         say('ok', 'data', f'restored to {data}')
     else: say('warn', 'data', f'{data} is already there and was left as it is; the backup is in {root / "data"}')
     for path in sorted(p for p in (root / 'home').rglob('*') if p.is_file()):
@@ -329,8 +330,7 @@ pins() {  # the public pins from rf-node-pins on GitHub, else this phone's own c
   fi
 }
 finish() {
-  local outcome=([2]="${Y}incomplete: the next run retries")
-  log "END rc=$1"
+  local outcome=([2]="${Y}incomplete: the next run retries"); log "END rc=$1"
   if (($1)); then printf '\n── %s (exit %d)%s ──\n' "${outcome[$1]:-${R}needs attention}" "$1" "$N"; notify "$1" "log: $LOG_FILE"; else printf '\n── %sdone%s ──\n' "$G" "$N"; fi
   exit "$1"
 }
@@ -362,10 +362,10 @@ do_install() {
   for target; do
     if [[ $target == *:* && ${target%%/*} == *:* ]]; then
       command -v rclone >/dev/null 2>&1 || die "rclone is not installed: pkg install rclone, then rclone config"; here=0
+      [[ $target == :* ]] || grep -qxF -- "${target%%:*}:" < <(rclone --ask-password=false listremotes 2>/dev/null) || die "no rclone remote ${target%%:*}: here, or rclone's config is password-locked (see --help, TARGET)"
     elif [[ $target != /* || $target == *$'\n'* ]]; then die "a folder target needs an absolute path: $target"; fi
   done
-  mkdir -p -- "$RF_BACKUP_HOME" && printf '%s\n' "$@" >"$RF_BACKUP_HOME/targets"
-  ok "targets" "$* (in $RF_BACKUP_HOME/targets)"
+  mkdir -p -- "$RF_BACKUP_HOME" && printf '%s\n' "$@" >"$RF_BACKUP_HOME/targets" && ok "targets" "$* (in $RF_BACKUP_HOME/targets)"
   [[ -d $dir && -w $dir ]] || dir="$HOME/bin"
   mkdir -p -- "$dir" && chmod 0700 -- "$SELF" && ln -sfn -- "$SELF" "$dir/rf-backup" && ok "installed" "$dir/rf-backup -> $SELF"
   previous="$(crontab -l 2>/dev/null || true)" && printf '%s\n' "$previous" >"$RF_BACKUP_HOME/crontab.before-$(date -u +%Y%m%dT%H%M%SZ)"
