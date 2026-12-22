@@ -73,3 +73,9 @@ a8163d19ff5679794395b353f1b66204c0191977:tests/test_witness.py:generic-api-key:1
 0ca3baacbce61e7f1dd9598b7e10f904f9d6f9f6:tools/rf-kit.ps1:generic-api-key:78
 0ca3baacbce61e7f1dd9598b7e10f904f9d6f9f6:tests/test_rf_kit.py:generic-api-key:495
 0ca3baacbce61e7f1dd9598b7e10f904f9d6f9f6:tests/test_rf_kit.py:generic-api-key:497
+
+# Key FILE NAMES (signing_key_mldsa*.pem) in the rf-kit key tables; no key material on the line. Checked 2026-12-21. (4)
+e085c284bceb2f46798df9fcfdd86019c2b4b2fd:tests/test_rf_kit.py:generic-api-key:524
+e085c284bceb2f46798df9fcfdd86019c2b4b2fd:tests/test_rf_kit.py:generic-api-key:526
+e085c284bceb2f46798df9fcfdd86019c2b4b2fd:tools/rf-kit.ps1:generic-api-key:77
+e085c284bceb2f46798df9fcfdd86019c2b4b2fd:tools/rf-kit.ps1:generic-api-key:78
