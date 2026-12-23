@@ -1,11 +1,13 @@
-#!/usr/bin/env bash
+#!/data/data/com.termux/files/usr/bin/bash
 # =============================================================================
 #  rf-backup.sh — off-phone backups of the node, proven to restore every day
 # =============================================================================
 #  Lose the phone and the ledger goes with it: the public record proves what was
 #  anchored, but the entries, the sealed keys and the run logs exist only on the phone.
-#  rf-backup takes one consistent snapshot of the data directory and ~/.rightsframes
-#  (never the passphrase file), seals it with the key passphrase you already keep off
+#  rf-backup takes one consistent snapshot of the data directory and of the node's own
+#  records in ~/.rightsframes (pins, reports and logs; never the passphrase file, nor
+#  another tool's folders there, which each run names: to add one, write its name in
+#  ~/.rightsframes/backup/also), seals it with the key passphrase you already keep off
 #  the phone (the sealed keys' own Argon2id or scrypt, then AES-256-GCM) and copies it
 #  to every target: an rclone remote (Google Drive, OneDrive, Dropbox, S3, your PC over
 #  SFTP) or a folder on an SD card. Before anything is sent, the archive is
@@ -22,12 +24,14 @@
 #    rf-backup status                   # each target's backups, and the newest one's age
 #    rf-backup restore [TARGET|FILE]    # on a new phone too: the newest backup, proven, restored
 #
-#  TARGET: gdrive:RightsFrames, an rclone remote (pkg install rclone, then rclone config; for
-#  remotes only rf-backup uses: rclone --config ~/.rightsframes/backup/rclone.conf config),
+#  TARGET: gdrive:RightsFrames, an rclone remote (pkg install rclone, then for Google Drive:
+#  rclone --config ~/.rightsframes/backup/rclone.conf config create --no-output gdrive drive
+#  scope=drive.file; without --no-output rclone shows the login token on the screen),
 #  or a folder such as ~/storage/external-1/RightsFrames on an SD card (termux-setup-storage).
 #  Exit codes: 0 done; 2 incomplete, the next run retries (a target unreachable); 4 needs
-#  attention (an archive that does not prove, a copy that reads back different, a ledger
-#  behind or off the public pins, no recent backup); 1 usage or setup error.
+#  attention (an archive that does not prove, a copy that reads back different, a record
+#  over RF_BACKUP_MAX_MB left out so that the ledger still goes, no recent backup, a ledger
+#  behind or off the public pins); 1 usage or setup error.
 # =============================================================================
 # Written for bash. Started by sh (dash on Termux), zsh or busybox, it would stop
 # at the first bash construct with a cryptic error, so it runs itself with bash.
@@ -46,7 +50,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 set -Eeuo pipefail
 umask 077
-readonly RF_BACKUP_VERSION="1.0.0" EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux" CRON_TAG="# RightsFrames-Termux rf-backup"
+readonly RF_BACKUP_VERSION="1.1.0" EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux" CRON_TAG="# RightsFrames-Termux rf-backup"
 SELF="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 # cron starts jobs with a bare PATH and no TMPDIR, and Android has no writable /tmp.
@@ -57,6 +61,8 @@ export RF_STATE_DIR="${RF_STATE_DIR:-$HOME/.rightsframes}"                  # pi
 export RF_REPO_DIR="${RF_REPO_DIR:-$(cd -- "$(dirname -- "$SELF")/.." && pwd -P)}"
 RF_BACKUP_HOME="${RF_BACKUP_HOME:-$RF_STATE_DIR/backup}"                    # targets, log, lock
 if [[ -z ${RCLONE_CONFIG:-} && -f $RF_BACKUP_HOME/rclone.conf ]]; then export RCLONE_CONFIG="$RF_BACKUP_HOME/rclone.conf"; fi  # no password: cron types none
+if [[ -z ${RF_BACKUP_ALSO:-} && -s $RF_BACKUP_HOME/also ]]; then RF_BACKUP_ALSO="$(<"$RF_BACKUP_HOME/also")"; fi
+export RF_BACKUP_ALSO="${RF_BACKUP_ALSO:-}"                                 # more names in ~/.rightsframes to take
 RF_PINS_FILE="${RF_PINS_FILE:-$RF_STATE_DIR/node-pins.jsonl}"               # if GitHub is out of reach
 RF_BACKUP_SCHEDULE="${RF_BACKUP_SCHEDULE:-23 5 * * *}"                      # after rf-daily's 03:17
 export RF_BACKUP_KEEP="${RF_BACKUP_KEEP:-14}" RF_BACKUP_MAX_MB="${RF_BACKUP_MAX_MB:-512}"
@@ -92,6 +98,10 @@ MAGIC, SCHEMA, UTC, MAX = b'rf.backup.v1 ', 'rf.backup.v1', datetime.timezone.ut
 NAME = re.compile(r'rf-backup-(\d{8}T\d{6}Z)-a(\d{8})\.rfb')
 MEMBER = re.compile(r'(data|home)(/(?!\.\.?(/|$))[^/\x00-\x1f\x7f]+)+')  # no absolute path, no .., no control characters
 SKIP = re.compile(ENV.get('RF_BACKUP_SKIP') or r'^home/(secrets|backup|pinnacle)/|\.(lock|part)$|-(wal|shm|journal)$')
+# What the node's own tools keep in ~/.rightsframes. Another tool's folders there (archives, virtual environments, a
+# live database, which copied file by file would not open again) stay out: they are not the node's, and must never
+# keep the ledger from being saved.
+STATE = f'attest daily node-pins.jsonl oversight rf rf-kit-rekeyed rf-kit-sending sync {ENV["RF_BACKUP_ALSO"]}'.split()
 SECRET = os.path.realpath(ENV.get('RF_KEY_PASSPHRASE_FILE') or os.devnull)  # never in a backup, wherever it is kept
 KEYS = {**kk.KEY_FILES, 'checkpoint': ('checkpoint_key.pem', 'checkpoint_key.pub.pem')}
 class Bad(Exception): """An archive, a copy or a ledger that fails its proof."""
@@ -103,21 +113,29 @@ def sqlite_copy(path):  # a consistent copy of a live SQLite database, made by S
         with contextlib.closing(sqlite3.connect(Path(path).absolute().as_uri() + '?mode=ro', uri=True, timeout=60)) as live, \
                 contextlib.closing(sqlite3.connect(f'{tmp}/copy.db')) as copy: live.backup(copy)
         return Path(tmp, 'copy.db').read_bytes()
-def snapshot():  # {archive name: bytes}: the data directory and ~/.rightsframes, as of one moment
-    roots, files, total = {'data': os.path.realpath(ENV['RF_DATA_DIR']), 'home': os.path.realpath(ENV['RF_STATE_DIR'])}, {}, 0
+def largest(sizes): return ', '.join(f'{name} ({sizes[name] >> 20} MB)' for name in sorted(sizes, key=sizes.get, reverse=True)[:3])
+def snapshot():  # ({archive name: bytes}, {too big: size}, [another tool's]): the data directory and the node's records, as of one moment
+    roots, sizes, big = {'data': os.path.realpath(ENV['RF_DATA_DIR']), 'home': os.path.realpath(ENV['RF_STATE_DIR'])}, {}, {}
     with rf_filelock.exclusive_file_lock(Path(roots['data'], 'anchors.lock')):  # no anchor is written meanwhile
         for top, root in roots.items():
             for folder, dirs, names in os.walk(root):
+                if top == 'home' and folder == root: dirs[:], names = [d for d in dirs if d in STATE], [n for n in names if n in STATE]
                 dirs[:] = sorted(d for d in dirs if os.path.join(folder, d) not in roots.values())  # each root once
                 for path in sorted(os.path.join(folder, name) for name in names):
                     arc = f'{top}/{os.path.relpath(path, root)}'
                     if SKIP.search(arc) or os.path.realpath(path) == SECRET or not stat.S_ISREG(os.lstat(path).st_mode): continue
                     if not MEMBER.fullmatch(arc): raise Bad(f'{path!r} has a name a backup cannot hold: rename it')
-                    files[arc] = Path(path).read_bytes()
-                    if files[arc][:16] == b'SQLite format 3\x00': files[arc] = sqlite_copy(path)
-                    if (total := total + len(files[arc])) > MAX: raise Bad(f'over RF_BACKUP_MAX_MB ({MAX >> 20} MB)')
+                    sizes[arc] = os.lstat(path).st_size
+        for arc in sorted((name for name in sizes if name.startswith('home/')), key=sizes.get, reverse=True):
+            if sum(sizes.values()) <= MAX: break
+            big[arc] = sizes.pop(arc)  # the largest record gives way: the ledger and the keys always go
+        if sum(sizes.values()) > MAX: raise Bad(f'the data directory is over RF_BACKUP_MAX_MB ({MAX >> 20} MB): {largest(sizes)}')
+        files = {arc: Path(roots[arc[:4]], arc[5:]).read_bytes() for arc in sizes}
+        for arc, data in files.items():
+            if data[:16] == b'SQLite format 3\x00': files[arc] = sqlite_copy(Path(roots[arc[:4]], arc[5:]))
     if 'data/ledger.db' not in files: raise Bad(f'no ledger.db in {roots["data"]}')
-    return files
+    return files, big, sorted(name for name in os.listdir(roots['home']) if name not in STATE and not SKIP.search(f'home/{name}')
+                              and not SKIP.search(f'home/{name}/') and os.path.join(roots['home'], name) not in roots.values())
 def newest(files):  # (seq, anchor hash) of the snapshot's last anchor; (0, '') before the first
     lines = [line for line in files.get('data/anchors.jsonl', b'').splitlines() if line.strip()]
     last = json.loads(lines[-1]) if lines else {}
@@ -228,15 +246,17 @@ def prune(target):  # keeps the newest RF_BACKUP_KEEP and the first backup of ea
     return len(found) - len(keep)
 def backup(pins_path, *targets):
     if (passphrase := ks.passphrase_from_env()) is None: raise Bad('no key passphrase (RF_KEY_PASSPHRASE_FILE): the archive is sealed with it')
-    created, files = datetime.datetime.now(UTC), snapshot()
+    created, (files, big, others) = datetime.datetime.now(UTC), snapshot()
     name = f'rf-backup-{created:%Y%m%dT%H%M%SZ}-a{newest(files)[0]:08d}.rfb'
     blob = seal(pack(files, created), passphrase)
     _, _, report = prove(blob, passphrase, pins_path)
     if report['behind'] > 0:
         raise Bad(f'the ledger ends at anchor #{report["anchors"]}, {report["behind"]} behind the public pins: this phone lost anchors, or the pins are not its own')
     say('ok', 'archive', proven(name, files, blob, report))
+    if others: say('note', 'left out', f"another tool's, in {ENV['RF_STATE_DIR']}: {', '.join(others[:12])}" + (f' and {len(others) - 12} more' if others[12:] else ''))
+    if big: say('warn', 'left out', f'{len(big)} record(s), to stay within RF_BACKUP_MAX_MB ({MAX >> 20} MB): {largest(big)}')
     if not report['pins']: say('warn', 'pins', 'no public pin covers this ledger yet: it verifies, but only against itself')
-    status, outcome = 0, {}
+    status, outcome = 4 if big else 0, {}
     for target in targets:
         try:
             put(target, name, blob)
@@ -255,7 +275,7 @@ def backup(pins_path, *targets):
         from core import rf_core  # the live ledger, in RF_DATA_DIR
         entry = rf_core.append_entry('node.backup', {
             'schema': SCHEMA, 'rf_backup_version': ENV['RF_BACKUP_VERSION'], 'archive': name, 'archive_sha256': sha(blob),
-            'archive_bytes': len(blob), 'files': len(files), 'entries': report['entries'], 'ledger_head': report['head'],
+            'archive_bytes': len(blob), 'files': len(files), 'left_out': len(big), 'entries': report['entries'], 'ledger_head': report['head'],
             'anchors': report['anchors'], 'pins_matched': report['pins'], 'keys_open': report['keys'], 'targets': outcome})
         say('ok', 'ledger', f'entry {entry["id"]} records the proven backup')
     return status

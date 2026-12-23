@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -100,7 +101,8 @@ def test_a_backup_is_proven_recorded_and_restores_on_a_new_phone(phone):
 
 
 def test_the_passphrase_is_never_in_a_backup_wherever_it_is_kept(phone):
-    elsewhere = phone.home / '.rightsframes' / 'my-passphrase'
+    elsewhere = phone.home / '.rightsframes' / 'rf' / 'my-passphrase'  # among the records a backup holds
+    elsewhere.parent.mkdir(exist_ok=True)
     shutil.copy(phone.secrets / 'rf_key_passphrase', elsewhere)
     assert backup(phone, targets=str(phone.card), RF_KEY_PASSPHRASE_FILE=str(elsewhere)).returncode == 0
     env = new_phone(phone)
@@ -111,6 +113,79 @@ def test_the_passphrase_is_never_in_a_backup_wherever_it_is_kept(phone):
     everywhere = [p for root in (out, Path(env['HOME'])) for p in root.rglob('*') if p.is_file()]
     holding = [p for p in everywhere if b'correct horse battery staple' in p.read_bytes()]
     assert holding == [Path(env['HOME']) / '.rightsframes' / 'secrets' / 'rf_key_passphrase']
+
+
+def sparse(path: Path, mb: int) -> Path:
+    """A file of that size that takes no space on the disk."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'wb') as handle:
+        handle.truncate(mb << 20)
+    return path
+
+
+def restored_state(node: Phone) -> Path:
+    env = new_phone(node)
+    proc = backup(node, 'restore', str(node.card), **env)
+    assert proc.returncode == 0, proc.out
+    return Path(env['HOME']) / '.rightsframes'
+
+
+def test_another_tools_folders_stay_out_and_are_named(phone):
+    state = phone.home / '.rightsframes'
+    sparse(state / 'vault' / 'archives' / 'old.tar.age', 600)
+    (state / 'ops' / 'pgdata').mkdir(parents=True)
+    (state / 'ops' / 'pgdata' / 'PG_VERSION').write_text('18')
+    (state / 'oversight' / 'logs').mkdir(parents=True)
+    (state / 'oversight' / 'logs' / 'run.log').write_text('kept')
+    proc = backup(phone, targets=str(phone.card))
+    assert proc.returncode == 0, proc.out
+    assert 'ops, vault' in proc.out
+    restored = restored_state(phone)
+    assert (restored / 'oversight' / 'logs' / 'run.log').read_text() == 'kept'
+    assert (restored / 'daily' / 'last-run.json').is_file() and (restored / 'node-pins.jsonl').is_file()
+    assert not (restored / 'vault').exists() and not (restored / 'ops').exists()
+
+
+def test_another_tools_folder_is_backed_up_once_it_is_named(phone):
+    state = phone.home / '.rightsframes'
+    for name in ('one', 'two', 'three'):
+        (state / name).mkdir()
+        (state / name / 'file').write_text(name)
+    (state / 'backup').mkdir(exist_ok=True)
+    (state / 'backup' / 'also').write_text('one\ntwo\n')
+    proc = backup(phone, targets=str(phone.card))
+    assert proc.returncode == 0 and ': three' in proc.out, proc.out
+    restored = restored_state(phone)
+    assert [name for name in ('one', 'two', 'three') if (restored / name / 'file').is_file()] == ['one', 'two']
+    assert (restored / 'daily').is_dir()
+
+
+def test_every_record_the_nodes_own_scripts_keep_is_in_a_backup():
+    """A new tool's folder in ~/.rightsframes is either backed up or left out on purpose."""
+    used = {name for script in (ROOT / 'termux').glob('*.sh')
+            for name in re.findall(r'(?:HOME|~)/\.rightsframes/([\w-]+(?:\.jsonl)?)', script.read_text(encoding='utf-8'))}
+    taken = set(re.search(r"^STATE = f'([^{]+)", SCRIPT.read_text(encoding='utf-8'), re.M).group(1).split())
+    assert used - taken == {'backup', 'pinnacle', 'secrets'}  # its own files, service logs, the passphrase
+    assert taken <= used
+
+
+def test_a_record_too_big_gives_way_to_the_ledger_and_needs_attention(phone):
+    logs = phone.home / '.rightsframes' / 'oversight' / 'logs'
+    sparse(logs / 'big.log', 600)
+    (logs / 'small.log').write_text('kept')
+    proc = backup(phone, targets=str(phone.card))
+    assert proc.returncode == 4 and 'home/oversight/logs/big.log (600 MB)' in proc.out, proc.out
+    assert 'copy read back byte for byte' in proc.out
+    assert 'left_out' in str(entries(phone.data)[-1])
+    restored = restored_state(phone) / 'oversight' / 'logs'
+    assert [p.name for p in restored.iterdir()] == ['small.log']
+
+
+def test_a_data_directory_over_the_limit_names_its_largest_files(phone):
+    sparse(phone.data / 'old' / 'copy.bin', 600)
+    proc = backup(phone, targets=str(phone.card))
+    assert proc.returncode == 4 and 'data/old/copy.bin (600 MB)' in proc.out, proc.out
+    assert archives(phone.card) == []
 
 
 def test_a_restore_overwrites_nothing(phone):
