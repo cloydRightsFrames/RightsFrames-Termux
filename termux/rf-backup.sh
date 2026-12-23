@@ -22,8 +22,9 @@
 #    rf-backup status                   # each target's backups, and the newest one's age
 #    rf-backup restore [TARGET|FILE]    # on a new phone too: the newest backup, proven, restored
 #
-#  TARGET: gdrive:RightsFrames, an rclone remote (pkg install rclone, then rclone config; for
-#  remotes only rf-backup uses: rclone --config ~/.rightsframes/backup/rclone.conf config),
+#  TARGET: gdrive:RightsFrames, an rclone remote (pkg install rclone, then for Google Drive:
+#  rclone --config ~/.rightsframes/backup/rclone.conf config create --no-output gdrive drive
+#  scope=drive.file; without --no-output rclone shows the login token on the screen),
 #  or a folder such as ~/storage/external-1/RightsFrames on an SD card (termux-setup-storage).
 #  Exit codes: 0 done; 2 incomplete, the next run retries (a target unreachable); 4 needs
 #  attention (an archive that does not prove, a copy that reads back different, a ledger

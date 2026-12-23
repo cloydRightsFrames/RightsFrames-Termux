@@ -397,12 +397,21 @@ protected folders with `RF_RECLAIM_PROTECT=dir1:dir2`.
 
 `rf backup` (`termux/rf-backup.sh`) copies the node off the phone, so that losing the
 phone does not lose the ledger. Set it up once with a target: an rclone remote (Google
-Drive, OneDrive, S3, your PC over SFTP) or a folder on an SD card.
+Drive, OneDrive, S3, your PC over SFTP) or a folder on an SD card. For Google Drive, the
+first two lines below connect it: a browser opens to sign in, and rclone can then see only
+the files it made itself.
 
+    pkg install rclone && mkdir -p ~/.rightsframes/backup
+    rclone --config ~/.rightsframes/backup/rclone.conf config create --no-output gdrive drive scope=drive.file
     bash ~/RightsFrames-Termux/termux/rf-backup.sh --install gdrive:RightsFrames
     rf backup                 # back up now (a cron job does it every day at 05:23)
     rf backup status          # each target's newest backup and its age
     rf backup restore         # the newest backup, proven, on this phone or a new one
+
+Keep `--no-output`: without it, rclone shows the login token on the screen. rclone's
+built-in Google login will be [heavily rate limited from 1 April 2027](https://forum.rclone.org/t/google-drive-and-google-photos-users-action-required/54005/28);
+before then, [make your own client ID](https://rclone.org/drive/#making-your-own-client-id)
+or use another remote.
 
 Each backup is one snapshot of the ledger, the sealed keys and `~/.rightsframes`, sealed
 with the key passphrase. Before it is sent, it is opened and unpacked, every key in it is

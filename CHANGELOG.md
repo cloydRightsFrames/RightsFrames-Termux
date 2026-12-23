@@ -10,6 +10,9 @@ every release is an annotated tag built, reproduced and attested by
 - **`rf-backup` starts in every Termux session** (`termux/rf-backup.sh`). Its first line named
   `/usr/bin/env`, which Android does not have, so the command by itself did not start where
   termux-exec is not loaded. `rf backup` and the daily cron job were not affected.
+- **The Google Drive setup for `rf backup` keeps the login token off the screen** (README,
+  `termux/rf-backup.sh`). They named `rclone config`, which shows it at the end. The README
+  also says that rclone's built-in Google login will be rate limited from 1 April 2027.
 
 ## v0.7.0
 
