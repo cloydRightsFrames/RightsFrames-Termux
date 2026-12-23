@@ -10,12 +10,14 @@ alarms. Google Drive is what the browser downloads from it: a zip, or a folder.
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime as dt
 import hashlib
 import importlib.util
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -410,6 +412,71 @@ def test_the_phone_rotates_with_the_kit_from_the_pc_then_sends_the_new_one(phone
     assert len((phone.record / 'node-pins.jsonl').read_text().splitlines()) == pins + 1
     assert not list(phone.home.glob('rf-kit-*')) and sorted(os.listdir(phone.download)) == []
     assert not (phone.home / '.rightsframes' / 'rf-kit-sending').exists()
+
+
+def _cut_short_before_the_install(phone) -> None:
+    """The phone loses power right after an upgrade wrote its anchor: the old keys are still in place."""
+    before = phone.tmp / 'before'
+    shutil.copytree(phone.data, before)
+    phone.rotate_keys('upgrade', '--kit', str(phone.home / 'rf-kit-1'), '--new-kit', str(phone.home / 'rf-kit-2'))
+    for path in phone.data.glob('signing_key*'):
+        path.unlink()
+    for path in before.glob('signing_key*'):
+        shutil.copy2(path, phone.data / path.name)
+
+
+@pq
+@phone_runs
+def test_the_phone_finishes_an_upgrade_cut_short_before_its_keys_were_installed(phone):
+    used = _manifest(phone.home / 'rf-kit-1')
+    _cut_short_before_the_install(phone)
+    made = _manifest(phone.home / 'rf-kit-2')
+    status = phone.sh('status')  # the new public keys are missing, so the anchor log does not verify
+    assert status.returncode == 0 and 'cut short before its keys were installed' in status.stdout, status.stdout
+    rotating = phone.start('rotate')  # it asks nothing: the rotation is in the anchor log already
+    _wait_for((phone.download / 'rf-kit-2.to-pc').exists, timeout=300, what='the rotation and rf-kit-2')
+    (phone.download / 'rf-kit-2.sha256').write_text(_receipt(phone.home / 'rf-kit-2'))
+    out = rotating.communicate(timeout=180)[0]
+    assert rotating.returncode == 0, out
+    assert 'Finishing the interrupted rotation to rf-kit-1' in out
+    assert 'Rotated: the node signs with suite v6 keys now' in out and 'rf-kit-2 is off the phone' in out
+    status = phone.rotate_keys('status')
+    assert status['suite'] == 'v6' and status['key_id'] == used['key_id'] and len(status['rotations']) == 1
+    assert status['next_key_digest'] == made['next_key_digest'] and not status['install_pending']
+    assert not list(phone.home.glob('rf-kit-*'))
+
+
+@pq
+@phone_runs
+def test_an_interrupted_upgrade_does_not_let_a_changed_ledger_through(phone):
+    _cut_short_before_the_install(phone)
+    with contextlib.closing(sqlite3.connect(phone.data / 'ledger.db')) as conn, conn:
+        conn.execute('UPDATE ledger_entries SET payload = ? WHERE id = 1', ('{"n":99}',))
+    for command in ('status', 'rotate'):
+        result = phone.sh(command)
+        assert result.returncode == 1 and "the node's ledger does not verify" in result.stdout, result.stdout
+    assert (phone.home / 'rf-kit-1').exists() and (phone.home / 'rf-kit-2').exists()
+    assert sorted(os.listdir(phone.download)) == []
+
+
+@pq
+@phone_runs
+def test_the_phone_publishes_and_tidies_up_a_rotation_it_did_not_finish(phone):
+    """Power lost after the rotation, before it was published and the used kit deleted."""
+    kept = phone.home / '.rightsframes'
+    (kept / 'node-pins.jsonl').write_bytes((phone.record / 'node-pins.jsonl').read_bytes())
+    phone.rotate_keys('upgrade', '--kit', str(phone.home / 'rf-kit-1'), '--new-kit', str(phone.home / 'rf-kit-2'))
+    (kept / 'rf-kit-sending').write_text('rf-kit-2\n')
+    (kept / 'rf-kit-rekeyed').write_text('rf-kit-1\n')
+    sending = phone.start('rotate')
+    _wait_for((phone.download / 'rf-kit-2.to-pc').exists, timeout=300, what='rf-kit-2')
+    (phone.download / 'rf-kit-2.sha256').write_text(_receipt(phone.home / 'rf-kit-2'))
+    out = sending.communicate(timeout=180)[0]
+    assert sending.returncode == 0, out
+    assert 'rf-daily (stand-in): anchored, pinned and proven' in out
+    assert 'Deleted the used kit ~/rf-kit-1' in out and 'run  rf-kit retire' in out
+    assert not list(phone.home.glob('rf-kit-*')) and not (kept / 'rf-kit-rekeyed').exists()
+    assert not (kept / 'rf-kit-sending').exists()
 
 
 @pq
