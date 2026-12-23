@@ -235,9 +235,9 @@ Strict flags for auditors:
 - **Crash consistency.** Ledger entries and credential changes are SQLite
   transactions (WAL, `synchronous=FULL`). The anchor log is an append-only file: an
   append cut short by a crash is detected, and nothing is signed after it until it is
-  repaired. The API repairs it when it starts (`RF_ANCHOR_AUTO_REPAIR=off` turns that
-  off); `tools/rf_repair_anchor_log.py` does the same by hand, for a node that does not
-  run the API. Either way the fragment is kept and the repair is recorded in the
+  repaired. The API repairs it when it starts, and `rf-daily` before it anchors
+  (`RF_ANCHOR_AUTO_REPAIR=off` turns both off); `tools/rf_repair_anchor_log.py` does the
+  same by hand. Either way the fragment is kept and the repair is recorded in the
   ledger before the log is rewritten.
 - **Time.** Anchor times come from the operator's clock. RFC 3161 tokens from
   DigiCert and Sectigo show each anchor existed no later than the authority's

@@ -291,6 +291,30 @@ def test_a_tampered_ledger_stops_the_run_before_anchoring(phone):
     assert 'attention --content does not verify: verification against pins failed' in phone.notifications()
 
 
+def test_an_anchor_log_torn_by_a_power_loss_is_repaired_and_the_day_is_anchored(phone):
+    assert phone.run().returncode == 0
+    log = phone.data / 'anchors.jsonl'
+    whole = log.read_bytes()
+    log.write_bytes(whole + b'{"schema":"rf.anc')
+    proc = phone.run(RF_ANCHOR_AUTO_REPAIR='off')
+    assert proc.returncode == 4 and 'run tools/rf_repair_anchor_log.py' in proc.out
+    assert log.read_bytes().endswith(b'{"schema":"rf.anc')
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    assert 'cut short by a crash' in proc.out
+    assert log.read_bytes().startswith(whole) and phone.pin_seqs() == [1, 2, 3]
+    assert phone.entry_types().count('maintenance.anchor_log.repaired') == 1
+
+
+def test_a_torn_log_that_also_lost_a_pinned_anchor_is_still_refused(phone):
+    assert phone.run().returncode == 0
+    log, tip = phone.data / 'anchors.jsonl', phone.tip()
+    log.write_bytes(log.read_bytes()[:-40])  # the tear reaches into pinned anchor 2
+    proc = phone.run()
+    assert proc.returncode == 4 and 'does not verify' in proc.out, proc.out
+    assert len(phone.anchors()) == 1 and phone.tip() == tip
+
+
 def test_unreachable_github_keeps_the_pin_and_the_next_run_pushes_it(phone):
     assert phone.run().returncode == 0
     before = phone.tip()
@@ -689,7 +713,7 @@ def test_revocation_evidence_is_published_and_filled_in_by_later_runs(tmp_path):
         assert all(phone.timestamps()[name] == blob for name, blob in stamps.items())
         assert '3 OCSP/CRL record(s) kept' in proc.out
         message = phone.github('log', '-1', '--format=%B', phone.tip()).stdout.decode()
-        assert 'revocation: 3\n' in message and 'rf-daily 1.4.0\n' in message
+        assert 'revocation: 3\n' in message and 'rf-daily 1.5.0\n' in message
         assert phone.status()['revocation'] == 3
         assert 'revocation/SSSSSSSS-HOST.ocsp' in phone.github('show', f'{BRANCH}:README.md').stdout.decode()
         assert 'revocation   3 of them with revocation evidence' in phone.run('status').out
@@ -824,7 +848,7 @@ def test_witnesses_cosign_the_anchor_log_every_run_and_the_buyer_check_holds_the
     assert published == (phone.data / 'witnessed_checkpoint.txt').read_bytes()
     assert b'\n\xe2\x80\x94 witness.test/daily ' in published
     message = phone.github('log', '-1', '--format=%B', phone.tip()).stdout.decode()
-    assert 'checkpoints: 1\n' in message and 'rf-daily 1.4.0\n' in message
+    assert 'checkpoints: 1\n' in message and 'rf-daily 1.5.0\n' in message
     assert phone.status()['checkpoints'] == 1 and phone.status()['witnessed_size'] == 2
     readme = phone.github('show', f'{BRANCH}:README.md').stdout.decode()
     assert 'checkpoints/SSSSSSSS.checkpoint' in readme and '--witness VKEY' in readme
