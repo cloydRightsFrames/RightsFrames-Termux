@@ -5,7 +5,7 @@ or law school clinic review a form before anyone relies on it.
 
 | Document | What it is for | Status |
 |---|---|---|
-| [`OWNERSHIP-DECLARATION.md`](OWNERSHIP-DECLARATION.md) | The owner's signed statement of who made RightsFrames | Signed 2026-12-04 for releases up to v0.4.0. The form now covers v0.6.0: **sign again** |
+| [`OWNERSHIP-DECLARATION.md`](OWNERSHIP-DECLARATION.md) | The owner's signed statement of who made RightsFrames | Signed 2026-12-04 for releases up to v0.4.0. The form now covers v0.7.0: **sign again** |
 | [`COPYRIGHT-REGISTRATION.md`](COPYRIGHT-REGISTRATION.md) | Worksheet for the U.S. Copyright Office | **Not filed** |
 | [`TRADEMARK-APPLICATION.md`](TRADEMARK-APPLICATION.md) | Worksheet for the USPTO | **Not filed** |
 | [`INFRINGEMENT-RESPONSE.md`](INFRINGEMENT-RESPONSE.md) | What to do about a copy, with notice templates, and how others report a problem to us | In use |

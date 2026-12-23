@@ -31,7 +31,7 @@ every release is an annotated tag built, reproduced and attested by
 - **Name policy and legal forms:** `TRADEMARKS.md` and, in `legal/`, worksheets for
   copyright and trademark registration (neither is filed), infringement notices and a
   contributor agreement. `THIRD-PARTY-NOTICES.md` now lists a license for every locked
-  Python package, and the ownership declaration covers v0.6.0 (to be signed again).
+  Python package, and the ownership declaration covers v0.7.0 (to be signed again).
 - **`docs/EVALUATION.md` corrected:** it still said there were no COSE receipts, and gave
   old verifier sizes.
 - **`rf kit rekey` changes the key passphrase** when the old one may have been seen, right
