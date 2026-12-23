@@ -61,7 +61,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-readonly RF_SYNC_VERSION="1.1.2"
+readonly RF_SYNC_VERSION="1.1.3"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
@@ -300,6 +300,34 @@ show_status() {
   fi
 }
 
+# pip check judges every package in this Python, and on a phone other apps share it. A
+# conflict in one of those is not RightsFrames' to fix, and must not fail this sync and
+# every one after it: it is only printed here, by name. A conflict in the locked set
+# fails, and so does an answer from pip that is not understood.
+dependency_conflicts() {
+  local answer line name others=""
+  if answer="$(cd "$RF_REPO_DIR" && "$PYTHON" -m pip check 2>&1)"; then
+    printf '%s\n' "$answer" >>"$LOG_FILE"
+    return 0
+  fi
+  printf '%s\n' "$answer" >>"$LOG_FILE"
+  while IFS= read -r line; do
+    case "$line" in
+      'WARNING: Error parsing dependencies of '*:*)
+        name="${line#WARNING: Error parsing dependencies of }"; name="${name%%:*}" ;;
+      WARNING:*|DEPRECATION:*|' '*|'') continue ;;   # pip's remarks, and the lines they run on to
+      *' requires '*|*' has requirement '*|*' is not supported '*) name="${line%% *}" ;;
+      *) return 1 ;;
+    esac
+    name="${name,,}"; name="${name//[_.]/-}"
+    [[ $name =~ ^[a-z0-9-]+$ ]] || return 1
+    if grep -qiE "^${name//-/[-_.]}==" "$RF_REPO_DIR/core/requirements.txt"; then return 1; fi
+    [[ ", $others, " == *", $name, "* ]] || others+="${others:+, }$name"
+  done <<<"$answer"
+  [[ -n $others ]] || return 1
+  printf '%s' "$others"
+}
+
 # ---------------------------------------------------------- post-sync ---
 post_sync() {
   local old="$1" new="$2" changed rc=0
@@ -307,10 +335,12 @@ post_sync() {
 
   if [[ -e $DEPENDENCIES_PENDING ]]; then
     info "Dependencies" "installing pending hash-locked runtime set"
+    local others=""
     if (cd "$RF_REPO_DIR" && "$PYTHON" -m pip install --quiet --disable-pip-version-check \
-          --require-hashes -r core/requirements.txt && "$PYTHON" -m pip check) >>"$LOG_FILE" 2>&1; then
+          --require-hashes -r core/requirements.txt) >>"$LOG_FILE" 2>&1 && others="$(dependency_conflicts)"; then
       rm -- "$DEPENDENCIES_PENDING" || return 4
       ok "Dependencies" "installed and checked"
+      [[ -z $others ]] || info "Other apps" "other package versions wanted by $others; RightsFrames is not affected"
     else
       fail "Dependencies" "install or pip check failed (see $LOG_FILE); rf-sync will retry"
       rc=4

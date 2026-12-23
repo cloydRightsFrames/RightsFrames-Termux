@@ -13,6 +13,12 @@ every release is an annotated tag built, reproduced and attested by
   tools keep there, lists what it leaves out, and points out what looks like another tool's
   keys, with the command that adds them. A record of the node's that is too big gives
   way to the ledger and needs attention (exit 4), and an error over the limit names the files.
+- **Another app's package conflict no longer fails every sync** (rf-sync 1.1.3). After it
+  installs changed dependencies, `rf-sync` runs `pip check`, which judges every package on the
+  phone. With one other app that asks for other versions (`emv`, for example), each sync from
+  then on installed again, failed with exit 4 and held the requested service restarts back.
+  Such apps are now only named. A conflict in RightsFrames' own locked set, or an answer from
+  pip that is not understood, still fails the sync.
 - **`rf-backup` starts in every Termux session** (`termux/rf-backup.sh`). Its first line named
   `/usr/bin/env`, which Android does not have, so the command by itself did not start where
   termux-exec is not loaded. `rf backup` and the daily cron job were not affected.

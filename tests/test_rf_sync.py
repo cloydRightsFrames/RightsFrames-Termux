@@ -261,7 +261,7 @@ def test_missing_repo_and_bad_arguments(world):
     assert 'repository not found' in world.run(RF_REPO_DIR=str(world.tmp / 'nope')).stderr
     assert world.run('--bogus').returncode == 1
     assert world.run('--restart', 'bad name!').returncode == 1
-    assert 'rf-sync 1.1.2' in world.run('--version').stdout
+    assert 'rf-sync 1.1.3' in world.run('--version').stdout
     assert 'Fast-forward only' in world.run('--help').stdout
 
 
@@ -446,6 +446,63 @@ exec "$TEST_PYTHON" "$@"
     assert service_log.read_text().splitlines() == ['restart rf-api', 'status rf-api']
     assert world.run(**env).returncode == 0
     assert len(calls.read_text().splitlines()) == count + 2
+
+
+EMV = ('emv 1.0.14 has requirement click==7.1.2, but you have click 8.5.1.\n'
+       'emv 1.0.14 has requirement pyscard==2.0.0, but you have pyscard 2.3.2.\n')
+UNREADABLE = ('WARNING: Error parsing dependencies of {}: .* suffix can only be used with `==`\n'
+              '    six (>=1.0.*)\n         ~~~~~~^\n')
+
+
+@pytest.mark.parametrize(('answer', 'named'), [
+    (EMV, 'emv'),
+    ('WARNING: Ignoring invalid distribution ~lick (/site-packages)\n' + EMV
+     + 'Old_App 2 requires six, which is not installed.\n', 'emv, old-app'),
+    ('other 1.0 is not supported on this platform\n', 'other'),
+    (UNREADABLE.format('old.app'), 'old-app'),
+    # The locked set, under any spelling of its names: this has to fail.
+    (EMV + 'fastapi 0.168.1 requires starlette, which is not installed.\n', None),
+    ('typing_extensions 4.16.0 is not supported on this platform\n', None),
+    (UNREADABLE.format('Typing.Extensions'), None),
+    # Nothing said, or something this does not understand: this has to fail too.
+    ('', None),
+    ('WARNING: something else\n', None),
+    (EMV + 'fastapi 0.168.1 was yanked\n', None),
+    ('Traceback (most recent call last):\n  File "check.py", line 1\nImportError: no\n', None),
+], ids=['another-app', 'two-apps-and-a-remark', 'another-app-unsupported', 'another-app-unreadable',
+        'locked', 'locked-other-spelling', 'locked-unreadable', 'silent', 'only-a-remark',
+        'unknown-sentence', 'crash'])
+def test_only_conflicts_in_the_locked_set_hold_the_update_back(world, answer, named):
+    calls, said = world.tmp / 'pip.log', world.tmp / 'answer'
+    said.write_text(answer)
+    world.stub('rf-python', '''if [[ $1 == -m && $2 == pip ]]; then
+  echo "$3" >> "$PIP_CALLS"
+  [[ $3 != check ]] || { cat "$PIP_ANSWER"; exit 1; }
+  exit 0
+fi
+exec "$TEST_PYTHON" "$@"
+''')
+    services = world.tmp / 'services.log'
+    world.stub('sv', 'echo "$*" >> "$SERVICE_LOG"\n')
+    env = dict(PYTHON=str(world.bin / 'rf-python'), TEST_PYTHON=sys.executable, PIP_CALLS=str(calls),
+               PIP_ANSWER=str(said), SERVICE_LOG=str(services))
+    world.commit_upstream('new lock', {'core/requirements.txt':
+                                       'fastapi==0.168.1 \\\n    --hash=sha256:00\n'
+                                       'typing-extensions==4.16.0 \\\n    --hash=sha256:00\n'})
+    first = world.run('--restart', 'rf-api', **env)
+    again = world.run(**env)
+    log = (world.home / '.rightsframes' / 'sync' / 'rf-sync.log').read_text()
+    assert answer in log                              # what pip said is kept, whatever it was
+    if named is None:
+        assert first.returncode == again.returncode == 4
+        assert 'install or pip check failed' in first.stderr
+        assert not services.exists()
+        assert calls.read_text().split() == ['install', 'check'] * 2
+    else:
+        assert first.returncode == again.returncode == 0, first.stderr + again.stderr
+        assert f'other package versions wanted by {named}; RightsFrames is not affected' in first.stdout
+        assert services.read_text().splitlines()[0] == 'restart rf-api'
+        assert calls.read_text().split() == ['install', 'check']   # done: not repeated every day
 
 
 def test_sync_preserves_ignored_file_and_staged_edits_on_collision(world):
