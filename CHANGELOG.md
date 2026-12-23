@@ -14,6 +14,11 @@ every release is an annotated tag built, reproduced and attested by
   rf-daily still checks the result against every pin, so a repair cannot hide a missing
   anchor. `RF_ANCHOR_AUTO_REPAIR=off` turns it off. `rf-sync` still only reports.
 - **CI: wcmatch 13.0 in the Semgrep lock**, for CVE-2026-141598. No shipped code uses it.
+- **Locked dependencies refreshed**, indirect ones included (Dependabot had only moved the
+  direct ones), none newer than 7 days. Runtime: annotated-doc, anyio, click, idna,
+  opentelemetry-api and typing-inspection. The Semgrep lock keeps OpenTelemetry below 1.46,
+  which removed a class Semgrep imports, and `overrides.txt` no longer holds a leftover
+  `wcmatch==11.2` that made the lock impossible to regenerate.
 - **The repair is recorded in the ledger before the log is rewritten**, by the tool too, so
   a second crash can no longer leave a repair unrecorded.
 - **Name policy and legal forms:** `TRADEMARKS.md` and, in `legal/`, worksheets for
