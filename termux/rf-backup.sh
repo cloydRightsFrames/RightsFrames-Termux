@@ -6,8 +6,8 @@
 #  anchored, but the entries, the sealed keys and the run logs exist only on the phone.
 #  rf-backup takes one consistent snapshot of the data directory and of the node's own
 #  records in ~/.rightsframes (pins, reports and logs; never the passphrase file, nor
-#  another tool's folders there, which each run names: to add one, write its name in
-#  ~/.rightsframes/backup/also), seals it with the key passphrase you already keep off
+#  what other tools keep there: each run lists that in ~/.rightsframes/backup/left-out
+#  and points out keys; to add a name, write it in backup/also), seals it with the key passphrase you already keep off
 #  the phone (the sealed keys' own Argon2id or scrypt, then AES-256-GCM) and copies it
 #  to every target: an rclone remote (Google Drive, OneDrive, Dropbox, S3, your PC over
 #  SFTP) or a folder on an SD card. Before anything is sent, the archive is
@@ -50,7 +50,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 set -Eeuo pipefail
 umask 077
-readonly RF_BACKUP_VERSION="1.1.0" EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux" CRON_TAG="# RightsFrames-Termux rf-backup"
+readonly RF_BACKUP_VERSION="1.1.1" EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux" CRON_TAG="# RightsFrames-Termux rf-backup"
 SELF="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 # cron starts jobs with a bare PATH and no TMPDIR, and Android has no writable /tmp.
@@ -59,7 +59,7 @@ if [[ -z ${TMPDIR:-} && -d $PREFIX/tmp ]]; then export TMPDIR="$PREFIX/tmp"; fi
 export RF_DATA_DIR="${RF_DATA_DIR:-$HOME/rightsframes-data}"                # the ledger and keys
 export RF_STATE_DIR="${RF_STATE_DIR:-$HOME/.rightsframes}"                  # pins, logs, proofs
 export RF_REPO_DIR="${RF_REPO_DIR:-$(cd -- "$(dirname -- "$SELF")/.." && pwd -P)}"
-RF_BACKUP_HOME="${RF_BACKUP_HOME:-$RF_STATE_DIR/backup}"                    # targets, log, lock
+export RF_BACKUP_HOME="${RF_BACKUP_HOME:-$RF_STATE_DIR/backup}"             # targets, log, lock
 if [[ -z ${RCLONE_CONFIG:-} && -f $RF_BACKUP_HOME/rclone.conf ]]; then export RCLONE_CONFIG="$RF_BACKUP_HOME/rclone.conf"; fi  # no password: cron types none
 if [[ -z ${RF_BACKUP_ALSO:-} && -s $RF_BACKUP_HOME/also ]]; then RF_BACKUP_ALSO="$(<"$RF_BACKUP_HOME/also")"; fi
 export RF_BACKUP_ALSO="${RF_BACKUP_ALSO:-}"                                 # more names in ~/.rightsframes to take
@@ -87,7 +87,7 @@ gnet() { g -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 "$@"; }  # give up
 # The engine: Python with the node's own modules (anchor lock, key loaders, KDF policy)
 # and its independent verifier. An archive read from a target is untrusted until proven.
 PY=$(cat <<'PY'
-import base64, contextlib, datetime, getpass, hashlib, io, json, os, re, secrets, shutil, sqlite3, stat, subprocess, sys, tarfile, tempfile
+import base64, contextlib, datetime, getpass, hashlib, io, json, os, re, secrets, shlex, shutil, sqlite3, stat, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 ENV = os.environ
 sys.path.insert(0, ENV['RF_REPO_DIR'])
@@ -101,7 +101,8 @@ SKIP = re.compile(ENV.get('RF_BACKUP_SKIP') or r'^home/(secrets|backup|pinnacle)
 # What the node's own tools keep in ~/.rightsframes. Another tool's folders there (archives, virtual environments, a
 # live database, which copied file by file would not open again) stay out: they are not the node's, and must never
 # keep the ledger from being saved.
-STATE = f'attest daily node-pins.jsonl oversight rf rf-kit-rekeyed rf-kit-sending sync {ENV["RF_BACKUP_ALSO"]}'.split()
+STATE = f'attest daily node-pins.jsonl oversight rf rf-kit-rekeyed rf-kit-sending sync {ENV["RF_BACKUP_ALSO"]}'.split() + ENV['RF_BACKUP_ALSO'].splitlines()
+KEYLIKE = re.compile(r'key|sign|secret|wallet|seed|^id_|\.(pem|p12|pfx|gpg|asc)$', re.I)  # another tool's, and likely nowhere else
 SECRET = os.path.realpath(ENV.get('RF_KEY_PASSPHRASE_FILE') or os.devnull)  # never in a backup, wherever it is kept
 KEYS = {**kk.KEY_FILES, 'checkpoint': ('checkpoint_key.pem', 'checkpoint_key.pub.pem')}
 class Bad(Exception): """An archive, a copy or a ledger that fails its proof."""
@@ -253,7 +254,12 @@ def backup(pins_path, *targets):
     if report['behind'] > 0:
         raise Bad(f'the ledger ends at anchor #{report["anchors"]}, {report["behind"]} behind the public pins: this phone lost anchors, or the pins are not its own')
     say('ok', 'archive', proven(name, files, blob, report))
-    if others: say('note', 'left out', f"another tool's, in {ENV['RF_STATE_DIR']}: {', '.join(others[:12])}" + (f' and {len(others) - 12} more' if others[12:] else ''))
+    with contextlib.suppress(OSError): Path(ENV['RF_BACKUP_HOME'], 'left-out').write_bytes(b''.join(os.fsencode(other) + b'\n' for other in others))
+    if others: say('note', 'left out', f"another tool's, in {ENV['RF_STATE_DIR']}: {', '.join(others[:12])}" + (
+        f" and {len(others) - 12} more, all listed in {ENV['RF_BACKUP_HOME']}/left-out" if others[12:] else ''))
+    if found := [other for other in others if KEYLIKE.search(other)]:
+        say('warn', 'keys', f"left out, and by the name {len(found)} of them may be keys or signatures: {', '.join(found)}. If they are only on this phone, "
+            f"add them: printf '%s\\n' {shlex.join(found)} >>{shlex.quote(ENV['RF_BACKUP_HOME'] + '/also')}")
     if big: say('warn', 'left out', f'{len(big)} record(s), to stay within RF_BACKUP_MAX_MB ({MAX >> 20} MB): {largest(big)}')
     if not report['pins']: say('warn', 'pins', 'no public pin covers this ledger yet: it verifies, but only against itself')
     status, outcome = 4 if big else 0, {}

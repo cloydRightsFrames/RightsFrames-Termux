@@ -414,16 +414,18 @@ before then, [make your own client ID](https://rclone.org/drive/#making-your-own
 or use another remote.
 
 Each backup is one snapshot of the ledger, the sealed keys and the node's own records in
-`~/.rightsframes` (pins, reports and logs), sealed with the key passphrase. What other tools
-keep in that folder (archives, virtual environments, a database) is not in it, and each run
-names it: back it up with its own tool, or write its name in `~/.rightsframes/backup/also`
-to add it. Before it is sent, it is opened and unpacked, every key in it is
-opened, and the independent verifier checks its ledger against the public pins. Every copy
-is read back and compared, and the backup is recorded in the ledger. A ledger that lost
-anchors is refused, so it never pushes out a good backup. The passphrase itself is never
-included: **without it no backup opens**, so keep a copy off the phone, but not beside the
-backups, because the two together are the signing keys. A restore overwrites nothing. Changing the passphrase does not change older backups, which the old one still
-opens.
+`~/.rightsframes` (pins, reports and logs), sealed with the key passphrase. What other
+tools keep in that folder (archives, virtual environments, a database) is not in it. Each
+run lists that in `~/.rightsframes/backup/left-out`, and points out names that look like
+keys, with the command that adds them. To add anything else, write its name in
+`~/.rightsframes/backup/also`; a running database server needs its own backup tool. Before
+a backup is sent, it is opened and unpacked, every key in it is opened, and the
+independent verifier checks its ledger against the public pins. Every copy is read back
+and compared, and the backup is recorded in the ledger. A ledger that lost anchors is
+refused, so it never pushes out a good backup. The passphrase itself is never included:
+**without it no backup opens**, so keep a copy off the phone, but not beside the backups,
+because the two together are the signing keys. A restore overwrites nothing. Changing the
+passphrase does not change older backups, which the old one still opens.
 
 Exit codes of `rf up`: 0 all good, 4 needs attention, 5 anchored and pinned on the phone
 but not pushed, 1 usage or setup error. `rf` and `rf doctor` exit 4 on a failure

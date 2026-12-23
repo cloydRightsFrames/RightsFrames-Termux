@@ -7,10 +7,11 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Fixed
-- **`rf backup` saves the ledger whatever else is in `~/.rightsframes`** (rf-backup 1.1.0). It
+- **`rf backup` saves the ledger whatever else is in `~/.rightsframes`** (rf-backup 1.1.1). It
   copied that whole folder, so where another tool keeps large archives there, it went over
   its size limit and saved nothing. It now takes the ledger, the keys and what the node's own
-  tools keep there, and names what it leaves out. A record of the node's that is too big gives
+  tools keep there, lists what it leaves out, and points out what looks like another tool's
+  keys, with the command that adds them. A record of the node's that is too big gives
   way to the ledger and needs attention (exit 4), and an error over the limit names the files.
 - **`rf-backup` starts in every Termux session** (`termux/rf-backup.sh`). Its first line named
   `/usr/bin/env`, which Android does not have, so the command by itself did not start where
