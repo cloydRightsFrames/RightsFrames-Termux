@@ -104,6 +104,8 @@ def test_the_passphrase_is_never_in_a_backup_wherever_it_is_kept(phone):
     elsewhere = phone.home / '.rightsframes' / 'rf' / 'my-passphrase'  # among the records a backup holds
     elsewhere.parent.mkdir(exist_ok=True)
     shutil.copy(phone.secrets / 'rf_key_passphrase', elsewhere)
+    (phone.home / '.rightsframes' / 'backup').mkdir(exist_ok=True)
+    (phone.home / '.rightsframes' / 'backup' / 'also').write_text('secrets\n')  # not even by name
     assert backup(phone, targets=str(phone.card), RF_KEY_PASSPHRASE_FILE=str(elsewhere)).returncode == 0
     env = new_phone(phone)
     out = phone.tmp / 'unpacked'
@@ -158,6 +160,24 @@ def test_another_tools_folder_is_backed_up_once_it_is_named(phone):
     restored = restored_state(phone)
     assert [name for name in ('one', 'two', 'three') if (restored / name / 'file').is_file()] == ['one', 'two']
     assert (restored / 'daily').is_dir()
+
+
+def test_another_tools_keys_are_pointed_out_with_a_command_that_adds_them(phone):
+    state, keys = phone.home / '.rightsframes', ['age.key', 'agent_keys', 'my signing.pem', 'zz_signatures.jsonl']
+    others = [f'a{n:02}' for n in range(20)]  # so many that the line cannot name them all
+    for name in keys + others:
+        (state / name).write_text(name)
+    proc = backup(phone, targets=str(phone.card))
+    assert proc.returncode == 0 and all(name in proc.out for name in keys), proc.out
+    assert (state / 'backup' / 'left-out').read_text().splitlines() == sorted(keys + others)
+    command = re.search(r"printf '%s.*", proc.out).group(0)
+    subprocess.run([BASH, '-c', command], env=phone.env, check=True, timeout=30)
+    proc = backup(phone, targets=str(phone.card))
+    assert proc.returncode == 0 and 'printf' not in proc.out, proc.out
+    assert (state / 'backup' / 'left-out').read_text().splitlines() == others
+    restored = restored_state(phone)
+    assert [name for name in keys + others if (restored / name).exists()] == keys
+    assert all((restored / name).read_text() == name for name in keys)
 
 
 def test_every_record_the_nodes_own_scripts_keep_is_in_a_backup():
