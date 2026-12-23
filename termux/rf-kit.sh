@@ -452,6 +452,10 @@ cmd_rotate() {
     new="$(kit_with_digest "$COMMITMENT")" || stop "a rotation was interrupted, and its new kit is not on the phone. Send me this output."
     say "Finishing the interrupted rotation to $kit..."
     out="$(rk rotate --kit "$HOME/$kit" --new-kit "$HOME/$new" 2>&1)" || stop "the rotation could not be finished: ${out##*$'\n'}"
+  elif ! published && kit="$(kit_with_key "$KEY_ID")" && new="$(kit_with_digest "$COMMITMENT")"; then
+    # The keys in force and the next ones are both here, and no pin shows the ones in force: a
+    # rotation finished, and the run that made it stopped before it said so. Never rotate twice.
+    say "The rotation to $kit is done already: finishing what comes after it."
   else
     if [[ $PENDING_SEQ != - ]]; then
       stop "the replacement kit can be used from $(local_time "$PENDING_EFFECTIVE") (phone time). Run this again then."

@@ -461,6 +461,26 @@ def test_an_interrupted_upgrade_does_not_let_a_changed_ledger_through(phone):
 
 @pq
 @phone_runs
+def test_a_rotation_that_is_done_but_not_marked_so_is_never_made_twice(phone):
+    """Power lost after the new keys were installed, before the phone noted that the new kit goes to the PC."""
+    kept = phone.home / '.rightsframes'
+    (kept / 'node-pins.jsonl').write_bytes((phone.record / 'node-pins.jsonl').read_bytes())
+    phone.rotate_keys('upgrade', '--kit', str(phone.home / 'rf-kit-1'), '--new-kit', str(phone.home / 'rf-kit-2'))
+    (kept / 'rf-kit-rekeyed').write_text('rf-kit-1\n')
+    made = _manifest(phone.home / 'rf-kit-2')
+    again = phone.start('rekey')
+    _wait_for((phone.download / 'rf-kit-2.to-pc').exists, timeout=300, what='rf-kit-2')
+    (phone.download / 'rf-kit-2.sha256').write_text(_receipt(phone.home / 'rf-kit-2'))
+    out = again.communicate(timeout=180)[0]
+    assert again.returncode == 0 and 'is done already' in out, out
+    assert 'rf-daily (stand-in): anchored, pinned and proven' in out and 'Deleted the used kit ~/rf-kit-1' in out
+    status = phone.rotate_keys('status')
+    assert len(status['rotations']) == 1 and status['next_key_digest'] == made['next_key_digest']
+    assert not list(phone.home.glob('rf-kit-*'))
+
+
+@pq
+@phone_runs
 def test_the_phone_publishes_and_tidies_up_a_rotation_it_did_not_finish(phone):
     """Power lost after the rotation, before it was published and the used kit deleted."""
     kept = phone.home / '.rightsframes'

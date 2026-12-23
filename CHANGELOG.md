@@ -310,9 +310,9 @@ every release is an annotated tag built, reproduced and attested by
   rotate`, `rekey` and `status` stopped there instead of finishing it. They now let that one
   state through, only while the ledger itself verifies, and say what is left to do. Run again
   after a rotation that did not finish, `rf kit rotate` also publishes it if the newest pin
-  does not show it, and deletes the used kit from the phone. Found by cutting the power at 13
-  moments of a simulated upgrade. `rf kit status` also no longer exits 1 when the phone's
-  Download folder holds no kit.
+  does not show it, deletes the used kit from the phone, and never makes the same rotation
+  twice. Found by cutting the power at 13 moments of a simulated upgrade. `rf kit status`
+  also no longer exits 1 when the phone's Download folder holds no kit.
 - **The CLI tests pass in a node's own checkout.** `tests/test_rf_cli.py` copied the code
   folders whole into the test's checkout and committed them. A node's checkout holds more
   than git does: a nested clone hidden from git was committed as an embedded repository,
