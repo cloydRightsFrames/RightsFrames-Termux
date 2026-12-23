@@ -899,7 +899,7 @@ function Invoke-Check {
       $problems += "the public record could not be read for $OfflineDays days or more ($offline)"
     } else { $notes += 'the public record could not be read this time; the next check tries again' }
   }
-  $kits = Get-Kits
+  $kits = @(Get-Kits)  # one kit alone has no Count on Windows PowerShell 5.1
   $holder = $null
   foreach ($k in $kits) {
     if ($k.Problems.Count) {

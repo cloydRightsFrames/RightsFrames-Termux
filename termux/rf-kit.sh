@@ -108,18 +108,30 @@ in_daily_window() { case "$(date +%H%M)" in 03[0-3]?|034[0-4]) return 0 ;; esac;
 
 # Node status: sets SUITE COMMITMENT SINCE PENDING_SEQ PENDING_DIGEST PENDING_EFFECTIVE
 # INSTALL_PENDING UPGRADING LAST_ROTATION_KEY ("-" where empty).
+#
+# A rotation cut short after its anchor was written and before its keys were installed: the new
+# public keys are not in place, so the anchor log cannot verify yet and the status exits 1. That
+# one state goes through (the ledger itself must verify): finishing the rotation installs the
+# keys and checks the log again. Anything else that does not verify stops here.
 read_status() {
-  local json
-  json="$(rk status 2>/dev/null)" || stop "the node's status failed: $(rk status 2>&1 | tail -n 1)"
+  local json rc=0 chain
+  json="$(rk status 2>/dev/null)" || rc=$?
+  [[ -n $json ]] || stop "the node's status failed: $(rk status 2>&1 | tail -n 1)"
   read -r SUITE COMMITMENT SINCE PENDING_SEQ PENDING_DIGEST PENDING_EFFECTIVE INSTALL_PENDING UPGRADING \
-    LAST_ROTATION_KEY KEY_ID < <(printf '%s' "$json" | "$PYTHON" -c 'import json, sys
+    LAST_ROTATION_KEY KEY_ID LAST_ROTATION_SEQ chain < <(printf '%s' "$json" | "$PYTHON" -c 'import json, sys
 s = json.load(sys.stdin)
 p = s.get("kit_replacement_pending") or {}
 r = (s.get("rotations") or [{}])[-1]
 v = [s["suite"], s.get("next_key_digest"), s.get("committed_at_anchor"), p.get("replaced_at"),
      p.get("next_key_digest"), p.get("effective_at"), s.get("install_pending"),
-     s.get("upgrade_in_progress"), r.get("key_id"), s.get("key_id")]
+     s.get("upgrade_in_progress"), r.get("key_id"), s.get("key_id"), r.get("seq"),
+     str(s.get("chain")).split(" ")[0]]
 print(" ".join("-" if x in (None, "") else str(x) for x in v))')
+  if ((rc)) && [[ $INSTALL_PENDING != True || $chain != verified ]]; then
+    stop "the node's ledger does not verify ($(printf '%s' "$json" | "$PYTHON" -c 'import json, sys
+s = json.load(sys.stdin)
+print(s.get("chain"), s.get("anchors"), sep="; ")'))"
+  fi
 }
 
 # check_kit DIR: the kit opens with the key passphrase and matches its manifest.
@@ -227,6 +239,9 @@ cmd_status() {
   if [[ $PENDING_SEQ != - ]]; then
     say "         replaced at anchor $PENDING_SEQ by ${PENDING_DIGEST:0:12}, from $(local_time "$PENDING_EFFECTIVE") (phone time)"
   fi
+  if [[ $INSTALL_PENDING == True ]]; then
+    say "rotation cut short before its keys were installed: run  bash termux/rf-kit.sh rotate  to finish it"
+  fi
   local d found=0
   for d in "$HOME"/rf-kit-*; do
     [[ -f $d/rf-next-key.json ]] || continue
@@ -242,6 +257,7 @@ cmd_status() {
       [[ -e $d ]] && say "Download ${d##*/}"
     done
   fi
+  return 0
 }
 
 # ---------------------------------------------------------------------- send ---
@@ -373,6 +389,43 @@ publish() {
   if ((rc == 0)); then say "rf-daily published it."; else say "rf-daily exit code $rc: the rotation is done, but send me its output."; fi
 }
 
+# confirm_again: the keys were changed within a day, so a yes is not enough. Two changes in a row
+# are nearly always the same instructions followed twice, and each one is public for good.
+confirm_again() {
+  local at answer=
+  at="$("$PYTHON" -c 'import datetime as dt, json, sys
+for line in open(sys.argv[1], encoding="utf-8"):
+    a = json.loads(line)
+    if str(a.get("seq")) == sys.argv[2]:
+        made = dt.datetime.fromisoformat(a["created_at"].replace("Z", "+00:00"))
+        if dt.datetime.now(dt.timezone.utc) - made < dt.timedelta(days=1):
+            print(a["created_at"])' "$DATA_DIR/anchors.jsonl" "$LAST_ROTATION_SEQ" 2>/dev/null)"
+  [[ -n $at ]] || return 0
+  at="$(local_time "$at")"
+  say "The keys were changed already, at $at (phone time, anchor $LAST_ROTATION_SEQ)."
+  say "Unless someone may have seen the new keys or passphrase since then, there is nothing to do."
+  printf 'Type again to change them once more, or press Enter to leave them: '
+  IFS= read -r answer || true
+  [[ $answer == again ]] || stop "nothing was changed: the keys are the ones from $at"
+}
+
+# published: the newest pin names the key the node signs with now (or there is no pins file to tell).
+published() {
+  local pins="${RF_PINS_FILE:-$HOME/.rightsframes/node-pins.jsonl}"
+  [[ ! -s $pins || $(tail -n 1 -- "$pins") == *"\"$KEY_ID\""* ]]
+}
+
+# drop_used_kit NAME: the node holds its keys now, so the phone's copy of the kit goes.
+drop_used_kit() {
+  rm -rf -- "${HOME:?}/$1"
+  say "Deleted the used kit ~/$1 from the phone (the node holds its keys now)."
+  if [[ -f $REKEYED ]]; then
+    rm -f -- "$REKEYED"
+    say "The old passphrase still opens the copies of $1 on the PC and in Google Drive. On the PC, after"
+    say "rf-kit save, run  rf-kit retire: it deletes them, here and in Google Drive."
+  fi
+}
+
 # committed_kit: KIT, the name of the committed kit in ~, taken from Download once the PC
 # sends it (rf-kit send); waits for it, and exits 3 if it does not come.
 committed_kit() {
@@ -402,6 +455,10 @@ cmd_rotate() {
     local made; made="$(cat "$SENDING")"
     if valid_name "$made" && [[ -d $HOME/$made ]]; then
       say "The last rotation's new kit $made is still on the phone: sending it to the PC first."
+      # The run that made it may have stopped before it published the rotation or deleted the used kit.
+      read_status
+      published || publish
+      if kit="$(kit_with_key "$KEY_ID")"; then drop_used_kit "$kit"; fi
       cmd_send "$made"; return
     fi
     rm -f -- "$SENDING"
@@ -416,11 +473,16 @@ cmd_rotate() {
     new="$(kit_with_digest "$COMMITMENT")" || stop "a rotation was interrupted, and its new kit is not on the phone. Send me this output."
     say "Finishing the interrupted rotation to $kit..."
     out="$(rk rotate --kit "$HOME/$kit" --new-kit "$HOME/$new" 2>&1)" || stop "the rotation could not be finished: ${out##*$'\n'}"
+  elif ! published && kit="$(kit_with_key "$KEY_ID")" && new="$(kit_with_digest "$COMMITMENT")"; then
+    # The keys in force and the next ones are both here, and no pin shows the ones in force: a
+    # rotation finished, and the run that made it stopped before it said so. Never rotate twice.
+    say "The rotation to $kit is done already: finishing what comes after it."
   else
     if [[ $PENDING_SEQ != - ]]; then
       stop "the replacement kit can be used from $(local_time "$PENDING_EFFECTIVE") (phone time). Run this again then."
     fi
     [[ $COMMITMENT != - ]] || stop "no kit is committed, so there is none to rotate with"
+    [[ $yes == --yes ]] || confirm_again
     committed_kit; kit=$KIT
     check_kit "$HOME/$kit" || stop "~/$kit does not open (above). Nothing was rotated."
     [[ $ROLE == next ]] || stop "~/$kit holds $(role_text). Nothing was rotated."
@@ -443,13 +505,7 @@ cmd_rotate() {
   read_status
   say "Rotated: the node signs with suite $SUITE keys now (${KEY_ID:0:20}...), committed to $new."
   publish
-  rm -rf -- "${HOME:?}/$kit"
-  say "Deleted the used kit ~/$kit from the phone (the node holds its keys now)."
-  if [[ -f $REKEYED ]]; then
-    rm -f -- "$REKEYED"
-    say "The old passphrase still opens the copies of $kit on the PC and in Google Drive. On the PC, after"
-    say "rf-kit save, run  rf-kit retire: it deletes them, here and in Google Drive."
-  fi
+  drop_used_kit "$kit"
   cmd_send "$new"
 }
 
@@ -513,6 +569,7 @@ cmd_rekey() {
     stop "the passphrase is changed right before a rotation, and the replacement kit can be used from $(local_time "$PENDING_EFFECTIVE") (phone time). Run this again then."
   fi
   [[ $COMMITMENT != - ]] || stop "no kit is committed, so there is no rotation to change the passphrase with"
+  [[ $yes == --yes || -s $NEW_PASSPHRASE ]] || confirm_again
   committed_kit; kit=$KIT
   # The kit opens with the passphrase in use, or, after a change that did not finish, the new one.
   if ! { [[ -s $NEW_PASSPHRASE ]] && QUIET_CHECK=1 with_passphrase "$NEW_PASSPHRASE" check_kit "$HOME/$kit"; }; then

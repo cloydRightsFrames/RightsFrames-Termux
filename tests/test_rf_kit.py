@@ -10,12 +10,14 @@ alarms. Google Drive is what the browser downloads from it: a zip, or a folder.
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime as dt
 import hashlib
 import importlib.util
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -249,6 +251,9 @@ class Phone:
         publish.write_text(PUBLISH.format(root=str(ROOT), data=str(self.data), record=str(record),
                                           have=str(tmp / 'published.txt')))
         base = {k: v for k, v in os.environ.items() if not k.startswith('RF_')}
+        # The phone refuses to rotate from 03:00 to 03:44 (rf-daily runs at 03:17), and CI runs at
+        # any hour: a time zone where it is not the small hours now, nor within the hour.
+        base['TZ'] = 'XXX-6' if dt.datetime.now(dt.timezone.utc).hour in (2, 3) else 'UTC0'
         self.env = {**base, 'HOME': str(self.home), 'RF_DATA_DIR': str(self.data), 'PYTHON': sys.executable,
                     'RF_KIT_SHARED_DIR': str(self.download), 'RF_KIT_WAIT_SECONDS': '90',
                     'RF_KIT_PUBLISH': f'{sys.executable} {publish}'}
@@ -410,6 +415,106 @@ def test_the_phone_rotates_with_the_kit_from_the_pc_then_sends_the_new_one(phone
     assert len((phone.record / 'node-pins.jsonl').read_text().splitlines()) == pins + 1
     assert not list(phone.home.glob('rf-kit-*')) and sorted(os.listdir(phone.download)) == []
     assert not (phone.home / '.rightsframes' / 'rf-kit-sending').exists()
+
+
+def _cut_short_before_the_install(phone) -> None:
+    """The phone loses power right after an upgrade wrote its anchor: the old keys are still in place."""
+    before = phone.tmp / 'before'
+    shutil.copytree(phone.data, before)
+    phone.rotate_keys('upgrade', '--kit', str(phone.home / 'rf-kit-1'), '--new-kit', str(phone.home / 'rf-kit-2'))
+    for path in phone.data.glob('signing_key*'):
+        path.unlink()
+    for path in before.glob('signing_key*'):
+        shutil.copy2(path, phone.data / path.name)
+
+
+@pq
+@phone_runs
+def test_the_phone_finishes_an_upgrade_cut_short_before_its_keys_were_installed(phone):
+    used = _manifest(phone.home / 'rf-kit-1')
+    _cut_short_before_the_install(phone)
+    made = _manifest(phone.home / 'rf-kit-2')
+    status = phone.sh('status')  # the new public keys are missing, so the anchor log does not verify
+    assert status.returncode == 0 and 'cut short before its keys were installed' in status.stdout, status.stdout
+    rotating = phone.start('rotate')  # it asks nothing: the rotation is in the anchor log already
+    _wait_for((phone.download / 'rf-kit-2.to-pc').exists, timeout=300, what='the rotation and rf-kit-2')
+    (phone.download / 'rf-kit-2.sha256').write_text(_receipt(phone.home / 'rf-kit-2'))
+    out = rotating.communicate(timeout=180)[0]
+    assert rotating.returncode == 0, out
+    assert 'Finishing the interrupted rotation to rf-kit-1' in out
+    assert 'Rotated: the node signs with suite v6 keys now' in out and 'rf-kit-2 is off the phone' in out
+    status = phone.rotate_keys('status')
+    assert status['suite'] == 'v6' and status['key_id'] == used['key_id'] and len(status['rotations']) == 1
+    assert status['next_key_digest'] == made['next_key_digest'] and not status['install_pending']
+    assert not list(phone.home.glob('rf-kit-*'))
+
+
+@pq
+@phone_runs
+def test_an_interrupted_upgrade_does_not_let_a_changed_ledger_through(phone):
+    _cut_short_before_the_install(phone)
+    with contextlib.closing(sqlite3.connect(phone.data / 'ledger.db')) as conn, conn:
+        conn.execute('UPDATE ledger_entries SET payload = ? WHERE id = 1', ('{"n":99}',))
+    for command in ('status', 'rotate'):
+        result = phone.sh(command)
+        assert result.returncode == 1 and "the node's ledger does not verify" in result.stdout, result.stdout
+    assert (phone.home / 'rf-kit-1').exists() and (phone.home / 'rf-kit-2').exists()
+    assert sorted(os.listdir(phone.download)) == []
+
+
+@pq
+@phone_runs
+def test_a_rotation_that_is_done_but_not_marked_so_is_never_made_twice(phone):
+    """Power lost after the new keys were installed, before the phone noted that the new kit goes to the PC."""
+    kept = phone.home / '.rightsframes'
+    (kept / 'node-pins.jsonl').write_bytes((phone.record / 'node-pins.jsonl').read_bytes())
+    phone.rotate_keys('upgrade', '--kit', str(phone.home / 'rf-kit-1'), '--new-kit', str(phone.home / 'rf-kit-2'))
+    (kept / 'rf-kit-rekeyed').write_text('rf-kit-1\n')
+    made = _manifest(phone.home / 'rf-kit-2')
+    again = phone.start('rekey')
+    _wait_for((phone.download / 'rf-kit-2.to-pc').exists, timeout=300, what='rf-kit-2')
+    (phone.download / 'rf-kit-2.sha256').write_text(_receipt(phone.home / 'rf-kit-2'))
+    out = again.communicate(timeout=180)[0]
+    assert again.returncode == 0 and 'is done already' in out, out
+    assert 'rf-daily (stand-in): anchored, pinned and proven' in out and 'Deleted the used kit ~/rf-kit-1' in out
+    status = phone.rotate_keys('status')
+    assert len(status['rotations']) == 1 and status['next_key_digest'] == made['next_key_digest']
+    assert not list(phone.home.glob('rf-kit-*'))
+
+
+@pq
+@phone_runs
+def test_a_second_change_within_a_day_needs_more_than_a_yes(phone):
+    phone.rotate_keys('upgrade', '--kit', str(phone.home / 'rf-kit-1'), '--new-kit', str(phone.home / 'rf-kit-2'))
+    shutil.rmtree(phone.home / 'rf-kit-1')
+    shutil.move(str(phone.home / 'rf-kit-2'), str(phone.tmp / 'pc-copy'))  # it went to the PC
+    for command in ('rotate', 'rekey'):
+        result = phone.sh(command, input='yes\n', RF_KIT_WAIT_SECONDS='3')
+        assert result.returncode == 1 and 'The keys were changed already' in result.stdout, result.stdout
+        assert 'nothing was changed' in result.stdout and 'rf-kit send' not in result.stdout
+        result = phone.sh(command, input='again\n', RF_KIT_WAIT_SECONDS='3')
+        assert result.returncode == 3 and 'rf-kit send' in result.stdout, result.stdout
+    assert len(phone.rotate_keys('status')['rotations']) == 1
+
+
+@pq
+@phone_runs
+def test_the_phone_publishes_and_tidies_up_a_rotation_it_did_not_finish(phone):
+    """Power lost after the rotation, before it was published and the used kit deleted."""
+    kept = phone.home / '.rightsframes'
+    (kept / 'node-pins.jsonl').write_bytes((phone.record / 'node-pins.jsonl').read_bytes())
+    phone.rotate_keys('upgrade', '--kit', str(phone.home / 'rf-kit-1'), '--new-kit', str(phone.home / 'rf-kit-2'))
+    (kept / 'rf-kit-sending').write_text('rf-kit-2\n')
+    (kept / 'rf-kit-rekeyed').write_text('rf-kit-1\n')
+    sending = phone.start('rotate')
+    _wait_for((phone.download / 'rf-kit-2.to-pc').exists, timeout=300, what='rf-kit-2')
+    (phone.download / 'rf-kit-2.sha256').write_text(_receipt(phone.home / 'rf-kit-2'))
+    out = sending.communicate(timeout=180)[0]
+    assert sending.returncode == 0, out
+    assert 'rf-daily (stand-in): anchored, pinned and proven' in out
+    assert 'Deleted the used kit ~/rf-kit-1' in out and 'run  rf-kit retire' in out
+    assert not list(phone.home.glob('rf-kit-*')) and not (kept / 'rf-kit-rekeyed').exists()
+    assert not (kept / 'rf-kit-sending').exists()
 
 
 @pq
@@ -952,7 +1057,8 @@ def test_the_weekly_check_raises_each_alarm(tmp_path, shell):
     alarm('the public record has not grown since')
     # The record unreadable now and then is fine; for weeks, it is a problem.
     fake_record(pc.record, digest)
-    assert pc.run('check')[0] == 0
+    code, out = pc.run('check')
+    assert code == 0 and 'kits      none' not in out, out  # one kit alone is counted, on 5.1 too
     code, out = pc.run('check', RF_KIT_RECORD=str(tmp_path / 'nowhere'))
     assert code == 0 and 'could not be read' in out and 'OK for now: intact kit(s) on this PC: rf-kit-3' in out
     state_path = pc.keys / 'rf-kit-state.json'

@@ -304,6 +304,21 @@ every release is an annotated tag built, reproduced and attested by
   and `attestations: write` to every job, and force-pushed it.
 
 ### Fixed
+- **An interrupted key upgrade finishes by itself.** If the phone lost power after an upgrade
+  to suite v6 wrote its anchor and before it installed the new keys, the node's status exited
+  1 (the new public keys were not in place, so the anchor log could not verify), and `rf kit
+  rotate`, `rekey` and `status` stopped there instead of finishing it. They now let that one
+  state through, only while the ledger itself verifies, and say what is left to do. Run again
+  after a rotation that did not finish, `rf kit rotate` also publishes it if the newest pin
+  does not show it, deletes the used kit from the phone, and never makes the same rotation
+  twice. Found by cutting the power at 13 moments of a simulated upgrade. `rf kit status`
+  also no longer exits 1 when the phone's Download folder holds no kit.
+- **A second key change within a day asks for more than a yes.** `rf kit rotate` and `rekey`
+  say when the keys were last changed, and go on only after `again`, before they ask the PC
+  for the next kit.
+- `rf-kit check` on Windows PowerShell 5.1 no longer prints `kits      none` below the only kit.
+- The phone's kit tests no longer fail when CI runs from 03:00 to 03:44 UTC, when the phone
+  refuses to rotate.
 - **The CLI tests pass in a node's own checkout.** `tests/test_rf_cli.py` copied the code
   folders whole into the test's checkout and committed them. A node's checkout holds more
   than git does: a nested clone hidden from git was committed as an embedded repository,
