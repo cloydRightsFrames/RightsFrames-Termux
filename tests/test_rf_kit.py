@@ -251,6 +251,9 @@ class Phone:
         publish.write_text(PUBLISH.format(root=str(ROOT), data=str(self.data), record=str(record),
                                           have=str(tmp / 'published.txt')))
         base = {k: v for k, v in os.environ.items() if not k.startswith('RF_')}
+        # The phone refuses to rotate from 03:00 to 03:44 (rf-daily runs at 03:17), and CI runs at
+        # any hour: a time zone where it is not the small hours now, nor within the hour.
+        base['TZ'] = 'XXX-6' if dt.datetime.now(dt.timezone.utc).hour in (2, 3) else 'UTC0'
         self.env = {**base, 'HOME': str(self.home), 'RF_DATA_DIR': str(self.data), 'PYTHON': sys.executable,
                     'RF_KIT_SHARED_DIR': str(self.download), 'RF_KIT_WAIT_SECONDS': '90',
                     'RF_KIT_PUBLISH': f'{sys.executable} {publish}'}
@@ -477,6 +480,21 @@ def test_a_rotation_that_is_done_but_not_marked_so_is_never_made_twice(phone):
     status = phone.rotate_keys('status')
     assert len(status['rotations']) == 1 and status['next_key_digest'] == made['next_key_digest']
     assert not list(phone.home.glob('rf-kit-*'))
+
+
+@pq
+@phone_runs
+def test_a_second_change_within_a_day_needs_more_than_a_yes(phone):
+    phone.rotate_keys('upgrade', '--kit', str(phone.home / 'rf-kit-1'), '--new-kit', str(phone.home / 'rf-kit-2'))
+    shutil.rmtree(phone.home / 'rf-kit-1')
+    shutil.move(str(phone.home / 'rf-kit-2'), str(phone.tmp / 'pc-copy'))  # it went to the PC
+    for command in ('rotate', 'rekey'):
+        result = phone.sh(command, input='yes\n', RF_KIT_WAIT_SECONDS='3')
+        assert result.returncode == 1 and 'The keys were changed already' in result.stdout, result.stdout
+        assert 'nothing was changed' in result.stdout and 'rf-kit send' not in result.stdout
+        result = phone.sh(command, input='again\n', RF_KIT_WAIT_SECONDS='3')
+        assert result.returncode == 3 and 'rf-kit send' in result.stdout, result.stdout
+    assert len(phone.rotate_keys('status')['rotations']) == 1
 
 
 @pq
@@ -1039,7 +1057,8 @@ def test_the_weekly_check_raises_each_alarm(tmp_path, shell):
     alarm('the public record has not grown since')
     # The record unreadable now and then is fine; for weeks, it is a problem.
     fake_record(pc.record, digest)
-    assert pc.run('check')[0] == 0
+    code, out = pc.run('check')
+    assert code == 0 and 'kits      none' not in out, out  # one kit alone is counted, on 5.1 too
     code, out = pc.run('check', RF_KIT_RECORD=str(tmp_path / 'nowhere'))
     assert code == 0 and 'could not be read' in out and 'OK for now: intact kit(s) on this PC: rf-kit-3' in out
     state_path = pc.keys / 'rf-kit-state.json'

@@ -118,13 +118,14 @@ read_status() {
   json="$(rk status 2>/dev/null)" || rc=$?
   [[ -n $json ]] || stop "the node's status failed: $(rk status 2>&1 | tail -n 1)"
   read -r SUITE COMMITMENT SINCE PENDING_SEQ PENDING_DIGEST PENDING_EFFECTIVE INSTALL_PENDING UPGRADING \
-    LAST_ROTATION_KEY KEY_ID chain < <(printf '%s' "$json" | "$PYTHON" -c 'import json, sys
+    LAST_ROTATION_KEY KEY_ID LAST_ROTATION_SEQ chain < <(printf '%s' "$json" | "$PYTHON" -c 'import json, sys
 s = json.load(sys.stdin)
 p = s.get("kit_replacement_pending") or {}
 r = (s.get("rotations") or [{}])[-1]
 v = [s["suite"], s.get("next_key_digest"), s.get("committed_at_anchor"), p.get("replaced_at"),
      p.get("next_key_digest"), p.get("effective_at"), s.get("install_pending"),
-     s.get("upgrade_in_progress"), r.get("key_id"), s.get("key_id"), str(s.get("chain")).split(" ")[0]]
+     s.get("upgrade_in_progress"), r.get("key_id"), s.get("key_id"), r.get("seq"),
+     str(s.get("chain")).split(" ")[0]]
 print(" ".join("-" if x in (None, "") else str(x) for x in v))')
   if ((rc)) && [[ $INSTALL_PENDING != True || $chain != verified ]]; then
     stop "the node's ledger does not verify ($(printf '%s' "$json" | "$PYTHON" -c 'import json, sys
@@ -388,6 +389,26 @@ publish() {
   if ((rc == 0)); then say "rf-daily published it."; else say "rf-daily exit code $rc: the rotation is done, but send me its output."; fi
 }
 
+# confirm_again: the keys were changed within a day, so a yes is not enough. Two changes in a row
+# are nearly always the same instructions followed twice, and each one is public for good.
+confirm_again() {
+  local at answer=
+  at="$("$PYTHON" -c 'import datetime as dt, json, sys
+for line in open(sys.argv[1], encoding="utf-8"):
+    a = json.loads(line)
+    if str(a.get("seq")) == sys.argv[2]:
+        made = dt.datetime.fromisoformat(a["created_at"].replace("Z", "+00:00"))
+        if dt.datetime.now(dt.timezone.utc) - made < dt.timedelta(days=1):
+            print(a["created_at"])' "$DATA_DIR/anchors.jsonl" "$LAST_ROTATION_SEQ" 2>/dev/null)"
+  [[ -n $at ]] || return 0
+  at="$(local_time "$at")"
+  say "The keys were changed already, at $at (phone time, anchor $LAST_ROTATION_SEQ)."
+  say "Unless someone may have seen the new keys or passphrase since then, there is nothing to do."
+  printf 'Type again to change them once more, or press Enter to leave them: '
+  IFS= read -r answer || true
+  [[ $answer == again ]] || stop "nothing was changed: the keys are the ones from $at"
+}
+
 # published: the newest pin names the key the node signs with now (or there is no pins file to tell).
 published() {
   local pins="${RF_PINS_FILE:-$HOME/.rightsframes/node-pins.jsonl}"
@@ -461,6 +482,7 @@ cmd_rotate() {
       stop "the replacement kit can be used from $(local_time "$PENDING_EFFECTIVE") (phone time). Run this again then."
     fi
     [[ $COMMITMENT != - ]] || stop "no kit is committed, so there is none to rotate with"
+    [[ $yes == --yes ]] || confirm_again
     committed_kit; kit=$KIT
     check_kit "$HOME/$kit" || stop "~/$kit does not open (above). Nothing was rotated."
     [[ $ROLE == next ]] || stop "~/$kit holds $(role_text). Nothing was rotated."
@@ -547,6 +569,7 @@ cmd_rekey() {
     stop "the passphrase is changed right before a rotation, and the replacement kit can be used from $(local_time "$PENDING_EFFECTIVE") (phone time). Run this again then."
   fi
   [[ $COMMITMENT != - ]] || stop "no kit is committed, so there is no rotation to change the passphrase with"
+  [[ $yes == --yes || -s $NEW_PASSPHRASE ]] || confirm_again
   committed_kit; kit=$KIT
   # The kit opens with the passphrase in use, or, after a change that did not finish, the new one.
   if ! { [[ -s $NEW_PASSPHRASE ]] && QUIET_CHECK=1 with_passphrase "$NEW_PASSPHRASE" check_kit "$HOME/$kit"; }; then
