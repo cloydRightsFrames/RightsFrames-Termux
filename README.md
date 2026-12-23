@@ -455,6 +455,8 @@ Termux wake lock and leaves it held for the stack (`RF_SYNC_RELEASE_WAKE_LOCK=1`
 releases it afterwards), and will not start below 10% battery while discharging. After updating it
 installs changed hash-locked dependencies and runs `pip check`. An interrupted or
 failed installation is retried on the next sync, including at the same commit.
+A conflict in another app that shares this Python is named, but does not fail the sync:
+only the locked set has to be sound.
 It verifies the configured ledger and anchors in a single read transaction
 using public keys. Supplying a missing ledger fails the check. Requested
 service restarts run only after the checks pass. The sync command uses
