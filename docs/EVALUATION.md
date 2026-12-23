@@ -168,9 +168,10 @@ Strict flags for auditors:
    byte-for-byte reproduction from the public source tree.
 
 6. **Bundle format**: [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md).
-   The verifier, receipts and consistency proofs included, is about 1,400 lines; the
-   RFC 3161 time-stamp verifier is about 550 more, and the witness and checkpoint
-   verifier about 700. Each can be re-implemented independently.
+   The verifier, receipts and consistency proofs included, is about 1,900 lines. Beside
+   it are the witness and checkpoint verifier (about 900), the RFC 3161 time-stamp
+   verifier (about 900), SLH-DSA (about 650) and COSE Receipts (about 450). Each can be
+   re-implemented independently.
    `tests/test_rf_timestamp.py` cross-checks the time-stamp verifier against
    `openssl ts -verify` on real tokens, and `tests/test_witness.py` checks the
    checkpoint code against vectors written with the Go reference implementations.
@@ -233,9 +234,11 @@ Strict flags for auditors:
     milliseconds.
 - **Crash consistency.** Ledger entries and credential changes are SQLite
   transactions (WAL, `synchronous=FULL`). The anchor log is an append-only file: an
-  append cut short by a crash is detected and must be repaired with
-  `tools/rf_repair_anchor_log.py`, which keeps the fragment and records the repair
-  in the ledger.
+  append cut short by a crash is detected, and nothing is signed after it until it is
+  repaired. The API repairs it when it starts, and `rf-daily` before it anchors
+  (`RF_ANCHOR_AUTO_REPAIR=off` turns both off); `tools/rf_repair_anchor_log.py` does the
+  same by hand. Either way the fragment is kept and the repair is recorded in the
+  ledger before the log is rewritten.
 - **Time.** Anchor times come from the operator's clock. RFC 3161 tokens from
   DigiCert and Sectigo show each anchor existed no later than the authority's
   time; they do not show it did not exist earlier, they rest on trusting those
@@ -250,9 +253,12 @@ Strict flags for auditors:
   anchor is created and pinned.
 - **Integrity, not truth.** The ledger proves records were not altered after
   the fact. It does not prove the writing system recorded events truthfully.
-- **Not yet interoperable** with IETF SCITT transparency services or COSE
-  receipts. The Merkle tree and inclusion proofs follow RFC 9162, but bundles
-  and receipts use the project's own JSON formats.
+- **COSE Receipts, but no SCITT service.** Inclusion and consistency proofs can be
+  exported as COSE Receipts (RFC 9942) and checked with `verifier/rf_cose.py`; the
+  format is in [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md#cose-receipts-rfc-9942).
+  They have been checked only with this project's own code, not against another
+  implementation. RightsFrames is not a SCITT (RFC 9943) transparency service, and
+  evidence bundles use the project's own JSON format.
 - **Witnesses are supported, not yet in place.** Checkpoints of the anchor log
   follow the C2SP formats, so independent witnesses can cosign them, and a party
   relying on a witness sees the same history as everyone else relying on it

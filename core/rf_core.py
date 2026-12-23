@@ -2188,12 +2188,11 @@ def repair_anchor_log() -> dict[str, Any]:
     """Recover from an interrupted anchor append without destroying evidence.
 
     Under the anchor lock: if the log does not end in a newline, the trailing fragment
-    is copied to anchors.torn.<UTC timestamp>.bin (mode 0600) and the log is rewritten
-    atomically, either terminated (the fragment is a complete JSON object that only lost
+    is copied to anchors.torn.<UTC timestamp>.bin (mode 0600), the repair is recorded in
+    the ledger itself as a `maintenance.anchor_log.repaired` entry with the fragment's
+    SHA-256, so it is tamper-evident, and the log is rewritten atomically: either terminated (the fragment is a complete JSON object that only lost
     its newline; verify_anchors still checks its hash and signatures) or truncated to its
-    last complete line. The repair is then recorded in the ledger itself as a
-    `maintenance.anchor_log.repaired` entry with the fragment's SHA-256, so the repair is
-    tamper-evident. A log that is not torn is left untouched.
+    last complete line. A log that is not torn is left untouched.
     """
     with _anchor_lock():
         if not ANCHOR_PATH.exists() or not _anchor_log_is_torn():
@@ -2209,13 +2208,15 @@ def repair_anchor_log() -> dict[str, Any]:
         quarantine = DATA_DIR / f'anchors.torn.{stamp}.bin'
         _atomic_write(quarantine, fragment, 0o600)
         action = 'terminated' if complete else 'truncated'
-        _atomic_write(ANCHOR_PATH, raw + b'\n' if complete else raw[:cut], 0o600)
+        # Record first, rewrite second: a crash in between leaves the log torn, so the
+        # repair runs again (a second entry), and no repair can ever go unrecorded.
         entry = append_entry('maintenance.anchor_log.repaired', {
             'action': action,
             'fragment_bytes': len(fragment),
             'fragment_sha256': _sha256(fragment),
             'quarantine': quarantine.name,
         })
+        _atomic_write(ANCHOR_PATH, raw + b'\n' if complete else raw[:cut], 0o600)
     return {'status': 'repaired', 'action': action, 'fragment_bytes': len(fragment),
             'quarantine': str(quarantine), 'ledger_entry': entry['id']}
 

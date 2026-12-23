@@ -96,7 +96,8 @@ possible while one owner holds the rights in all of it. So:
   `.github/contributor-rights.json`. The `Contributor rights register` check refuses
   any other author, committer or `Co-authored-by` name. It reads the register from
   the base branch, so a pull request cannot add its own author.
-- Someone who is not the owner first signs a contributor agreement with the owner.
+- Someone who is not the owner first signs a contributor agreement with the owner
+  (the form is [`legal/CONTRIBUTOR-AGREEMENT.md`](legal/CONTRIBUTOR-AGREEMENT.md)).
   In it they assign the copyright in their contributions to the owner, or grant the
   owner a perpetual, irrevocable, worldwide, royalty-free license to use, sublicense
   and relicense them, including under commercial terms. They also confirm that they

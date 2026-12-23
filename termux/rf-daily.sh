@@ -19,7 +19,9 @@
 #    2  stops unless the local pins file extends the published copy byte for
 #       byte; a missing local file is restored from GitHub, and the very first
 #       run starts from the checkout's pins/node-pins.jsonl
-#    3  stops unless the ledger verifies against every pin
+#    3  repairs the anchor log if a crash or power loss cut its last line short
+#       (the fragment is kept and the repair recorded in the ledger), then stops
+#       unless the ledger verifies against every pin
 #    4  runs rf-attest --record (a failing check is reported, not fatal)
 #    5  appends an audit entry, signs a new anchor and pins it
 #    6  exports the append-only proof from the previous pin to the new one
@@ -52,6 +54,7 @@
 #    RF_DAILY_RETRY_DELAYS   seconds between pushes default "30 120 600"
 #    RF_TSA_URLS             time-stamp services    default "http://timestamp.digicert.com
 #                                                   https://timestamp.sectigo.com"; empty: off
+#    RF_ANCHOR_AUTO_REPAIR   repair a torn log      default on; off: stop and say so
 #    RF_TSA_ROOTS            pinned TSA roots (PEM) default verifier/tsa-roots.pem
 #
 #  Each time-stamp is kept with revocation evidence for the authority's certificate
@@ -86,7 +89,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-readonly RF_DAILY_VERSION="1.4.0"
+readonly RF_DAILY_VERSION="1.5.0"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly PINS_NAME="node-pins.jsonl"
 # Marks the cron and ~/.bashrc lines this script owns. Other tools also tag lines
@@ -441,6 +444,23 @@ check_pins() {
 }
 
 # --------------------------------------------------------------- 3 ledger ---
+# Only an incomplete last line is ever touched, and check_ledger still holds what is left
+# to every pin, so a repair cannot hide an anchor that was removed or changed.
+repair_torn_anchor_log() {
+  local out rc=0
+  [[ ${RF_ANCHOR_AUTO_REPAIR:-on} != off ]] || return 0
+  out="$(cd "$CODE_DIR" && "$PYTHON" tools/rf_repair_anchor_log.py --data-dir "$RF_DATA_DIR" --check 2>&1)" || rc=$?
+  ((rc == 2)) || return 0
+  rc=0
+  out="$(cd "$CODE_DIR" && "$PYTHON" tools/rf_repair_anchor_log.py --data-dir "$RF_DATA_DIR" 2>&1)" || rc=$?
+  printf '%s\n' "$out" | sed 's/^/  repair: /' >>"$LOG_FILE"
+  if ((rc == 0)); then
+    warn "anchor log" "was cut short by a crash or power loss; repaired, and the repair is recorded in the ledger"
+  else
+    warn "anchor log" "was cut short by a crash or power loss; the repair did not verify: $(reason "$out")"
+  fi
+}
+
 check_ledger() {
   local out rc=0 trust
   out="$(cd "$CODE_DIR" && "$PYTHON" tools/rf_pin_anchor.py check --pins "$RF_PINS_FILE" 2>&1)" || rc=$?
@@ -835,6 +855,7 @@ do_run() {
   check_setup
   fetch_published
   check_pins
+  repair_torn_anchor_log
   check_ledger
   run_attest
   anchor_and_pin

@@ -1,44 +1,44 @@
 # Third-party acknowledgments and license inventory
 
-Review date: 2026-11-27. Scope: the public RightsFrames-Termux source at commit `89c9b58e00aedb94da5ba8f60f75480c9ea7c26e`. This is a preliminary inventory, not an SBOM or a license clearance certificate. All upstream rights remain with their respective owners. The repository's own licenses (MIT and FSL-1.1-ALv2, see LICENSING.md) do not replace third-party terms. Verify exact distribution metadata, copyright notices, complete license text, modifications and bundled components before release.
+Review date: 2026-12-22. Scope: the Python packages locked in `core/requirements.txt` and `core/requirements-test.txt`. This is an inventory, not an SBOM or a license clearance certificate. All upstream rights remain with their respective owners. The repository's own licenses (MIT and FSL-1.1-ALv2, see LICENSING.md) do not replace third-party terms.
 
 ## Python dependency inventory
 
-Current upstream license declarations for the following projects were reviewed; pinned artifact license text and distribution obligations are still pending for every row. Other rows remain UNKNOWN. Platform markers are retained.
+The license is what each package declares in its PyPI metadata for the exact locked version. All are permissive: none is GPL, LGPL, AGPL or MPL. The license text inside each package has not been read one by one. Dependabot changes versions after this date, so compare with the lock files. Platform markers are retained.
 
-| Scope | Locked dependency | Upstream license (preliminary) | Source |
+| Scope | Locked dependency | Declared license | Source |
 |---|---|---|---|
-| runtime | `annotated-doc==0.0.5` | UNKNOWN | Pending |
-| runtime | `annotated-types==0.8.0` | UNKNOWN | Pending |
-| runtime | `anyio==4.15.1` | UNKNOWN | Pending |
-| runtime | `cffi==2.1.1` | UNKNOWN | Pending |
-| runtime | `click==8.5.0` | UNKNOWN | Pending |
-| runtime | `cryptography==50.0.2` | Apache-2.0 OR BSD-3-Clause | [Upstream](https://github.com/pyca/cryptography/blob/main/LICENSE) |
-| runtime | `fastapi==0.162.0` | MIT | [Upstream](https://github.com/fastapi/fastapi/blob/master/LICENSE) |
-| runtime | `h11==0.16.0` | UNKNOWN | Pending |
-| runtime | `idna==3.20` | UNKNOWN | Pending |
-| runtime | `opentelemetry-api==1.45.2` | UNKNOWN | Pending |
-| runtime | `pycparser==3.12` | UNKNOWN | Pending |
-| runtime | `pydantic==2.14.4` | MIT | [Upstream](https://github.com/pydantic/pydantic/blob/main/LICENSE) |
-| runtime | `pydantic-core==2.50.5` | MIT | [Upstream](https://github.com/pydantic/pydantic-core/blob/main/LICENSE) |
-| runtime | `starlette==1.10.0` | BSD-3-Clause | [Upstream](https://github.com/Kludex/starlette/blob/main/pyproject.toml) |
-| runtime | `typing-extensions==4.16.0` | UNKNOWN | Pending |
-| runtime | `typing-inspection==0.4.4` | UNKNOWN | Pending |
-| runtime | `uvicorn==0.54.0` | BSD-3-Clause | [Upstream](https://github.com/Kludex/uvicorn/blob/main/pyproject.toml) |
-| test | `anyio==4.15.1 ; sys_platform != 'emscripten'` | UNKNOWN | Pending |
-| test | `colorama==0.4.6 ; sys_platform == 'win32'` | UNKNOWN | Pending |
-| test | `h11==0.16.0 ; sys_platform != 'emscripten'` | UNKNOWN | Pending |
-| test | `httpcore2==2.16.0 ; sys_platform != 'emscripten'` | UNKNOWN | Pending |
-| test | `httpx2==2.16.0` | UNKNOWN | Pending |
-| test | `httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'` | UNKNOWN | Pending |
-| test | `idna==3.20` | UNKNOWN | Pending |
-| test | `iniconfig==2.3.1` | UNKNOWN | Pending |
-| test | `packaging==26.3` | UNKNOWN | Pending |
-| test | `pluggy==1.7.0` | UNKNOWN | Pending |
-| test | `pygments==2.21.0` | UNKNOWN | Pending |
-| test | `pytest==9.2.0` | UNKNOWN | Pending |
-| test | `truststore==0.10.5 ; sys_platform != 'emscripten'` | UNKNOWN | Pending |
-| test | `typing-extensions==4.16.0 ; (python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version < '3.13' and sys_platform == 'emscripten')` | UNKNOWN | Pending |
+| runtime | `annotated-doc==0.0.5` | MIT | [PyPI](https://pypi.org/project/annotated-doc/0.0.5/) |
+| runtime | `annotated-types==0.8.0` | MIT | [PyPI](https://pypi.org/project/annotated-types/0.8.0/) |
+| runtime | `anyio==4.15.1` | MIT | [PyPI](https://pypi.org/project/anyio/4.15.1/) |
+| runtime | `cffi==2.1.1` | MIT-0 | [PyPI](https://pypi.org/project/cffi/2.1.1/) |
+| runtime | `click==8.5.0` | BSD-3-Clause | [PyPI](https://pypi.org/project/click/8.5.0/) |
+| runtime | `cryptography==51.0.1` | Apache-2.0 OR BSD-3-Clause | [PyPI](https://pypi.org/project/cryptography/51.0.1/) |
+| runtime | `fastapi==0.168.1` | MIT | [PyPI](https://pypi.org/project/fastapi/0.168.1/) |
+| runtime | `h11==0.16.0` | MIT | [PyPI](https://pypi.org/project/h11/0.16.0/) |
+| runtime | `idna==3.20` | BSD-3-Clause | [PyPI](https://pypi.org/project/idna/3.20/) |
+| runtime | `opentelemetry-api==1.45.2` | Apache-2.0 | [PyPI](https://pypi.org/project/opentelemetry-api/1.45.2/) |
+| runtime | `pycparser==3.12` | BSD-3-Clause | [PyPI](https://pypi.org/project/pycparser/3.12/) |
+| runtime | `pydantic==2.14.4` | MIT | [PyPI](https://pypi.org/project/pydantic/2.14.4/) |
+| runtime | `pydantic-core==2.50.5` | MIT | [PyPI](https://pypi.org/project/pydantic-core/2.50.5/) |
+| runtime | `starlette==1.10.0` | BSD-3-Clause | [PyPI](https://pypi.org/project/starlette/1.10.0/) |
+| runtime | `typing-extensions==4.16.0` | PSF-2.0 | [PyPI](https://pypi.org/project/typing-extensions/4.16.0/) |
+| runtime | `typing-inspection==0.4.4` | MIT | [PyPI](https://pypi.org/project/typing-inspection/0.4.4/) |
+| runtime | `uvicorn==0.57.0` | BSD-3-Clause | [PyPI](https://pypi.org/project/uvicorn/0.57.0/) |
+| test | `anyio==4.15.1 ; sys_platform != 'emscripten'` | MIT | [PyPI](https://pypi.org/project/anyio/4.15.1/) |
+| test | `colorama==0.4.6 ; sys_platform == 'win32'` | BSD License (from its classifier) | [PyPI](https://pypi.org/project/colorama/0.4.6/) |
+| test | `h11==0.16.0 ; sys_platform != 'emscripten'` | MIT | [PyPI](https://pypi.org/project/h11/0.16.0/) |
+| test | `httpcore2==2.18.1 ; sys_platform != 'emscripten'` | BSD-3-Clause | [PyPI](https://pypi.org/project/httpcore2/2.18.1/) |
+| test | `httpx2==2.18.1` | BSD-3-Clause | [PyPI](https://pypi.org/project/httpx2/2.18.1/) |
+| test | `httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'` | BSD-3-Clause | [PyPI](https://pypi.org/project/httpx2-jsfetch/1.0/) |
+| test | `idna==3.20` | BSD-3-Clause | [PyPI](https://pypi.org/project/idna/3.20/) |
+| test | `iniconfig==2.3.1` | MIT | [PyPI](https://pypi.org/project/iniconfig/2.3.1/) |
+| test | `packaging==26.3` | Apache-2.0 OR BSD-2-Clause | [PyPI](https://pypi.org/project/packaging/26.3/) |
+| test | `pluggy==1.7.0` | MIT | [PyPI](https://pypi.org/project/pluggy/1.7.0/) |
+| test | `pygments==2.21.0` | BSD-2-Clause | [PyPI](https://pypi.org/project/pygments/2.21.0/) |
+| test | `pytest==9.2.0` | MIT | [PyPI](https://pypi.org/project/pytest/9.2.0/) |
+| test | `truststore==0.10.5 ; sys_platform != 'emscripten'` | MIT | [PyPI](https://pypi.org/project/truststore/0.10.5/) |
+| test | `typing-extensions==4.16.0 ; python_full_version < '3.13' or (python_full_version >= '3.13' and python_full_version < '3.15' and sys_platform != 'emscripten')` | PSF-2.0 | [PyPI](https://pypi.org/project/typing-extensions/4.16.0/) |
 
 ## Standards and project acknowledgments
 

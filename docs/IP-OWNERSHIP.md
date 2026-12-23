@@ -13,7 +13,8 @@ license.
   No other person has contributed.
 - **Declaration:** the owner confirms this in a signed declaration,
   [`legal/OWNERSHIP-DECLARATION.md`](../legal/OWNERSHIP-DECLARATION.md). Status:
-  signed. See [Signed declaration](#signed-declaration) for the fingerprint of the
+  signed on 2026-12-04 for releases up to v0.4.0; the form now covers v0.6.0 and is to be
+  signed again. See [Signed declaration](#signed-declaration) for the fingerprint of the
   signed copy.
 - **Enforcement:** a CI check refuses any pull request containing commits from an
   account outside the contributor register,
@@ -88,9 +89,9 @@ The README's disclosure section says the same in short.
 - **Dependencies** are installed from hash-locked files, not copied into this
   repository. Each keeps its own license: see
   [`THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md) and the CycloneDX SBOM of each
-  release. That notice file is a preliminary inventory. Most rows still await
-  confirmation of the license text of the exact pinned version, which should be
-  completed before a sale.
+  release. That file lists the license each locked Python package declares for
+  the exact pinned version; all are permissive. The full license texts, the container
+  base image and CI tools still need checking before a sale.
 - **Certificates and tokens.** `verifier/tsa-roots.pem` holds public root
   certificates, and `tests/data/tsa/` holds time-stamp tokens, both published by the
   time-stamping authorities named in them.
@@ -108,7 +109,8 @@ The README's disclosure section says the same in short.
     providers' terms;
   - the licensor position under the FSL, including the right to grant commercial
     licenses and to choose the license of future versions;
-  - the RightsFrames name (unregistered: registration is recommended);
+  - the RightsFrames name (unregistered: see [`TRADEMARKS.md`](../TRADEMARKS.md) and
+    [`legal/TRADEMARK-APPLICATION.md`](../legal/TRADEMARK-APPLICATION.md));
   - the domain;
   - control of the live record. Signed key rotation lets the record continue under
     the new owner's keys without a break in the chain.

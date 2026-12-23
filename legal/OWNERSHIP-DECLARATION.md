@@ -2,7 +2,7 @@
 
 **Project:** RightsFrames-Termux, https://github.com/cloydRightsFrames/RightsFrames-Termux
 **Covers:** every commit on the `main` branch up to and including the date of
-signature, and every release up to and including v0.4.0.
+signature, and every release up to and including v0.6.0.
 
 This is a prepared form for the owner to read, complete and sign. It is not legal
 advice. Have it reviewed by a lawyer in your jurisdiction before relying on it in a

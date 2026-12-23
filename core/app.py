@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import hmac
+import logging
 import os
 import threading
 import time
+from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -54,8 +57,50 @@ HEALTH_CACHE_SECONDS = _health_cache_seconds()
 _HEALTH_LOCK = threading.Lock()
 _HEALTH_CACHE: dict[str, Any] = {}
 
+
+def _auto_repair_enabled() -> bool:
+    value = os.environ.get('RF_ANCHOR_AUTO_REPAIR', 'on').strip().lower() or 'on'
+    if value not in ('on', 'off'):
+        raise ValueError('RF_ANCHOR_AUTO_REPAIR must be on or off')
+    return value == 'on'
+
+
+ANCHOR_AUTO_REPAIR = _auto_repair_enabled()
+
+
+def _repair_torn_anchor_log() -> None:
+    """Recover the anchor log if a crash or power loss cut an append short.
+
+    Only a torn tail is ever touched (see rf_core.repair_anchor_log): the fragment is kept
+    and the repair recorded in the ledger. The anchor lock is held, so an append in
+    progress in another process is waited for, never mistaken for a torn one. A failure is
+    logged and the service still starts: /health then reports it as degraded.
+    """
+    if not ANCHOR_AUTO_REPAIR:
+        return
+    log = logging.getLogger('rightsframes.core')
+    try:
+        # Look before taking the lock, so a clean start writes nothing at all.
+        if not _rf_core.ANCHOR_PATH.exists() or not _rf_core._anchor_log_is_torn():
+            return
+        result = _rf_core.repair_anchor_log()
+        if result['status'] == 'repaired':
+            log.warning('anchor log was torn by an interrupted write: %s, %d byte fragment kept in %s, '
+                        'recorded as ledger entry %s', result['action'], result['fragment_bytes'],
+                        result['quarantine'], result['ledger_entry'])
+    except Exception:
+        log.exception('anchor log is torn and could not be repaired; run tools/rf_repair_anchor_log.py')
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    _repair_torn_anchor_log()
+    yield
+
+
 app = FastAPI(
     title='RightsFrames Core',
+    lifespan=_lifespan,
     docs_url=None,
     redoc_url=None,
     openapi_url=None,

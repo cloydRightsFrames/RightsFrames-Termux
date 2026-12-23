@@ -9,6 +9,7 @@ services:
       # Seconds one /health verification is shared by all callers (0 to 300;
       # 0 verifies the whole ledger on every probe).
       RF_HEALTH_CACHE_SECONDS: ${RF_HEALTH_CACHE_SECONDS:-5}
+      RF_ANCHOR_AUTO_REPAIR: ${RF_ANCHOR_AUTO_REPAIR:-on}
       # Signing keys sealed at rest (core/rf_keyseal.py). Mount the passphrase file
       # owned by uid 10001 with mode 0600 and point RF_KEY_PASSPHRASE_FILE at it;
       # RF_REQUIRE_SEALED_KEYS=1 then refuses plaintext keys.
