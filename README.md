@@ -413,8 +413,11 @@ built-in Google login will be [heavily rate limited from 1 April 2027](https://f
 before then, [make your own client ID](https://rclone.org/drive/#making-your-own-client-id)
 or use another remote.
 
-Each backup is one snapshot of the ledger, the sealed keys and `~/.rightsframes`, sealed
-with the key passphrase. Before it is sent, it is opened and unpacked, every key in it is
+Each backup is one snapshot of the ledger, the sealed keys and the node's own records in
+`~/.rightsframes` (pins, reports and logs), sealed with the key passphrase. What other tools
+keep in that folder (archives, virtual environments, a database) is not in it, and each run
+names it: back it up with its own tool, or write its name in `~/.rightsframes/backup/also`
+to add it. Before it is sent, it is opened and unpacked, every key in it is
 opened, and the independent verifier checks its ledger against the public pins. Every copy
 is read back and compared, and the backup is recorded in the ledger. A ledger that lost
 anchors is refused, so it never pushes out a good backup. The passphrase itself is never
