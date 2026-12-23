@@ -273,8 +273,8 @@ Strict flags for auditors:
 - **Solo maintainer.** Response times reflect a one-person project
   (see [SECURITY.md](../SECURITY.md)). [CONTINUITY.md](CONTINUITY.md) says what keeps
   working without the maintainer and what a buyer should keep in advance.
-- **Production Termux stack excluded.** The IDS, threat-intel feeds, backup
-  verification, and process supervision used on the author's Android node are
+- **Production Termux stack excluded.** The IDS, threat-intel feeds
+  and process supervision used on the author's Android node are
   not in this repository; `termux/rf-pinnacle.sh` is the node installer only.
 - **Code review.** Changes to `main` need two approvals, but the second comes
   from one of two reviewers who are close to the maintainer, so neither is an

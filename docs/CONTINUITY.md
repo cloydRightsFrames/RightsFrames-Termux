@@ -79,7 +79,7 @@ Losing the phone that runs the node must not lose the record.
 
 | Asset | Where it lives | What it allows |
 |---|---|---|
-| Sealed signing keys and data directory | The node, plus a backup off the phone | Rebuilding the node on a new device |
+| Sealed signing keys and data directory | The node, plus daily backups off the phone, each proven to restore (`rf backup`) | Rebuilding the node on a new device |
 | Key passphrase | Off the phone, in two places | Opening the sealed keys and checkpoint key |
 | Next-key kit (`rf_rotate_keys.py prepare --kit`) | On the PC and in Google Drive, checked weekly (`rf-kit`, below), never on the phone | Rotating to new keys if the current ones are lost or stolen (`rotate --recovery`), without them. If the kit itself is lost, see below |
 | Checkpoint key (`checkpoint_key.pem`, sealed) | The node, plus a copy next to the key kit | Continuing to submit to witnesses without asking each one to accept a new key |
@@ -87,7 +87,7 @@ Losing the phone that runs the node must not lose the record.
 | Repository | GitHub; source in every clone | Running the node and the verifier anywhere |
 
 After losing the node, the maintainer restores the data directory on a new device
-and continues. If the keys may have been exposed, the maintainer rotates with the
+(`rf backup restore`) and continues. If the keys may have been exposed, the maintainer rotates with the
 kit (`rotate --recovery` when the old keys are unusable). Buyers' pins, the
 time-stamps and the witnesses then show which history is genuine.
 

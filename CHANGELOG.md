@@ -4,9 +4,16 @@ All notable changes to this project. Versions follow semantic versioning;
 every release is an annotated tag built, reproduced and attested by
 `.github/workflows/provenance-gate.yml`.
 
-## Unreleased
+## v0.7.0
 
 ### Added
+- **`rf backup`: backups off the phone, each proven to restore** (`termux/rf-backup.sh`,
+  README "Termux Node: One Command"). One snapshot of the ledger, the sealed keys and
+  `~/.rightsframes`, sealed with the key passphrase, which is never in it. Before it is
+  sent, it is unpacked, every key is opened and the independent verifier checks the ledger
+  against the public pins; every copy, on an rclone remote or an SD card, is read back.
+  The backup is recorded in the ledger (`node.backup`). A ledger behind the pins is
+  refused, and a restore overwrites nothing. Tests: `tests/test_rf_backup.py`.
 - **A torn anchor log is repaired automatically**, by the API when it starts and by rf-daily
   1.5.0 before it anchors. After a crash or power loss in the middle of an anchor, the
   node used to refuse new anchors until someone ran `tools/rf_repair_anchor_log.py`. Only an incomplete last line is touched, the fragment is

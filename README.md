@@ -302,7 +302,7 @@ release attestations run separately in CI.
 
     git clone https://github.com/cloydRightsFrames/RightsFrames-Termux.git
     cd RightsFrames-Termux
-    bash tools/verify_release_external.sh v0.6.0
+    bash tools/verify_release_external.sh v0.7.0
 
 It checks the checksums, the tag, an exact rebuild from public source, the
 SLSA provenance, and (from v0.3.0) that the published SBOM lists exactly
@@ -311,8 +311,8 @@ See [docs/EXTERNAL-VERIFICATION.md](docs/EXTERNAL-VERIFICATION.md).
 
 ## What's Intentionally Not Here
 
-The full production deployment (IDS, threat-intel feeds, automated backup
-verification, self-healing process supervision) runs as a personal
+The full production deployment (IDS, threat-intel feeds, self-healing process
+supervision) runs as a personal
 Android/Termux stack and is not included here.
 
 ## Termux Node: One Command (`rf`)
@@ -394,6 +394,24 @@ protected folders with `RF_RECLAIM_PROTECT=dir1:dir2`.
   it is clean, has no stash, has one branch, and every commit is pushed. Its history then
   stays on the remote, and `git fetch --unshallow` restores it.
 - `rf reclaim --dupes [DIR]` reports duplicate files by content and deletes nothing.
+
+`rf backup` (`termux/rf-backup.sh`) copies the node off the phone, so that losing the
+phone does not lose the ledger. Set it up once with a target: an rclone remote (Google
+Drive, OneDrive, S3, your PC over SFTP) or a folder on an SD card.
+
+    bash ~/RightsFrames-Termux/termux/rf-backup.sh --install gdrive:RightsFrames
+    rf backup                 # back up now (a cron job does it every day at 05:23)
+    rf backup status          # each target's newest backup and its age
+    rf backup restore         # the newest backup, proven, on this phone or a new one
+
+Each backup is one snapshot of the ledger, the sealed keys and `~/.rightsframes`, sealed
+with the key passphrase. Before it is sent, it is opened and unpacked, every key in it is
+opened, and the independent verifier checks its ledger against the public pins. Every copy
+is read back and compared, and the backup is recorded in the ledger. A ledger that lost
+anchors is refused, so it never pushes out a good backup. The passphrase itself is never
+included: **without it no backup opens**, so keep a copy off the phone, but not beside the
+backups, because the two together are the signing keys. A restore overwrites nothing. Changing the passphrase does not change older backups, which the old one still
+opens.
 
 Exit codes of `rf up`: 0 all good, 4 needs attention, 5 anchored and pinned on the phone
 but not pushed, 1 usage or setup error. `rf` and `rf doctor` exit 4 on a failure
