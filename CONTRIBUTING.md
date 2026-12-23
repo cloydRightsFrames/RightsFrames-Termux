@@ -26,12 +26,12 @@ builds, SLSA provenance, release SBOM).
 
 ## Fuzzing
 
-`fuzz/` holds four Atheris (libFuzzer) targets. Three feed mutated evidence bundles,
+`fuzz/` holds seven Atheris (libFuzzer) targets. Three feed mutated evidence bundles,
 receipts and consistency proofs to `verifier/rf_verify.py` and fail if it raises
 anything other than `VerificationError`, or accepts a document whose signed content
 differs from the genuine ledger the target builds (the fuzzer holds no signing key, so
-that would be a forgery). The fourth checks `core/rf_merkle.py` against the verifier's
-own Merkle code. CI runs each for two minutes on every change and fifteen each week
+that would be a forgery). `fuzz_merkle.py` checks `core/rf_merkle.py` against the
+verifier's own Merkle code; the others cover time-stamps, revocation evidence and witnesses. CI runs each for two minutes on every change and fifteen each week
 (`fuzz.yml`, Python 3.12 on Linux).
 
     python -m pip install --require-hashes -r core/requirements.txt -r .github/scripts/requirements-fuzz.txt

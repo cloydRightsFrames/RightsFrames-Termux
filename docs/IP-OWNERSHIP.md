@@ -13,7 +13,7 @@ license.
   No other person has contributed.
 - **Declaration:** the owner confirms this in a signed declaration,
   [`legal/OWNERSHIP-DECLARATION.md`](../legal/OWNERSHIP-DECLARATION.md). Status:
-  signed on 2026-12-04 for releases up to v0.4.0; the form now covers v0.6.0 and is to be
+  signed on 2026-12-04 for releases up to v0.4.0; the form now covers v0.7.0 and is to be
   signed again. See [Signed declaration](#signed-declaration) for the fingerprint of the
   signed copy.
 - **Enforcement:** a CI check refuses any pull request containing commits from an

@@ -4,9 +4,16 @@ All notable changes to this project. Versions follow semantic versioning;
 every release is an annotated tag built, reproduced and attested by
 `.github/workflows/provenance-gate.yml`.
 
-## Unreleased
+## v0.7.0
 
 ### Added
+- **`rf backup`: backups off the phone, each proven to restore** (`termux/rf-backup.sh`,
+  README "Termux Node: One Command"). One snapshot of the ledger, the sealed keys and
+  `~/.rightsframes`, sealed with the key passphrase, which is never in it. Before it is
+  sent, it is unpacked, every key is opened and the independent verifier checks the ledger
+  against the public pins; every copy, on an rclone remote or an SD card, is read back.
+  The backup is recorded in the ledger (`node.backup`). A ledger behind the pins is
+  refused, and a restore overwrites nothing. Tests: `tests/test_rf_backup.py`.
 - **A torn anchor log is repaired automatically**, by the API when it starts and by rf-daily
   1.5.0 before it anchors. After a crash or power loss in the middle of an anchor, the
   node used to refuse new anchors until someone ran `tools/rf_repair_anchor_log.py`. Only an incomplete last line is touched, the fragment is
@@ -14,12 +21,17 @@ every release is an annotated tag built, reproduced and attested by
   rf-daily still checks the result against every pin, so a repair cannot hide a missing
   anchor. `RF_ANCHOR_AUTO_REPAIR=off` turns it off. `rf-sync` still only reports.
 - **CI: wcmatch 13.0 in the Semgrep lock**, for CVE-2026-141598. No shipped code uses it.
+- **Locked dependencies refreshed**, indirect ones included (Dependabot had only moved the
+  direct ones), none newer than 7 days. Runtime: annotated-doc, anyio, click, idna,
+  opentelemetry-api and typing-inspection. The Semgrep lock keeps OpenTelemetry below 1.46,
+  which removed a class Semgrep imports, and `overrides.txt` no longer holds a leftover
+  `wcmatch==11.2` that made the lock impossible to regenerate.
 - **The repair is recorded in the ledger before the log is rewritten**, by the tool too, so
   a second crash can no longer leave a repair unrecorded.
 - **Name policy and legal forms:** `TRADEMARKS.md` and, in `legal/`, worksheets for
   copyright and trademark registration (neither is filed), infringement notices and a
   contributor agreement. `THIRD-PARTY-NOTICES.md` now lists a license for every locked
-  Python package, and the ownership declaration covers v0.6.0 (to be signed again).
+  Python package, and the ownership declaration covers v0.7.0 (to be signed again).
 - **`docs/EVALUATION.md` corrected:** it still said there were no COSE receipts, and gave
   old verifier sizes.
 - **`rf kit rekey` changes the key passphrase** when the old one may have been seen, right

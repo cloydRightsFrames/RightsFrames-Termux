@@ -8,37 +8,37 @@ The license is what each package declares in its PyPI metadata for the exact loc
 
 | Scope | Locked dependency | Declared license | Source |
 |---|---|---|---|
-| runtime | `annotated-doc==0.0.5` | MIT | [PyPI](https://pypi.org/project/annotated-doc/0.0.5/) |
+| runtime | `annotated-doc==0.0.7` | MIT | [PyPI](https://pypi.org/project/annotated-doc/0.0.7/) |
 | runtime | `annotated-types==0.8.0` | MIT | [PyPI](https://pypi.org/project/annotated-types/0.8.0/) |
-| runtime | `anyio==4.15.1` | MIT | [PyPI](https://pypi.org/project/anyio/4.15.1/) |
-| runtime | `cffi==2.1.1` | MIT-0 | [PyPI](https://pypi.org/project/cffi/2.1.1/) |
-| runtime | `click==8.5.0` | BSD-3-Clause | [PyPI](https://pypi.org/project/click/8.5.0/) |
+| runtime | `anyio==4.16.0` | MIT | [PyPI](https://pypi.org/project/anyio/4.16.0/) |
+| runtime | `cffi==2.1.1 ; platform_python_implementation != 'PyPy'` | MIT-0 | [PyPI](https://pypi.org/project/cffi/2.1.1/) |
+| runtime | `click==8.5.1` | BSD-3-Clause | [PyPI](https://pypi.org/project/click/8.5.1/) |
 | runtime | `cryptography==51.0.1` | Apache-2.0 OR BSD-3-Clause | [PyPI](https://pypi.org/project/cryptography/51.0.1/) |
 | runtime | `fastapi==0.168.1` | MIT | [PyPI](https://pypi.org/project/fastapi/0.168.1/) |
 | runtime | `h11==0.16.0` | MIT | [PyPI](https://pypi.org/project/h11/0.16.0/) |
-| runtime | `idna==3.20` | BSD-3-Clause | [PyPI](https://pypi.org/project/idna/3.20/) |
-| runtime | `opentelemetry-api==1.45.2` | Apache-2.0 | [PyPI](https://pypi.org/project/opentelemetry-api/1.45.2/) |
-| runtime | `pycparser==3.12` | BSD-3-Clause | [PyPI](https://pypi.org/project/pycparser/3.12/) |
+| runtime | `idna==3.22` | BSD-3-Clause | [PyPI](https://pypi.org/project/idna/3.22/) |
+| runtime | `opentelemetry-api==1.46.1` | Apache-2.0 | [PyPI](https://pypi.org/project/opentelemetry-api/1.46.1/) |
+| runtime | `pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'` | BSD-3-Clause | [PyPI](https://pypi.org/project/pycparser/3.12/) |
 | runtime | `pydantic==2.14.4` | MIT | [PyPI](https://pypi.org/project/pydantic/2.14.4/) |
 | runtime | `pydantic-core==2.50.5` | MIT | [PyPI](https://pypi.org/project/pydantic-core/2.50.5/) |
 | runtime | `starlette==1.10.0` | BSD-3-Clause | [PyPI](https://pypi.org/project/starlette/1.10.0/) |
 | runtime | `typing-extensions==4.16.0` | PSF-2.0 | [PyPI](https://pypi.org/project/typing-extensions/4.16.0/) |
-| runtime | `typing-inspection==0.4.4` | MIT | [PyPI](https://pypi.org/project/typing-inspection/0.4.4/) |
+| runtime | `typing-inspection==0.4.5` | MIT | [PyPI](https://pypi.org/project/typing-inspection/0.4.5/) |
 | runtime | `uvicorn==0.57.0` | BSD-3-Clause | [PyPI](https://pypi.org/project/uvicorn/0.57.0/) |
-| test | `anyio==4.15.1 ; sys_platform != 'emscripten'` | MIT | [PyPI](https://pypi.org/project/anyio/4.15.1/) |
+| test | `anyio==4.16.0 ; sys_platform != 'emscripten'` | MIT | [PyPI](https://pypi.org/project/anyio/4.16.0/) |
 | test | `colorama==0.4.6 ; sys_platform == 'win32'` | BSD License (from its classifier) | [PyPI](https://pypi.org/project/colorama/0.4.6/) |
 | test | `h11==0.16.0 ; sys_platform != 'emscripten'` | MIT | [PyPI](https://pypi.org/project/h11/0.16.0/) |
 | test | `httpcore2==2.18.1 ; sys_platform != 'emscripten'` | BSD-3-Clause | [PyPI](https://pypi.org/project/httpcore2/2.18.1/) |
 | test | `httpx2==2.18.1` | BSD-3-Clause | [PyPI](https://pypi.org/project/httpx2/2.18.1/) |
 | test | `httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'` | BSD-3-Clause | [PyPI](https://pypi.org/project/httpx2-jsfetch/1.0/) |
-| test | `idna==3.20` | BSD-3-Clause | [PyPI](https://pypi.org/project/idna/3.20/) |
+| test | `idna==3.22` | BSD-3-Clause | [PyPI](https://pypi.org/project/idna/3.22/) |
 | test | `iniconfig==2.3.1` | MIT | [PyPI](https://pypi.org/project/iniconfig/2.3.1/) |
-| test | `packaging==26.3` | Apache-2.0 OR BSD-2-Clause | [PyPI](https://pypi.org/project/packaging/26.3/) |
+| test | `packaging==26.4` | Apache-2.0 OR BSD-2-Clause | [PyPI](https://pypi.org/project/packaging/26.4/) |
 | test | `pluggy==1.7.0` | MIT | [PyPI](https://pypi.org/project/pluggy/1.7.0/) |
 | test | `pygments==2.21.0` | BSD-2-Clause | [PyPI](https://pypi.org/project/pygments/2.21.0/) |
 | test | `pytest==9.2.0` | MIT | [PyPI](https://pypi.org/project/pytest/9.2.0/) |
 | test | `truststore==0.10.5 ; sys_platform != 'emscripten'` | MIT | [PyPI](https://pypi.org/project/truststore/0.10.5/) |
-| test | `typing-extensions==4.16.0 ; python_full_version < '3.13' or (python_full_version >= '3.13' and python_full_version < '3.15' and sys_platform != 'emscripten')` | PSF-2.0 | [PyPI](https://pypi.org/project/typing-extensions/4.16.0/) |
+| test | `typing-extensions==4.16.0 ; (python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version < '3.13' and sys_platform == 'emscripten')` | PSF-2.0 | [PyPI](https://pypi.org/project/typing-extensions/4.16.0/) |
 
 ## Standards and project acknowledgments
 

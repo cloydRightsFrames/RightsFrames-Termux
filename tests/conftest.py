@@ -29,7 +29,7 @@ def node_settings(environ: dict[str, str]) -> list[str]:
 
 # Commands a node installs for itself. The tests bring stand-ins for them, and a node's own
 # (its rf launcher, rfn, a running tailscale) must not answer in their place.
-NODE_COMMANDS = frozenset({'rf', 'rfn', 'rf-node', 'rf-sync', 'rf-attest', 'rf-daily',
+NODE_COMMANDS = frozenset({'rf', 'rfn', 'rf-node', 'rf-sync', 'rf-attest', 'rf-daily', 'rf-backup',
                            'tailscale', 'tailscaled'})
 _MIRRORS: dict[str, str] = {}
 
