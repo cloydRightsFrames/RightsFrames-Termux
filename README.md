@@ -562,7 +562,9 @@ so neither is an independent code review.
 - **Earlier versions stay MIT.** v0.4.0 and every earlier release remain MIT.
 
 See [LICENSING.md](LICENSING.md) for which license covers which file, and
-[docs/IP-OWNERSHIP.md](docs/IP-OWNERSHIP.md) for who owns what.
+[docs/IP-OWNERSHIP.md](docs/IP-OWNERSHIP.md) for who owns what. The RightsFrames™ name and
+logo are not covered by either license: see [TRADEMARKS.md](TRADEMARKS.md). The other legal
+paperwork is in [legal/](legal/README.md).
 
 ## Contact
 

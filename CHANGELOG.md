@@ -7,6 +7,19 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **The API repairs a torn anchor log when it starts.** After a crash or power loss in the
+  middle of an anchor, the node used to refuse new anchors until someone ran
+  `tools/rf_repair_anchor_log.py`. Only an incomplete last line is touched, the fragment is
+  kept, and a log that is complete but altered is left alone and still fails verification.
+  `RF_ANCHOR_AUTO_REPAIR=off` turns it off. `rf-sync` still only reports.
+- **The repair is recorded in the ledger before the log is rewritten**, by the tool too, so
+  a second crash can no longer leave a repair unrecorded.
+- **Name policy and legal forms:** `TRADEMARKS.md` and, in `legal/`, worksheets for
+  copyright and trademark registration (neither is filed), infringement notices and a
+  contributor agreement. `THIRD-PARTY-NOTICES.md` now lists a license for every locked
+  Python package, and the ownership declaration covers v0.6.0 (to be signed again).
+- **`docs/EVALUATION.md` corrected:** it still said there were no COSE receipts, and gave
+  old verifier sizes.
 - **`rf kit rekey` changes the key passphrase** when the old one may have been seen, right
   before a rotation: it takes the committed kit from the PC (`rf-kit send`), makes a new
   passphrase (30 random letters and digits), shows it once and checks the copy written

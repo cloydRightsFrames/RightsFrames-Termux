@@ -50,7 +50,9 @@ to anyone. The FSL applies from the commit that introduced `REUSE.toml` and
 
 Dependencies keep their own licenses; see
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) and each release's CycloneDX SBOM.
-Neither license grants rights to the RightsFrames name or logo.
+Neither license grants rights to the RightsFrames name or logo:
+[`TRADEMARKS.md`](TRADEMARKS.md) says what you may do with them. To report a copyright or
+other rights problem, see [`legal/INFRINGEMENT-RESPONSE.md`](legal/INFRINGEMENT-RESPONSE.md).
 
 ## Ownership and contributions
 

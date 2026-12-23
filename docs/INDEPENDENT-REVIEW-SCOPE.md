@@ -87,8 +87,9 @@ Each claim is falsifiable. A finding is any input that violates one.
    corruption, restores and clock steps; it is not a defence against an attacker who
    can rewrite the anchor log, which only pins detect.)
 10. **Crash consistency.** An interrupted anchor append is detected, never silently
-    extended, and recoverable with `tools/rf_repair_anchor_log.py` without losing a
-    signed anchor or evidence of the fragment.
+    extended, and recoverable (by the API when it starts, or with
+    `tools/rf_repair_anchor_log.py`) without losing a signed anchor or evidence of the
+    fragment, and never without a ledger entry that records it.
 11. **Sealed keys.** Without the passphrase, a `rf.sealed-key.v1` file yields no
     information about the key beyond its role and KDF parameters; header tampering,
     role substitution and parameter downgrade are detected before or by decryption;
