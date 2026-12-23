@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/data/data/com.termux/files/usr/bin/bash
 # =============================================================================
 #  rf-backup.sh — off-phone backups of the node, proven to restore every day
 # =============================================================================

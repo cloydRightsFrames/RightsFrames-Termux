@@ -80,6 +80,14 @@ def _version(script: str) -> str:
     return re.search(r'^readonly RF_[A-Z_]*VERSION="([0-9.]+)"$', text, re.M).group(1)
 
 
+def test_the_node_scripts_name_termuxs_own_bash():
+    """Android has no /usr/bin/env: it works only where termux-exec is loaded, so a command
+    such as rf-backup would not start in a session without it."""
+    for script in sorted((ROOT / 'termux').glob('*.sh')):
+        first = script.read_text(encoding='utf-8').splitlines()[0]
+        assert first == '#!/data/data/com.termux/files/usr/bin/bash', script.name
+
+
 def test_every_bash_script_starts_with_the_guard():
     scripts = _bash_scripts()
     if scripts is None:

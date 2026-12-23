@@ -4,6 +4,13 @@ All notable changes to this project. Versions follow semantic versioning;
 every release is an annotated tag built, reproduced and attested by
 `.github/workflows/provenance-gate.yml`.
 
+## Unreleased
+
+### Fixed
+- **`rf-backup` starts in every Termux session** (`termux/rf-backup.sh`). Its first line named
+  `/usr/bin/env`, which Android does not have, so the command by itself did not start where
+  termux-exec is not loaded. `rf backup` and the daily cron job were not affected.
+
 ## v0.7.0
 
 ### Added
