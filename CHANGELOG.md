@@ -6,7 +6,31 @@ every release is an annotated tag built, reproduced and attested by
 
 ## Unreleased
 
+### Added
+- **A recorded agent run can no longer disappear** (`rf oversight run`, README "Termux Node:
+  One Command"). It now goes into the ledger before the command begins, and again when it
+  ends. On a node that runs rf-daily, each of the two is sealed at once: anchored, pinned,
+  time-stamped and pushed to GitHub (new: `rf-daily anchor`, rf-daily 1.6.0), the start before
+  the command begins. `rf oversight verify` names a run without an end, or whose recorder is
+  frozen, and fails until someone has looked and closes it (`rf oversight close`). The end is
+  signed with a key that exists only in the recorder's memory, so a command cannot write its
+  own, or change it later. Each seal takes up to a minute, and a run adds two anchors, about
+  0.2 MB, to the public record; `--no-seal` or `RF_OVERSIGHT_SEAL=off` leaves that to the next
+  anchor. Whether what a run prints is true, no record can say.
+
 ### Fixed
+- **A run that cleaned its own log while it ran was recorded as if nothing had happened**, one
+  that killed its recorder was not recorded at all, and neither was one stopped with Ctrl-C.
+  The recorder (now `tools/rf_oversight.py`) keeps a copy of the output that the command cannot
+  reach, records Ctrl-C and a closed terminal like any other end, and says when a log was
+  touched. The command also runs with the umask it was typed with, not the recorder's.
+- **`rf oversight verify` stops where there is no ledger.** It created an empty one and called
+  it verified.
+- **Time-stamps no longer miss their revocation evidence** (rf-daily 1.6.0). DigiCert's comes
+  out once a week, and a run looked at no token older than 7 days and only at the 24 newest,
+  so a token could be a few minutes too old when it came out, or there were too many. Runs now
+  look back two weeks, at every token, and ask each address once for all of them.
+- **rf-daily waits up to two minutes for another rf-daily** instead of giving up at once.
 - **`rf backup` saves the ledger whatever else is in `~/.rightsframes`** (rf-backup 1.1.1). It
   copied that whole folder, so where another tool keeps large archives there, it went over
   its size limit and saved nothing. It now takes the ledger, the keys and what the node's own

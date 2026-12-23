@@ -369,6 +369,33 @@ def test_a_failing_attestation_check_is_reported_but_the_day_is_still_anchored(p
         assert FAKE_AWS not in text
 
 
+def test_anchor_mode_publishes_without_standing_in_for_the_daily_run(phone):
+    first = phone.run('anchor')
+    assert first.returncode == 0, first.out
+    assert phone.published() == phone.pins.read_bytes() and 'left to the daily run' in first.out
+    assert not (phone.daily / 'last-run.json').exists() and 'node.attestation' not in phone.entry_types()
+    status = json.loads((phone.daily / 'last-anchor.json').read_text())
+    assert status['result'] == 'ok' and status['anchor_seq'] == 2 and status['published_commit'] == phone.tip()
+    assert status['attestation'] is None
+    # The daily run's failure stays on the screen until a daily run succeeds.
+    assert phone.run(RF_KEY_PASSPHRASE_FILE=str(phone.tmp / 'nowhere')).returncode == 1
+    daily, shown = phone.status(), phone.notifications()
+    assert daily['result'] == 'error' and 'is not readable' in shown
+    assert phone.run('anchor').returncode == 0
+    assert phone.run('anchor', RF_KEY_PASSPHRASE_FILE=str(phone.tmp / 'nowhere')).returncode == 1
+    assert phone.status() == daily and phone.notifications() == shown
+    assert phone.run().returncode == 0 and phone.status()['result'] == 'ok'
+
+
+def test_a_run_waits_for_the_one_before_it(phone):
+    phone.daily.mkdir(parents=True)
+    env = {**phone.env, 'SCRIPT': str(SCRIPT), 'LOCK': str(phone.daily / 'lock')}
+    both = subprocess.run([BASH, '-c', 'flock "$LOCK" sleep 2 & sleep 0.5; "$BASH" "$SCRIPT" anchor'], env=env,
+                          text=True, capture_output=True, timeout=300)
+    assert both.returncode == 0 and 'another rf-daily is running; waiting' in both.stdout, both.stdout + both.stderr
+    assert phone.published() == phone.pins.read_bytes()
+
+
 def test_a_missing_passphrase_is_a_setup_error_that_notifies(phone):
     proc = phone.run(RF_KEY_PASSPHRASE_FILE=str(phone.tmp / 'nowhere'))
     assert proc.returncode == 1, proc.out
@@ -700,7 +727,7 @@ def test_revocation_evidence_is_published_and_filled_in_by_later_runs(tmp_path):
         assert set(phone.timestamps()) == _names([1, 2], ['127.0.0.1'])
         assert phone.revocation() == {}
         assert 'no revocation evidence yet for 2 time-stamp(s)' in proc.out
-        assert 'later runs retry for 7 days' in proc.out
+        assert 'later runs look again' in proc.out
 
         # Day 2: the responder is back. The new token gets evidence, and so do the two
         # published ones; nothing published is changed.
@@ -713,7 +740,7 @@ def test_revocation_evidence_is_published_and_filled_in_by_later_runs(tmp_path):
         assert all(phone.timestamps()[name] == blob for name, blob in stamps.items())
         assert '3 OCSP/CRL record(s) kept' in proc.out
         message = phone.github('log', '-1', '--format=%B', phone.tip()).stdout.decode()
-        assert 'revocation: 3\n' in message and 'rf-daily 1.5.0\n' in message
+        assert 'revocation: 3\n' in message and 'rf-daily 1.6.0\n' in message
         assert phone.status()['revocation'] == 3
         assert 'revocation/SSSSSSSS-HOST.ocsp' in phone.github('show', f'{BRANCH}:README.md').stdout.decode()
         assert 'revocation   3 of them with revocation evidence' in phone.run('status').out
@@ -848,7 +875,7 @@ def test_witnesses_cosign_the_anchor_log_every_run_and_the_buyer_check_holds_the
     assert published == (phone.data / 'witnessed_checkpoint.txt').read_bytes()
     assert b'\n\xe2\x80\x94 witness.test/daily ' in published
     message = phone.github('log', '-1', '--format=%B', phone.tip()).stdout.decode()
-    assert 'checkpoints: 1\n' in message and 'rf-daily 1.5.0\n' in message
+    assert 'checkpoints: 1\n' in message and 'rf-daily 1.6.0\n' in message
     assert phone.status()['checkpoints'] == 1 and phone.status()['witnessed_size'] == 2
     readme = phone.github('show', f'{BRANCH}:README.md').stdout.decode()
     assert 'checkpoints/SSSSSSSS.checkpoint' in readme and '--witness VKEY' in readme

@@ -373,8 +373,9 @@ the node's menu, Disable key expiry) avoids renewals altogether.
 Every other tool is a subcommand with the node's settings, the same defaults cron uses:
 `rf verify` (ledger, anchor log and pins, read-only; or `rf verify FILE` for a bundle,
 receipt or proof), `rf receipt ENTRY_ID`, `rf proof FROM_SEQ`, `rf evidence`, `rf demo`,
-`rf check`, `rf rotate`, `rf kit`, `rf seal`, `rf witness`, `rf repair`, `rf logs`, and the node
-scripts themselves as `rf sync`, `rf attest`, `rf daily` and `rf pinnacle`.
+`rf check`, `rf rotate`, `rf kit`, `rf seal`, `rf witness`, `rf repair`, `rf logs`,
+`rf oversight` (below), and the node scripts themselves as `rf sync`, `rf attest`,
+`rf daily` and `rf pinnacle`.
 
 `rf reclaim` (`termux/rf-reclaim.sh`) frees storage before a full phone stops the daily
 run. It runs as a dry run by default and only reports. `--apply` deletes, after one prompt,
@@ -426,6 +427,38 @@ refused, so it never pushes out a good backup. The passphrase itself is never in
 **without it no backup opens**, so keep a copy off the phone, but not beside the backups,
 because the two together are the signing keys. A restore overwrites nothing. Changing the
 passphrase does not change older backups, which the old one still opens.
+
+`rf oversight` (`termux/rf-oversight.sh`) records test runs, security scans and AI coding
+agents so that a run cannot clean up after itself:
+
+    rf oversight run --label agent -- claude -p "fix the failing test"
+    rf oversight verify       # did every run end, and is its log still what it printed?
+    rf oversight list         # the last runs, and how each ended
+    rf oversight show 41      # what run 41 printed
+
+An agent gets its task on the command line, as above: its chat screen needs the terminal to
+itself and cannot be recorded this way.
+
+A run goes into the ledger when it starts and again when it ends, with its exit code and
+the SHA-256 of all it printed. On a node that runs `rf-daily`, both are sealed at once
+(anchored, pinned, time-stamped and pushed to GitHub), the start before the command begins.
+A run is then found out when it
+
+- changes or deletes its log, while it runs (the true log is kept) or later;
+- kills or freezes its recorder: the run has no end, and `rf oversight verify` fails until
+  someone has looked and closes it (`rf oversight close ID`);
+- writes a result of its own: the end of a run is signed with a key that exists only in its
+  recorder's memory;
+- cuts itself out of the ledger: the next anchor stops, because GitHub has the later one.
+
+It records what a run printed, not whether that is true, and nothing the run did without
+printing it. Whoever can write the phone's files as you can still close a run, which `verify`
+shows for 30 days, or change these tools, which comparing the checkout with GitHub shows.
+
+Each seal takes up to a minute. The two of a run add about 0.2 MB to the public record,
+which shows when a run took place, never what it was: the output and the command line stay
+on the phone. `--no-seal` leaves both to the next anchor, and so does `RF_OVERSIGHT_SEAL=off`
+for every run.
 
 Exit codes of `rf up`: 0 all good, 4 needs attention, 5 anchored and pinned on the phone
 but not pushed, 1 usage or setup error. `rf` and `rf doctor` exit 4 on a failure
@@ -508,8 +541,9 @@ remain what detects rewritten history.
 signs an anchor that covers it, pins the anchor, and pushes the pins file to the
 `rf-node-pins` branch of this repository on GitHub. It also pushes the proof that the
 newly signed ledger is the previous one with entries appended, and RFC 3161 time-stamps
-of the new anchor from independent authorities. That record grows by one pin, one proof
-and its time-stamps a day and lives off the phone. Each run:
+of the new anchor from independent authorities. That record lives off the phone and grows
+by one pin, one proof and its time-stamps a day, and by two for each run that `rf oversight`
+seals. Each run:
 
 1. fetches `rf-node-pins` and stops unless the phone's pins file extends GitHub's copy
    byte for byte. A missing file is restored from GitHub; the first run starts from
@@ -532,8 +566,7 @@ and its time-stamps a day and lives off the phone. Each run:
    Each token is kept with revocation evidence for the authority's certificate: an OCSP
    response from its CA (or the CA's CRL), verified offline before it is kept and produced
    after the token. A CA that pre-generates responses may have none newer than a token
-   just made, so later runs fill evidence in for tokens up to 7 days old; missing evidence
-   never fails a run;
+   just made, so later runs look for it for two weeks; missing evidence never fails a run;
 7. commits the pins file, `proofs/`, `timestamps/`, `revocation/` and a README to `rf-node-pins` as a
    fast-forward of GitHub's copy, never forced, and pushes it with retries. Anything that
    could not be pushed is kept and goes out with the next run.
@@ -545,6 +578,7 @@ that file in `~/.bashrc`, so interactive `rf-attest` checks the same pins.
 
     bash ~/RightsFrames-Termux/termux/rf-daily.sh --install   # once: rf-daily command, cron job at 03:17
     rf-daily                                                   # run now
+    rf-daily anchor                                            # the same without the attestation (for rf oversight)
     rf-daily status                                            # last run, schedule, crond, pins, proofs, time-stamps
 
 Exit codes: 0 done, 4 needs attention (pins or ledger refused, a proof that did not

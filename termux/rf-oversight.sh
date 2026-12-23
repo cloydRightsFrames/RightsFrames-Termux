@@ -1,22 +1,29 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # =============================================================================
-#  rf-oversight.sh — run logs nobody can delete or edit unnoticed
+#  rf-oversight.sh — run logs nobody can delete, edit or skip unnoticed
 # =============================================================================
-#  For test runs, security scans and AI coding agents on this node. A run's whole
-#  output is kept, and its SHA-256 goes into the RightsFrames ledger the moment the
-#  run ends, together with its exit code. From then on, a log that is deleted or
-#  edited (a failing security test's log above all) is caught by rf oversight
-#  verify, and the ledger entry itself is covered by the hash chain, by the next
-#  anchor and, once rf-daily has published that anchor, by the public record.
+#  For test runs, security scans and AI coding agents on this node. A run goes into
+#  the RightsFrames ledger twice: before its command starts, and when it has ended,
+#  with the exit code and the SHA-256 of everything it printed. rf oversight verify
+#  then catches a log that was deleted or edited (a failing security test's log above
+#  all), and a run that started and has no end, because something stopped its recorder.
 #
-#    rf oversight run [--label NAME] -- COMMAND [ARGS]
+#  On a node that publishes its anchors, each of the two is sealed at once: anchored,
+#  pinned, time-stamped and pushed to GitHub (rf-daily anchor). The start is sealed
+#  BEFORE the command begins, so not even the command itself can make the run disappear.
+#  That takes up to a minute each time and adds two anchors (about 0.2 MB) to the public
+#  record, which show when a run took place, never what it was.
+#
+#    rf oversight run [--label NAME] [--no-seal] -- COMMAND [ARGS]
 #                         run COMMAND, show its output as usual, keep the output,
 #                         record it in the ledger; exits with COMMAND's exit code
-#    rf oversight verify  every recorded run: is its log still here and unchanged?
-#                         Exit 1 if any log is missing or changed, or the ledger
-#                         does not verify
-#    rf oversight list [N]   the last N runs (default 20) and the state of each log
-#    rf oversight show ID    a run's log, after checking it is the recorded one
+#    rf oversight verify  every recorded run: did it end, and is its log still here and
+#                         unchanged? Exit 1 if not, or if the ledger does not verify
+#    rf oversight list [N]   the last N runs (default 20), how each ended, its log
+#    rf oversight show ID    a run's log, after checking it is the recorded one; of a
+#                            run without an end, what is left of it
+#    rf oversight close ID...  once you know why a run has no end (the battery died,
+#                            say): verify stops failing for it and lists it as closed
 #
 #  (bash termux/rf-oversight.sh ... runs the same commands.)
 #
@@ -25,15 +32,24 @@
 #  never the output or the command line itself, which stay in the log on this phone.
 #  Logs are read-only files in ~/.rightsframes/oversight/logs, named by their hash.
 #
-#  What it cannot do: whoever can write this phone's files as you can also delete a
-#  log, and entries newer than the last anchor can be cut off the ledger with it.
-#  The newer and the more important the run, the sooner it should be anchored:
-#  rf up --anchor seals it now; rf-daily seals it at 03:17 and publishes it.
+#  The end is signed with a key that exists only in the recorder's memory, and the start
+#  holds its public half: a command cannot write its own end, nor change it later. The
+#  recorder keeps its own copy of the output, so a command that cleans up its log while
+#  it runs changes nothing but the record, which then says that it tried.
+#
+#  What it cannot do: know whether what a command prints is true, or record what it
+#  does without printing it, or in the background after it has ended, or run a program
+#  that needs the terminal to itself (an agent's chat screen). Whoever can write
+#  this phone's files as you can also delete a log, close a run (verify names every
+#  closed one for 30 days) and change these tools: compare the checkout with GitHub.
+#
+#  A run inside another run is sealed with the outer one's end. Stop a run by stopping
+#  its command (Ctrl-C); the recorder waits for that and writes the end.
 #
 #  Environment: RF_DATA_DIR (default ~/rightsframes-data), RF_OVERSIGHT_DIR
-#  (default ~/.rightsframes/oversight).
+#  (default ~/.rightsframes/oversight), RF_OVERSIGHT_SEAL=off (never seal).
 #  Exit codes: run passes COMMAND's code on (1 if it could not be recorded);
-#  verify 0 all logs intact, 1 a log missing or changed, or the ledger broken.
+#  verify 0 all is well, 1 something to look at, or the ledger is broken.
 # =============================================================================
 
 # Written for bash. Started by sh (dash on Termux), zsh or busybox, it would stop
@@ -53,133 +69,53 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 
 set -uo pipefail
+OUTER_UMASK="$(umask)"   # for the command, which runs as if it had been typed
 umask 077
 
-CODE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
+SELF="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+CODE_DIR="$(cd -- "$(dirname -- "$SELF")/.." && pwd)" || exit 1
 export RF_DATA_DIR="${RF_DATA_DIR:-$HOME/rightsframes-data}"
-OVERSIGHT_DIR="${RF_OVERSIGHT_DIR:-$HOME/.rightsframes/oversight}"
-LOGS="$OVERSIGHT_DIR/logs"
+export RF_OVERSIGHT_DIR="${RF_OVERSIGHT_DIR:-$HOME/.rightsframes/oversight}"
+[[ $RF_DATA_DIR == /* ]] || RF_DATA_DIR="$PWD/$RF_DATA_DIR"
+[[ $RF_OVERSIGHT_DIR == /* ]] || RF_OVERSIGHT_DIR="$PWD/$RF_OVERSIGHT_DIR"
+# rf.sh sets this to the name rf answers to on this phone.
+export RF_OVERSIGHT_COMMAND="${RF_OVERSIGHT_COMMAND:-bash $SELF}"
 PYTHON="${PYTHON:-$(command -v python || command -v python3 || echo python)}"
+readonly USAGE="usage: $RF_OVERSIGHT_COMMAND run [--label NAME] [--no-seal] -- COMMAND [ARGS]"
 
-say() { printf '%s\n' "$*"; }
-stop() { say "rf-oversight: $*" >&2; exit 1; }
-utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
-
-# The ledger side, in Python: rf_core's own append and chain check.
-ledger() {  # ledger record|verify|list|show ARGS...
-  (cd "$CODE_DIR" && "$PYTHON" - "$LOGS" "$@" <<'PY'
-import hashlib, json, os, sqlite3, sys
-from core import rf_core
-
-logs, action, args = sys.argv[1], sys.argv[2], sys.argv[3:]
-KIND = 'oversight.run'
-
-
-def runs():
-    conn = sqlite3.connect(f'file:{rf_core.DB_PATH}?mode=ro', uri=True)
-    try:
-        rows = conn.execute('SELECT id, ts, payload FROM ledger_entries WHERE entry_type = ? ORDER BY id',
-                            (KIND,)).fetchall()
-    finally:
-        conn.close()
-    return [(i, ts, json.loads(p)) for i, ts, p in rows]
-
-
-def state(run):
-    path = os.path.join(logs, run['log_sha256'] + '.log')
-    if not os.path.isfile(path):
-        return 'DELETED', path
-    with open(path, 'rb') as f:
-        data = f.read()
-    if hashlib.sha256(data).hexdigest() != run['log_sha256'] or len(data) != run['log_bytes']:
-        return 'CHANGED', path
-    return 'intact', path
-
-
-if action == 'record':
-    label, program, command_sha, code, started, ended, digest, size = args
-    entry = rf_core.append_entry(KIND, {
-        'label': label, 'program': program, 'command_sha256': command_sha, 'exit_code': int(code),
-        'started_at': started, 'ended_at': ended, 'log_sha256': digest, 'log_bytes': int(size)})
-    print(entry['id'])
-elif action == 'verify':
-    ok, reason = rf_core.verify_chain()
-    print(('ledger    ' if ok else 'LEDGER    BROKEN: ') + reason)
-    bad = 0
-    found = runs()
-    for entry_id, ts, run in found:
-        what, path = state(run)
-        if what != 'intact':
-            bad += 1
-            failing = ' (a FAILING run, exit %d)' % run['exit_code'] if run['exit_code'] else ''
-            print(f'{what:9} run #{entry_id} {run["label"]}{failing}, recorded {ts}: {path}')
-    print(f'runs      {len(found)} recorded, {len(found) - bad} logs intact, {bad} missing or changed')
-    sys.exit(0 if ok and not bad else 1)
-elif action == 'list':
-    for entry_id, ts, run in runs()[-int(args[0]):]:
-        what, _ = state(run)
-        print(f'#{entry_id:<6} {ts[:19]}  exit {run["exit_code"]:<3} {what:8} {run["label"]}')
-elif action == 'show':
-    for entry_id, ts, run in runs():
-        if str(entry_id) == args[0]:
-            what, path = state(run)
-            if what != 'intact':
-                print(f'rf-oversight: run #{entry_id} log is {what}: {path}', file=sys.stderr)
-                sys.exit(1)
-            sys.stdout.buffer.write(open(path, 'rb').read())
-            sys.exit(0)
-    print(f'rf-oversight: no recorded run #{args[0]}', file=sys.stderr)
-    sys.exit(1)
-PY
-  )
+stop() { printf 'rf-oversight: %s\n' "$*" >&2; exit 1; }
+tool() {
+  [[ -f $RF_DATA_DIR/ledger.db ]] || stop "no ledger in $RF_DATA_DIR (RF_DATA_DIR)"
+  exec "$PYTHON" "$CODE_DIR/tools/rf_oversight.py" "$@"
 }
+number() { [[ $1 =~ ^[1-9][0-9]{0,11}$ ]]; }
 
 cmd_run() {
-  local label=''
+  local label='' seal=yes
   while (($#)); do
     case "$1" in
-      --label) label=${2:-}; shift 2 || stop "usage: rf oversight run [--label NAME] -- COMMAND [ARGS]" ;;
+      --label) label=${2:-}; shift 2 || stop "$USAGE" ;;
+      --no-seal) seal=no; shift ;;
       --) shift; break ;;
       *) break ;;
     esac
   done
-  (($#)) || stop "usage: rf oversight run [--label NAME] -- COMMAND [ARGS]"
-  [[ -f $RF_DATA_DIR/ledger.db ]] || stop "no ledger in $RF_DATA_DIR (RF_DATA_DIR)"
-  mkdir -p -- "$LOGS" || stop "cannot create $LOGS"
-  local program=${1##*/} command started ended tmp rc digest size id
-  label=${label:-$program}
-  command="$(printf '%q ' "$@")"
-  started="$(utc)"
-  tmp="$(mktemp "$LOGS/.run.XXXXXX")" || stop "cannot write to $LOGS"
-  printf '# rf-oversight run\n# label: %s\n# started: %s\n# cwd: %s\n# command: %s\n\n' \
-    "$label" "$started" "$PWD" "$command" > "$tmp"
-  # tee -p: a reader that stops early (| head) does not cut the log; a log that cannot be
-  # written in full (a full disk) fails tee, and an incomplete log is never recorded as a run.
-  "$@" 2>&1 | tee -p -a -- "$tmp"
-  local -a status=("${PIPESTATUS[@]}")
-  rc=${status[0]}
-  ended="$(utc)"
-  if ((status[1] != 0)) || ! printf '\n# exit code: %s\n# ended: %s\n' "$rc" "$ended" >> "$tmp"; then
-    say "rf-oversight: the run finished (exit $rc) but its log could NOT be written in full: not recorded; the part written is in $tmp" >&2
-    exit $((rc ? rc : 1))
-  fi
-  digest="$(sha256sum -- "$tmp" | cut -d' ' -f1)"
-  size="$(wc -c < "$tmp" | tr -d ' ')"
-  mv -f -- "$tmp" "$LOGS/$digest.log" && chmod 0400 -- "$LOGS/$digest.log" || stop "could not keep the log"
-  id="$(ledger record "$label" "$program" \
-        "$(printf '%s' "$command" | sha256sum | cut -d' ' -f1)" "$rc" "$started" "$ended" "$digest" "$size")" \
-    || { say "rf-oversight: the run finished (exit $rc) but could NOT be recorded in the ledger" >&2; exit 1; }
-  say "rf-oversight: run #$id recorded, exit $rc, log $digest" >&2
-  exit "$rc"
+  (($#)) || stop "$USAGE"
+  [[ ${RF_OVERSIGHT_SEAL:-on} != off ]] || seal=no
+  tool run "$BASH" "$OUTER_UMASK" "$seal" "$label" "$@"
 }
 
-usage() { sed -n '/^#    rf oversight run/,/^#  (bash/p' "${BASH_SOURCE[0]}" | sed 's/^#//'; }
+usage() { sed -n '/^#    rf oversight run/,/^#  (bash/p' "$SELF" | sed "s|^#||; s|rf oversight|$RF_OVERSIGHT_COMMAND|"; }
 
 case "${1:-}" in
   run) shift; cmd_run "$@" ;;
-  verify) ledger verify ;;
-  list) n=${2:-20}; [[ $n =~ ^[1-9][0-9]{0,5}$ ]] || stop "usage: rf oversight list [N]"; ledger list "$n" ;;
-  show) [[ ${2:-} =~ ^[1-9][0-9]{0,11}$ ]] || stop "usage: rf oversight show ID"; ledger show "$2" ;;
+  verify) tool verify ;;
+  list) n=${2:-20}; [[ $n =~ ^[1-9][0-9]{0,5}$ ]] || stop "usage: $RF_OVERSIGHT_COMMAND list [N]"; tool list "$n" ;;
+  show) number "${2:-}" || stop "usage: $RF_OVERSIGHT_COMMAND show ID"; tool show "$2" ;;
+  close)
+    shift; (($#)) || stop "usage: $RF_OVERSIGHT_COMMAND close ID..."
+    for id in "$@"; do number "$id" || stop "usage: $RF_OVERSIGHT_COMMAND close ID..."; done
+    tool close "$@" ;;
   help|-h|--help) usage ;;
   *) usage; exit 1 ;;
 esac

@@ -13,6 +13,7 @@
 #    bash termux/rf-daily.sh --install   # make `rf-daily` a command, schedule it with cron
 #    rf-daily                            # run it now
 #    rf-daily status                     # last run, schedule, cron daemon, pins
+#    rf-daily anchor                     # anchor and publish what the ledger holds now
 #
 #  Each run:
 #    1  fetches the rf-node-pins branch from origin (the pinned GitHub repository)
@@ -40,6 +41,11 @@
 #       a README to rf-node-pins as a fast-forward (never forced) and pushes it,
 #       retrying; anything that could not be pushed goes out with the next run
 #
+#  rf-daily anchor is a run without step 4. It does not stand in for the day's
+#  attestation, so it leaves last-run.json and the notification alone and writes
+#  last-anchor.json. rf oversight seals each recorded run with it, before the run's
+#  command starts and after it ends.
+#
 #  Anyone can check the published record: python3 tools/rf_buyer_check.py
 #  (Windows: tools\rf-buyer-check.ps1).
 #
@@ -59,8 +65,8 @@
 #
 #  Each time-stamp is kept with revocation evidence for the authority's certificate
 #  (an OCSP response or CRL, docs/DESIGN-TSA-REVOCATION.md) once its CA has evidence
-#  newer than the token; later runs fill it in for tokens up to 7 days old. Missing
-#  evidence never fails a run.
+#  newer than the token; later runs look for it for two weeks. Missing evidence never
+#  fails a run.
 #
 #  Exit codes: 0 done; 4 needs attention (pins or ledger refused, a failing
 #  attestation check, no time-stamp for the new anchor, or too few witness
@@ -89,7 +95,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-readonly RF_DAILY_VERSION="1.5.0"
+readonly RF_DAILY_VERSION="1.6.0"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly PINS_NAME="node-pins.jsonl"
 # Marks the cron and ~/.bashrc lines this script owns. Other tools also tag lines
@@ -131,6 +137,7 @@ LOG_FILE="$RF_DAILY_HOME/rf-daily.log"
 STATUS_FILE="$RF_DAILY_HOME/last-run.json"
 CRON_OUT="$RF_DAILY_HOME/cron.out"
 readonly MAX_LOG_BYTES=1048576
+readonly LOCK_WAIT=120
 
 MODE="run"
 REMOTE_TIP=""
@@ -160,6 +167,7 @@ usage() {
 while (($#)); do
   case "$1" in
     run) MODE="run" ;;
+    anchor) MODE="anchor" ;;
     status) MODE="status" ;;
     --install) MODE="install" ;;
     --repo)
@@ -178,6 +186,7 @@ while (($#)); do
   shift
 done
 
+if [[ $MODE == anchor ]]; then STATUS_FILE="$RF_DAILY_HOME/last-anchor.json"; fi
 [[ $RF_DAILY_BRANCH =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && $RF_DAILY_BRANCH != *..* \
    && $RF_DAILY_BRANCH != */ && $RF_DAILY_BRANCH != *.lock ]] \
   || die "RF_DAILY_BRANCH is not a valid branch name"
@@ -229,11 +238,13 @@ with_timeout() {
 
 # Termux:API commands hang when the Termux:API app is missing, hence the timeout.
 notify() {
+  [[ $MODE == run ]] || return 0
   command -v termux-notification >/dev/null 2>&1 || return 0
   with_timeout 20 termux-notification --id rf-daily --priority high \
     --title "RightsFrames daily: $1" --content "$2" >/dev/null 2>&1 || true
 }
 clear_notification() {
+  [[ $MODE == run ]] || return 0
   command -v termux-notification-remove >/dev/null 2>&1 || return 0
   with_timeout 20 termux-notification-remove rf-daily >/dev/null 2>&1 || true
 }
@@ -340,7 +351,10 @@ rotate() {
 acquire_lock() {
   command -v flock >/dev/null 2>&1 || return 0
   exec {lock_fd}>"$RF_DAILY_HOME/lock"
-  flock -n "$lock_fd" || die "another rf-daily is running"
+  flock -n "$lock_fd" && return 0
+  # Another run takes about a minute at most: wait for it instead of giving up at once.
+  note "lock" "another rf-daily is running; waiting up to ${LOCK_WAIT}s for it"
+  flock -w "$LOCK_WAIT" "$lock_fd" || die "another rf-daily is running"
 }
 
 # --------------------------------------------------------------- 0 setup ---
@@ -570,17 +584,17 @@ export_proofs() {
 }
 
 # ----------------------------------------------------------- 7 timestamps ---
-# Published tokens of the newest anchors that GitHub has no revocation evidence for yet,
-# copied out for rf_timestamp_anchor.py to fill in (it skips tokens over 7 days old).
+# Tokens published in the last 15 days without revocation evidence, copied out for
+# rf_timestamp_anchor.py to fill in (it looks at tokens made in the last 14).
 recent_tokens_without_evidence() {
-  local have=$1 have_evidence=$2 dir=$3 name
+  local have_evidence=$1 dir=$2 name
   mkdir -p -- "$dir"
   [[ -n $REMOTE_TIP ]] || return 0
   while IFS= read -r name; do
-    [[ $name == *.tst ]] || continue
-    if grep -qxF -e "${name%.tst}.ocsp" -e "${name%.tst}.crl" -- "$have_evidence"; then continue; fi
     g show "$REMOTE_TIP:timestamps/$name" >"$dir/$name" 2>/dev/null || rm -f -- "$dir/$name"
-  done < <(LC_ALL=C sort -r -- "$have" | head -n 24)
+  done < <(g log --since='15 days ago' --diff-filter=A --name-only --format= "$REMOTE_TIP" -- timestamps \
+    | sed -n 's|^timestamps/\(.*\.tst\)$|\1|p' \
+    | grep -vxF -f <(sed -nE 's/\.(ocsp|crl)$/.tst/p' -- "$have_evidence") || true)
 }
 
 # What the time-stamp step found out about revocation evidence.
@@ -602,7 +616,7 @@ report_evidence() {
     ok "revocation" "$new OCSP/CRL record(s) kept: the authorities' certificates were not revoked when they signed"
   fi
   if ((${missing:-0} > 0)); then
-    note "revocation" "no revocation evidence yet for $missing time-stamp(s): $(printf '%s\n' "$out" | sed -n 's/^NO EVIDENCE: //p' | sed -n '1p'); later runs retry for 7 days"
+    note "revocation" "no revocation evidence yet for $missing time-stamp(s): $(printf '%s\n' "$out" | sed -n 's/^NO EVIDENCE: //p' | sed -n '1p'); later runs look again"
   fi
 }
 
@@ -617,7 +631,7 @@ timestamp_anchor() {
   have_evidence="$WORK_DIR/revocation-published"
   published_names timestamps >"$have"
   published_names revocation >"$have_evidence"
-  recent_tokens_without_evidence "$have" "$have_evidence" "$WORK_DIR/timestamps-recent"
+  recent_tokens_without_evidence "$have_evidence" "$WORK_DIR/timestamps-recent"
   local -a args=(--pins "$RF_PINS_FILE" --have-file "$have" --out-dir "$WORK_DIR/timestamps"
                  --evidence-dir "$WORK_DIR/revocation" --published-dir "$WORK_DIR/timestamps-recent"
                  --have-evidence-file "$have_evidence")
@@ -711,13 +725,14 @@ branch_readme() {
   cat <<'MD'
 # rf-node-pins
 
-Written only by `termux/rf-daily.sh` on the RightsFrames Termux node. Every day the
-node signs a new ledger anchor (Ed25519 + ML-DSA-65, or with signature suite v6
-Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s), pins it here, and publishes the proof that
-the ledger it signs is the previous day's ledger with entries appended.
+Written only by `termux/rf-daily.sh` on the RightsFrames Termux node. Every day, and when
+a recorded run of an AI agent starts and ends, the node signs a new ledger anchor
+(Ed25519 + ML-DSA-65, or with signature suite v6 Ed25519 + ML-DSA-87 +
+SLH-DSA-SHA2-256s), pins it here, and publishes the proof that the ledger it signs is
+the one before it with entries appended.
 
-- `node-pins.jsonl`: one line per daily anchor (seq, anchor_hash, ledger_count,
-  key_id, times). Lines are only ever appended.
+- `node-pins.jsonl`: one line per anchor (seq, anchor_hash, ledger_count, key_id,
+  times). Lines are only ever appended.
 - `proofs/AAAAAAAA-BBBBBBBB.json`: an rf.consistency.v1 append-only proof from pinned
   anchor A to pinned anchor B: two signed anchors and their public keys, no ledger
   entry. A published proof is never changed or removed.
@@ -851,13 +866,13 @@ do_run() {
   rotate "$CRON_OUT"
   trap 'on_err $LINENO' ERR
   printf '%s\n' "── RightsFrames daily $RF_DAILY_VERSION ── $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-  log "START rf-daily $RF_DAILY_VERSION data=$RF_DATA_DIR pins=$RF_PINS_FILE repo=$RF_REPO_DIR"
+  log "START rf-daily $RF_DAILY_VERSION $MODE data=$RF_DATA_DIR pins=$RF_PINS_FILE repo=$RF_REPO_DIR"
   check_setup
   fetch_published
   check_pins
   repair_torn_anchor_log
   check_ledger
-  run_attest
+  if [[ $MODE == run ]]; then run_attest; else note "attest" "left to the daily run"; fi
   anchor_and_pin
   cose_roots
   export_proofs
@@ -976,5 +991,5 @@ mkdir -p -- "$RF_DAILY_HOME"
 case $MODE in
   install) do_install ;;
   status) do_status ;;
-  run) do_run ;;
+  run|anchor) do_run ;;
 esac
