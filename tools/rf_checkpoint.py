@@ -91,7 +91,8 @@ def main(argv: list[str] | None = None) -> int:
                         help='the key is held in a device (RF_CHECKPOINT_SIGNER_COMMAND)')
     sub.add_parser('show', help='origin, log verifier key, custody and witnesses')
     p_request = sub.add_parser('request', help='print the participation request for witness-network.org')
-    p_request.add_argument('--contact', help='where witness operators can reach you (email or web page)')
+    p_request.add_argument('--contact', help='where witness operators can reach you (email or web page; '
+                                             'the network publishes it)')
     p_add = sub.add_parser('add-witness', help='ask this witness to cosign')
     p_add.add_argument('--vkey', required=True,
                        help="the witness's verifier key (ML-DSA-44 or Ed25519; add each key it has)")

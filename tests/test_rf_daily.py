@@ -919,6 +919,28 @@ def test_witnesses_cosign_the_anchor_log_every_run_and_the_buyer_check_holds_the
     assert 'cosigned by witness.test/daily, but those cosignatures were not checked' in check.out
 
 
+def test_only_the_daily_run_asks_the_witnesses(tmp_path, witness):
+    # The seals of recorded agent runs do not, however many there are: the witnesses are
+    # promised at most 24 checkpoints a day. So a seal works with the witnesses down.
+    phone = _witnessed_phone(tmp_path, witness)
+    assert phone.run().returncode == 0
+    first = _checkpoints(phone)
+    assert set(first) == {'00000002.checkpoint', '00000002.leaves'}
+    witness.stop()
+    for _ in range(2):
+        proc = phone.run('anchor')
+        assert proc.returncode == 0, proc.out
+        assert 'witnesses' in proc.out and 'cosignature' not in proc.out
+        assert phone.published() == phone.pins.read_bytes() and _checkpoints(phone) == first
+    witness.start()
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    assert 'anchors #1 to #5 cosigned by 1 witness(es), quorum 1; publishing 00000005.checkpoint' in proc.out
+    hashes = phone.anchor_hashes()
+    leaves = phone.github('show', f'{BRANCH}:checkpoints/00000005.leaves').stdout.decode()
+    assert leaves == ''.join(f'{seq} {hashes[seq]}\n' for seq in (3, 4, 5)), 'the seals are covered too'
+
+
 def test_a_new_log_waits_quietly_for_the_witnesses_to_list_it(tmp_path, witness):
     # Witnesses added before the witness network lists the log: each run says it is
     # waiting, without an alarm, until the witness knows the log; then it cosigns.

@@ -16,7 +16,8 @@ every release is an annotated tag built, reproduced and attested by
   signed with a key that exists only in the recorder's memory, so a command cannot write its
   own, or change it later. Each seal takes up to a minute, and a run adds two anchors, about
   0.2 MB, to the public record; `--no-seal` or `RF_OVERSIGHT_SEAL=off` leaves that to the next
-  anchor. Whether what a run prints is true, no record can say.
+  anchor. Witnesses are still asked once a day, by the daily run, whose checkpoint covers the
+  seals too. Whether what a run prints is true, no record can say.
 
 ### Fixed
 - **A run that cleaned its own log while it ran was recorded as if nothing had happened**, one

@@ -41,10 +41,11 @@
 #       a README to rf-node-pins as a fast-forward (never forced) and pushes it,
 #       retrying; anything that could not be pushed goes out with the next run
 #
-#  rf-daily anchor is a run without step 4. It does not stand in for the day's
+#  rf-daily anchor is a run without steps 4 and 8. It does not stand in for the day's
 #  attestation, so it leaves last-run.json and the notification alone and writes
 #  last-anchor.json. rf oversight seals each recorded run with it, before the run's
-#  command starts and after it ends.
+#  command starts and after it ends. Witnesses are asked once a day, by the daily run:
+#  its checkpoint covers every anchor made since the last one.
 #
 #  Anyone can check the published record: python3 tools/rf_buyer_check.py
 #  (Windows: tools\rf-buyer-check.ps1).
@@ -669,6 +670,11 @@ witness_anchor() {
   local out rc=0 have size cosigned quorum published waiting detail
   if [[ ! -f $RF_DATA_DIR/witnesses.conf ]]; then
     note "witnesses" "off (no witnesses configured; see docs/WITNESSING.md)"
+    return 0
+  fi
+  # Witnesses are promised at most 24 checkpoints a day; recorded runs could need more.
+  if [[ $MODE == anchor ]]; then
+    note "witnesses" "left to the daily run"
     return 0
   fi
   make_work_dir

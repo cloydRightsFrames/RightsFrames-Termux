@@ -2,7 +2,7 @@
 
 A split view is a node showing different parties different histories. Each history is
 signed and internally consistent, so only parties who compare what they were shown (their
-anchor pins) notice. Witnesses compare for them: after each anchor the node signs a
+anchor pins) notice. Witnesses compare for them: every day the node signs a
 checkpoint of its anchor log and sends it to its witnesses, and a witness cosigns a
 checkpoint only if it extends every checkpoint of that log it cosigned before. Two
 diverging histories can therefore never both carry its cosignature, and a party that
