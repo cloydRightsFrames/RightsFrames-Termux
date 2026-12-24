@@ -19,6 +19,19 @@ every release is an annotated tag built, reproduced and attested by
   anchor. Witnesses are still asked once a day, by the daily run, whose checkpoint covers the
   seals too. Whether what a run prints is true, no record can say.
 
+### Changed
+- **The log that witnesses cosign has a name under the project's own domain**:
+  `rightsframes.online/anchor-log/` and the hash of anchor 1, instead of
+  `rightsframes/anchor-log/` and that hash, as the public witness network asks. Each node still
+  has exactly one name, worked out from its ledger. The checkpoint key stays the same, but the
+  verifier key contains the name, so witnesses that know a log by its old name need the new one
+  (`rf witness show` prints it). A checkpoint under the old name is refused: until witnesses
+  cosign the new one, export evidence with `--no-checkpoint`. COSE receipts keep the name they
+  have, because every root already signed for them carries it.
+- `verifier/` is now a copy of
+  [rightsframes-verify](https://github.com/cloydRightsFrames/rightsframes-verify) 0.2.0, which
+  has the same change.
+
 ### Fixed
 - **A run that cleaned its own log while it ran was recorded as if nothing had happened**, one
   that killed its recorder was not recorded at all, and neither was one stopped with Ctrl-C.

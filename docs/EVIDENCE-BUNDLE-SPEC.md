@@ -172,7 +172,9 @@ The node's anchor log is a C2SP transparency log, and witnesses cosign its check
 - **Leaves.** Leaf *i* is the raw 32-byte `anchor_hash` of anchor *i* (anchor `seq` *i*), in an
   RFC 6962 / RFC 9162 Merkle tree: leaf = SHA-256(0x00 || anchor hash), node = SHA-256(0x01 || left ||
   right).
-- **Origin.** `rightsframes/anchor-log/` followed by the hex `anchor_hash` of anchor 1.
+- **Origin.** `rightsframes.online/anchor-log/` followed by the hex `anchor_hash` of anchor 1.
+  RightsFrames up to v0.7.0 began it with `rightsframes/`; a checkpoint under that name is
+  refused, because a node with two names could show witnesses two histories.
 - **`checkpoint`.** A C2SP signed note (c2sp.org/signed-note) whose text is a C2SP checkpoint
   (c2sp.org/tlog-checkpoint) with exactly three lines and no extension lines: the origin, the tree size
   S in decimal (1 ≤ S ≤ the number of anchors), and the base64 root hash of anchors 1..S. Signature
@@ -271,7 +273,8 @@ deterministic CBOR (RFC 8949 section 4.2.1):
   - `1` alg: `-49` ML-DSA-65 or `-50` ML-DSA-87 (the anchor's post-quantum key), or `-19` Ed25519.
   - `4` kid: the RightsFrames key id as UTF-8 bytes (`mldsa65:<hex>`, `ed25519:<hex>`).
   - `15` CWT claims:
-    - `1` iss: the node's origin, `rightsframes/anchor-log/<anchor 1 hash>`;
+    - `1` iss: the node's name, `rightsframes/anchor-log/<anchor 1 hash>`. Only the witnessed
+      log's origin is under `rightsframes.online`;
     - `6` iat: the anchor's `created_at` in POSIX seconds;
     - `7` cti: the 32-byte anchor hash.
   - `395` vds: `1`, RFC9162_SHA256.

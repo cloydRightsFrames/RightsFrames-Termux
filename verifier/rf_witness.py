@@ -46,9 +46,9 @@ a fork. Only Python 3.10+ and the `cryptography` package are needed (ML-DSA-44 n
 build with ML-DSA; Ed25519 works with any).
 
 The second half is what verifier/rf_verify.py uses to check a RightsFrames witnessed
-checkpoint: the origin is the node's genesis anchor ("rightsframes/anchor-log/" + the
-anchor_hash of anchor 1), the tree is RFC 6962 over the raw 32-byte anchor hashes, and a
-quorum of trusted witness keys must have cosigned it. Independent of core/: it shares no
+checkpoint: the origin is the node's genesis anchor ("rightsframes.online/anchor-log/" +
+the anchor_hash of anchor 1), the tree is RFC 6962 over the raw 32-byte anchor hashes, and
+a quorum of trusted witness keys must have cosigned it. Independent of core/: it shares no
 code with the RightsFrames node that writes the checkpoints.
 """
 from __future__ import annotations
@@ -95,7 +95,7 @@ MAX_PROOF_LINES = 63
 COSIGNATURE_BYTES = 8 + 64
 MLDSA44_COSIGNATURE_BYTES = 8 + MLDSA44_SIGNATURE_BYTES
 EMPTY_ROOT = hashlib.sha256(b'').digest()
-ORIGIN_PREFIX = 'rightsframes/anchor-log/'
+ORIGIN_PREFIX = 'rightsframes.online/anchor-log/'
 FUTURE_SKEW_SECONDS = 300
 CONFIG_NAME = 'witness.json'
 CONFIG_SCHEMA = 'rf.witness-config.v1'
