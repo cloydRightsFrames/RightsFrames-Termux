@@ -323,6 +323,22 @@ def test_install_makes_the_commands_schedules_the_day_and_doctor_agrees(node):
     # The stand-in pgrep finds no crond: the one thing still to fix.
     assert 'crond is not running' in after.stdout
 
+    # The timer as an earlier version installed it: a night the phone sleeps through is lost.
+    assert 'a night the phone sleeps through is made up' in after.stdout
+    installed = node.crontab.read_text()
+    node.crontab.write_text(''.join(line for line in installed.splitlines(True) if 'catch-up' not in line))
+    old = node.rf('doctor', '--strict')
+    assert old.returncode == 4
+    assert re.search(r'schedule +daily run in crontab, but a night the phone sleeps through is lost\n +fix: rf install\n', old.stdout)
+    assert node.rf('install').returncode == 0 and node.crontab.read_text() == installed
+    assert 'cron 03:17' in node.rf('status').stdout, 'the dashboard shows the time of the daily run'
+    # A schedule that is not once a day has nothing to make up, and is nobody's mistake.
+    node.crontab.write_text('17 3 * * 0 rf-daily.sh # RightsFrames-Termux rf-daily\n')
+    assert re.search(r'schedule +daily run in crontab\n', node.rf('doctor').stdout)
+    node.crontab.write_text('# ' + installed.replace('\n', '\n# ', installed.count('\n') - 1))
+    assert 'the daily run is not scheduled' in node.rf('doctor').stdout, 'commented out, it never runs'
+    assert 'not scheduled' in node.rf('status').stdout
+
 
 def test_doctor_flags_plaintext_keys_and_a_credential_in_the_origin(node):
     # Assembled at run time, so no credential-shaped URL appears in this file.

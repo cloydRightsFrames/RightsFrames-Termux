@@ -33,6 +33,16 @@ every release is an annotated tag built, reproduced and attested by
   has the same change.
 
 ### Fixed
+- **A night that the phone sleeps through no longer goes missing** (rf-daily 1.6.0). Cron skips
+  the daily run for good when the phone sleeps for more than three hours over 03:17, and a run
+  that began when the phone woke briefly could stop half way. Now a run takes the Termux wake
+  lock first and leaves it held, as `rf sync` does (`RF_DAILY_WAKE_LOCK=off` leaves it alone),
+  and cron asks `rf-daily catch-up` twice an hour, which runs the day once it is overdue. An
+  anchor that could not be pushed goes out the same way when GitHub answers again, without a
+  second one. A run that never ended is named by the next. On a phone that already has the
+  timer, `rf install` adds the catch-up line, and `rf doctor` says so until then. Installing
+  again now keeps the time you chose, and a timer line that is commented out no longer counts
+  as a schedule.
 - **A run that cleaned its own log while it ran was recorded as if nothing had happened**, one
   that killed its recorder was not recorded at all, and neither was one stopped with Ctrl-C.
   The recorder (now `tools/rf_oversight.py`) keeps a copy of the output that the command cannot

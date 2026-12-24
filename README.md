@@ -571,14 +571,26 @@ seals. Each run:
    fast-forward of GitHub's copy, never forced, and pushes it with retries. Anything that
    could not be pushed is kept and goes out with the next run.
 
+A phone sleeps at night, and Android may stop Termux, so a night can still go wrong. Each
+run first takes the Termux wake lock and leaves it held, so that the phone is awake for the
+next night too. That costs battery; a line `RF_DAILY_WAKE_LOCK=off` above the job in
+`crontab -e` leaves the lock alone. And cron asks `rf-daily catch-up` twice an hour. It does
+nothing until the last run is more than a day old, or failed two hours ago: then it runs the
+day, or publishes the anchor that the last run signed and could not push. So a night the
+phone slept through, or a run that Android stopped half way, is made up once the phone is
+awake and Termux runs. Android decides whether Termux may run in the background. If it still
+restricts that, it asks during `--install`: allow it (or Settings, Apps, Termux, Battery,
+Unrestricted).
+
 Cron reads none of `~/.bashrc`, so the defaults match the node's layout:
 `~/rightsframes-data`, `~/.rightsframes/secrets/rf_key_passphrase`, sealed keys required,
 and pins in `~/.rightsframes/node-pins.jsonl`. `--install` also points `RF_PINS_FILE` at
 that file in `~/.bashrc`, so interactive `rf-attest` checks the same pins.
 
-    bash ~/RightsFrames-Termux/termux/rf-daily.sh --install   # once: rf-daily command, cron job at 03:17
+    bash ~/RightsFrames-Termux/termux/rf-daily.sh --install   # once: rf-daily command, cron job at 03:17 and its catch-up
     rf-daily                                                   # run now
     rf-daily anchor                                            # the same without the attestation (for rf oversight)
+    rf-daily catch-up                                          # run now if the last run is overdue
     rf-daily status                                            # last run, schedule, crond, pins, proofs, time-stamps
 
 Exit codes: 0 done, 4 needs attention (pins or ledger refused, a proof that did not
