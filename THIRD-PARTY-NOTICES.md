@@ -17,7 +17,7 @@ The license is what each package declares in its PyPI metadata for the exact loc
 | runtime | `fastapi==0.168.3` | MIT | [PyPI](https://pypi.org/project/fastapi/0.168.3/) |
 | runtime | `h11==0.16.0` | MIT | [PyPI](https://pypi.org/project/h11/0.16.0/) |
 | runtime | `idna==3.22` | BSD-3-Clause | [PyPI](https://pypi.org/project/idna/3.22/) |
-| runtime | `opentelemetry-api==1.46.2` | Apache-2.0 | [PyPI](https://pypi.org/project/opentelemetry-api/1.46.2/) |
+| runtime | `opentelemetry-api==1.46.1` | Apache-2.0 | [PyPI](https://pypi.org/project/opentelemetry-api/1.46.1/) |
 | runtime | `pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'` | BSD-3-Clause | [PyPI](https://pypi.org/project/pycparser/3.12/) |
 | runtime | `pydantic==2.14.4` | MIT | [PyPI](https://pypi.org/project/pydantic/2.14.4/) |
 | runtime | `pydantic-core==2.50.5` | MIT | [PyPI](https://pypi.org/project/pydantic-core/2.50.5/) |
