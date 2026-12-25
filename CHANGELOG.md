@@ -30,7 +30,9 @@ every release is an annotated tag built, reproduced and attested by
 
 ### Changed
 - Packages updated, each at least 7 days after its release: fastapi 0.168.3, uvicorn 0.58.0,
-  starlette 1.11.0, opentelemetry-api 1.46.2, and five that only CI tools use.
+  starlette 1.11.0 and opentelemetry-api 1.46.2; for the checks on GitHub Semgrep 1.190.0,
+  Ruff 0.17.8 and what they and pip-audit need. Semgrep now asks for fixed opentelemetry
+  versions itself, so the lock no longer forces them.
 
 ### Fixed
 - **Old facts in the documents.** The README and `docs/CRYPTOGRAPHY-INVENTORY.md` said the
