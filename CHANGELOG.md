@@ -25,6 +25,12 @@ every release is an annotated tag built, reproduced and attested by
   anchors carry, key rotation, the outside time-stamps and the public record, and gives the
   command that checks that record. `site/404.html` is a small page for wrong addresses, which
   got an old copy of the front page.
+- **Python 3.15 is tested on every change.** The container image already ran on it, but the
+  test suite did not.
+
+### Changed
+- Packages updated, each at least 7 days after its release: fastapi 0.168.3, uvicorn 0.58.0,
+  starlette 1.11.0, opentelemetry-api 1.46.2, and five that only CI tools use.
 
 ### Fixed
 - **Old facts in the documents.** The README and `docs/CRYPTOGRAPHY-INVENTORY.md` said the
