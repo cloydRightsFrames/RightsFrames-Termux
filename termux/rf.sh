@@ -1170,7 +1170,7 @@ _rf() {
     daily) COMPREPLY=($(compgen -W "run anchor catch-up status" -- "$cur")) ;;
     pinnacle) COMPREPLY=($(compgen -W "install diagnose status pause resume uninstall --dry-run" -- "$cur")) ;;
     reclaim) COMPREPLY=($(compgen -W "--apply --yes --git --dupes --big --help" -- "$cur")) ;;
-    backup) COMPREPLY=($(compgen -W "run status restore --install" -- "$cur")) ;;
+    backup) COMPREPLY=($(compgen -W "run status restore catch-up --install" -- "$cur")) ;;
     rotate) COMPREPLY=($(compgen -W "status prepare rotate upgrade check-kit replace-lost-kit" -- "$cur")) ;;
     kit) COMPREPLY=($(compgen -W "status send take rotate passphrase rekey" -- "$cur")) ;;
     oversight) COMPREPLY=($(compgen -W "run verify list show close" -- "$cur")) ;;

@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_rf_daily import BASH, Phone  # noqa: E402
+from test_rf_daily import BASH, Phone, stamp  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'termux' / 'rf-backup.sh'
@@ -290,6 +290,8 @@ def test_retention_keeps_the_newest_and_the_first_of_each_month(phone):
 
 
 def test_status_needs_attention_without_a_recent_backup(phone):
+    proc = backup(phone, 'status', targets=str(phone.tmp / 'no-card' / 'backups'))
+    assert proc.returncode == 2 and 'is the card or drive in?' in proc.out, proc.out
     phone.card.mkdir()
     assert backup(phone, 'status', targets=str(phone.card)).returncode == 4
     (phone.card / 'rf-backup-20250101T000000Z-a00000001.rfb').write_text('old')
@@ -312,6 +314,113 @@ def test_install_keeps_other_cron_jobs_and_checks_its_targets(phone):
     jobs = phone.crontab.read_text().splitlines()
     assert jobs[0] == '0 1 * * * other-job' and len(jobs) == 2 and jobs[1].startswith('23 5 * * * ')
     assert os.path.realpath(phone.prefix / 'bin' / 'rf-backup') == str(script)
+
+
+# ------------------------------------------------ nights the phone sleeps through ---
+
+def installed(node: Phone, *targets: Path, schedule: str = '23 5 * * *') -> Path:
+    """What --install leaves: the targets, and the cron line of the nightly backup."""
+    home = node.home / '.rightsframes' / 'backup'
+    home.mkdir(exist_ok=True)
+    (home / 'targets').write_text(''.join(f'{target}\n' for target in targets))
+    node.crontab.write_text(f'{schedule} {BASH} {SCRIPT} >>{home}/cron.out 2>&1 # RightsFrames-Termux rf-backup\n')
+    return home
+
+
+def last_backup(home: Path, hours_ago: float, end: str = 'END rc=0') -> None:
+    """Make the log's last backup one that began then, and ended in this way."""
+    log = f'{stamp(hours_ago)} START rf-backup 1.1.1 data=x targets=x\n{stamp(hours_ago)} ok archive x\n'
+    (home / 'rf-backup.log').write_text(log + (f'{stamp(hours_ago)} {end}\n' if end else ''))
+
+
+def test_a_night_the_phone_slept_through_is_backed_up_once_after_the_days_anchor(phone):
+    home = installed(phone, phone.card)
+    assert backup(phone).returncode == 0
+    last_backup(home, hours_ago=25)
+    phone.last_run(hours_ago=27)
+    # Cron asks rf-daily twice an hour, and nothing else has to be scheduled for the backup.
+    proc = phone.run('catch-up')
+    assert proc.returncode == 0 and phone.pin_seqs() == [1, 2, 3], proc.out
+    assert len(archives(phone.card)) == 1, 'the day comes first'
+    proc = phone.run('catch-up')
+    assert proc.returncode == 0 and 'the last backup began at' in proc.out, proc.out
+    assert [path.name[-12:] for path in archives(phone.card)] == ['00000002.rfb', '00000003.rfb'], 'with the anchor of the day'
+    assert phone.run('catch-up').out == ''
+    assert phone.entry_types().count('node.backup') == 2 and phone.pin_seqs() == [1, 2, 3]
+
+
+def test_catch_up_backs_up_only_when_it_is_overdue(phone):
+    home = installed(phone, phone.card)
+    nowhere = str(phone.tmp / 'nowhere')  # without a ledger a run stops once it has started, which is all this looks at
+    assert backup(phone, 'catch-up', RF_DATA_DIR=nowhere).out == '', 'the first run is the timer\'s, or yours'
+    for hours, end, due in (
+            (23.9, 'END rc=0', False),  # tonight's own run is still to come
+            (24.2, 'END rc=0', True),
+            (24.2, 'END rc=4', True),
+            (3, 'END rc=4', False),     # an archive that does not prove: it needs you, not a try every two hours
+            (1.9, '', False),
+            (2.1, '', True)):           # Android stopped it half way
+        last_backup(home, hours, end)
+        proc = backup(phone, 'catch-up', RF_DATA_DIR=nowhere)
+        assert ('── RightsFrames backup' in proc.out) is due, (hours, end, proc.out)
+        assert proc.returncode == (1 if due else 0) and (due or proc.out == ''), proc.out
+    assert '--alert-once' in phone.notifications(), 'the same failure again makes no second sound'
+    # The last of them stopped with an error of the setup. That needs you, too: no try every two hours.
+    log = home / 'rf-backup.log'
+    log.write_text(re.sub(r'^\S+', stamp(3), log.read_text(), flags=re.MULTILINE))
+    assert backup(phone, 'catch-up', RF_DATA_DIR=nowhere).out == ''
+
+
+def test_a_target_that_was_out_of_reach_gets_its_copy_once_it_answers(phone):
+    drive = phone.tmp / 'drive' / 'backups'
+    home = installed(phone, phone.card, drive)
+    assert backup(phone).returncode == 2
+    assert backup(phone, 'catch-up').out == '', 'not again within two hours'
+    last_backup(home, 3, 'END rc=2')
+    assert backup(phone, 'catch-up').out == '', 'still out of reach: nothing to try'
+    drive.parent.mkdir()
+    proc = backup(phone, 'catch-up')
+    assert proc.returncode == 0 and f'answering now: {drive}' in proc.out, proc.out
+    assert len(archives(drive)) == 1
+    assert len(archives(phone.card)) == 1, 'a copy every two hours would push the older days out'
+    assert phone.notifications().endswith('remove rf-backup\n'), 'the warning goes with its cause'
+    last_backup(home, 3)
+    assert backup(phone, 'catch-up').out == ''
+
+
+def test_one_target_that_answers_does_not_wait_for_another(phone):
+    phone.stub('rclone', RCLONE.replace('case ${args[0]} in', '[ -e "$REMOTE_DIR" ] || exit 1\ncase ${args[0]} in'))
+    drive = phone.tmp / 'drive' / 'backups'
+    home = installed(phone, Path('gdrive:RightsFrames'), drive)
+    assert backup(phone).returncode == 2
+    drive.parent.mkdir()
+    last_backup(home, 3, 'END rc=2')
+    assert backup(phone, 'catch-up').returncode == 0 and len(archives(drive)) == 1
+    (phone.tmp / 'remote').mkdir()
+    last_backup(home, 3)
+    proc = backup(phone, 'catch-up')
+    assert proc.returncode == 0 and 'answering now: gdrive:RightsFrames' in proc.out, proc.out
+    assert len(archives(phone.tmp / 'remote' / 'RightsFrames')) == len(archives(drive)) == 1
+
+
+@pytest.mark.parametrize('schedule', ['23 5 * * 0', '23 5,17 * * *', '#23 5 * * *'])
+def test_catch_up_is_only_for_a_backup_once_a_day(phone, schedule):
+    last_backup(installed(phone, phone.card, schedule=schedule), hours_ago=300)
+    proc = backup(phone, 'catch-up')
+    assert (proc.returncode, proc.out) == (0, '') and not phone.card.exists()
+
+
+def test_catch_up_leaves_a_backup_that_is_under_way_alone(phone):
+    import fcntl  # not on Windows, where this file is read and skipped
+
+    home = installed(phone, phone.card)
+    last_backup(home, hours_ago=30)
+    with (home / 'lock').open('w') as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        proc = backup(phone, 'catch-up')
+        assert (proc.returncode, proc.out) == (0, '')
+        assert backup(phone).returncode == 1, 'one that you ask for says that another is running'
+    assert backup(phone, 'catch-up').returncode == 0 and len(archives(phone.card)) == 1
 
 
 def test_rf_backup_is_a_subcommand_of_rf(phone):

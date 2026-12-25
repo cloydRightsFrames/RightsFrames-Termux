@@ -53,8 +53,9 @@
 #  too, and cron asks rf-daily catch-up twice an hour. That does nothing until the last
 #  run is more than a day old (the phone slept through the night, or the run broke off),
 #  or failed two hours ago. Then it runs the day, or publishes the anchor that the last run
-#  signed and could not push. Let Termux run in the background: Android asks during
-#  --install, or Android's settings, Apps, Termux, Battery, Unrestricted.
+#  signed and could not push. With the day done, it asks rf-backup catch-up the same for
+#  the night's backup. Let Termux run in the background: Android asks during --install,
+#  or Android's settings, Apps, Termux, Battery, Unrestricted.
 #
 #  Anyone can check the published record: python3 tools/rf_buyer_check.py
 #  (Windows: tools\rf-buyer-check.ps1).
@@ -1021,7 +1022,10 @@ do_catch_up() {
   if ! overdue; then
     # Under cron, silence: it asks 48 times a day.
     [[ ! -t 1 ]] || ok "catch-up" "nothing to do now (last run: ${LAST_ENDED:-none yet})"
-    exit 0
+    # The night's backup has the same second chance. It comes after the day, to hold its
+    # anchor, and without this lock, since sending it can take a while.
+    [[ -z ${lock_fd:-} ]] || exec {lock_fd}>&-
+    exec "$BASH" "$CODE_DIR/termux/rf-backup.sh" catch-up
   fi
   MODE="run"
   do_run

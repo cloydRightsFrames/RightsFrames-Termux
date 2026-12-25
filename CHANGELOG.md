@@ -30,6 +30,12 @@ every release is an annotated tag built, reproduced and attested by
   timer, `rf install` adds the catch-up line, and `rf doctor` says so until then. Installing
   again now keeps the time you chose, and a timer line that is commented out no longer counts
   as a schedule.
+- **The nightly backup is made up for as well** (rf-backup 1.2.0). Its timer had the same gap.
+  The catch-up line of rf-daily now asks for the backup too, once the day is done: for one that
+  the phone slept through or that broke off, and for the copy to a target that was out of
+  reach, once it answers. The other targets get no second copy then, because it would push
+  older days out. The warning on the phone goes away with the next good backup, and
+  `rf backup status` says when a card or drive is not there.
 - **A run that cleaned its own log while it ran was recorded as if nothing had happened**, one
   that killed its recorder was not recorded at all, and neither was one stopped with Ctrl-C.
   The recorder (now `tools/rf_oversight.py`) keeps a copy of the output that the command cannot

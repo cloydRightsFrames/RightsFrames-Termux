@@ -409,6 +409,9 @@ the files it made itself.
     rf backup status          # each target's newest backup and its age
     rf backup restore         # the newest backup, proven, on this phone or a new one
 
+If the phone sleeps through 05:23, or the target is out of reach then, the backup is made
+once the phone is awake or the target answers: `rf-daily catch-up` asks for it (below).
+
 Keep `--no-output`: without it, rclone shows the login token on the screen. rclone's
 built-in Google login will be [heavily rate limited from 1 April 2027](https://forum.rclone.org/t/google-drive-and-google-photos-users-action-required/54005/28);
 before then, [make your own client ID](https://rclone.org/drive/#making-your-own-client-id)
@@ -576,11 +579,11 @@ run first takes the Termux wake lock and leaves it held, so that the phone is aw
 next night too. That costs battery; a line `RF_DAILY_WAKE_LOCK=off` above the job in
 `crontab -e` leaves the lock alone. And cron asks `rf-daily catch-up` twice an hour. It does
 nothing until the last run is more than a day old, or failed two hours ago: then it runs the
-day, or publishes the anchor that the last run signed and could not push. So a night the
-phone slept through, or a run that Android stopped half way, is made up once the phone is
-awake and Termux runs. Android decides whether Termux may run in the background. If it still
-restricts that, it asks during `--install`: allow it (or Settings, Apps, Termux, Battery,
-Unrestricted).
+day, or publishes the anchor that the last run signed and could not push. With the day done,
+it asks `rf backup` the same. So a night the phone slept through, or a run that Android
+stopped half way, is made up once the phone is awake and Termux runs. Android decides
+whether Termux may run in the background. If it still restricts that, it asks during
+`--install`: allow it (or Settings, Apps, Termux, Battery, Unrestricted).
 
 Cron reads none of `~/.bashrc`, so the defaults match the node's layout:
 `~/rightsframes-data`, `~/.rightsframes/secrets/rf_key_passphrase`, sealed keys required,
