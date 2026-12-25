@@ -37,7 +37,7 @@ To add an algorithm, add its registry entry with its standard and status, then r
 python3 tools/rf_cbom.py generate
 ```
 
-## Status as of 11 December 2026
+## Status as of 25 December 2026
 
 - **Quantum-vulnerable algorithms are always paired with post-quantum ones.**
   - Ed25519 signs only alongside ML-DSA, and in suite v6 alongside ML-DSA-87 and
@@ -60,9 +60,9 @@ python3 tools/rf_cbom.py generate
   - a SHA-384 hash chain, because SHA-256 is not CNSA;
   - an answer for SLH-DSA, which CNSA 2.0 does not include. In a CNSA profile it adds
     assurance beside ML-DSA-87 but cannot replace it.
-- **The published node record** on `rf-node-pins` is suite v5 (ML-DSA-65) as of
-  10 December 2026. Moving the node to suite v6 is a key rotation
-  (`tools/rf_rotate_keys.py`).
+- **The published node record** on `rf-node-pins` is suite v6 since 23 December 2026: a
+  key rotation (`tools/rf_rotate_keys.py`) moved the node. Anchors #1 to #28 stay as they
+  were signed, in suite v5 (ML-DSA-65).
 
 ## Commands
 

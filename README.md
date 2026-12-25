@@ -59,9 +59,9 @@ repository:
 
 The check confirms that the branch was only ever appended to: one root, no merges, the
 pins only grew, and no proof was changed or removed. It verifies every proof with
-`verifier/rf_verify.py`, pinned to both of the proof's anchors (Ed25519 + ML-DSA-65,
-then Ed25519 + ML-DSA-87 + SLH-DSA once the node moves to suite v6; RFC 9162
-consistency). It verifies every time-stamp token with
+`verifier/rf_verify.py`, pinned to both of the proof's anchors (Ed25519 + ML-DSA-65 up
+to anchor #28; Ed25519 + ML-DSA-87 + SLH-DSA since the node moved to suite v6 on 23
+December 2026; RFC 9162 consistency). It verifies every time-stamp token with
 `verifier/rf_timestamp.py` against pinned authority roots (`verifier/tsa-roots.pem`),
 over the anchor hash it claims, and refuses any token that was changed or removed. It
 then reports the unbroken run, the days its signed anchor times cover, and the days the
@@ -165,8 +165,8 @@ auditor, court or counterparty without revealing any other record:
 
 The API serves the same receipt at `GET /v1/entries/{id}/receipt` (scope
 `ledger:read`). The verifier rejects any edit to the entry, the path, the root or
-either signature; a receipt re-signed with a stolen Ed25519 key fails the
-ML-DSA-65 check, and one forged with both keys fails against the pinned anchor.
+any signature; a receipt re-signed with a stolen Ed25519 key fails the
+post-quantum check, and one forged with every key fails against the pinned anchor.
 
 ## Prove Nothing Was Rewritten, Disclose No Entry
 

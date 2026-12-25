@@ -18,8 +18,20 @@ every release is an annotated tag built, reproduced and attested by
   0.2 MB, to the public record; `--no-seal` or `RF_OVERSIGHT_SEAL=off` leaves that to the next
   anchor. Witnesses are still asked once a day, by the daily run, whose checkpoint covers the
   seals too. Whether what a run prints is true, no record can say.
+- **The website's front page is in the repository** (`site/`), with a test that fails when it
+  says something about the code that is no longer true (`tests/test_published_facts.py`). The
+  page on rightsframes.online was last updated on 19 November: it names ML-DSA-65, 14 demo
+  expectations and a verifier of under 900 lines. The new one names the three signatures that
+  anchors carry, key rotation, the outside time-stamps and the public record, and gives the
+  command that checks that record. `site/404.html` is a small page for wrong addresses, which
+  got an old copy of the front page.
 
 ### Fixed
+- **Old facts in the documents.** The README and `docs/CRYPTOGRAPHY-INVENTORY.md` said the
+  published node had yet to move to signature suite v6, which it did on 23 December 2026. The
+  line counts in `docs/INDEPENDENT-REVIEW-SCOPE.md` were up to half too low; the same test now
+  keeps them. The release notes of v0.7.0 gave an install command for the verifier that does
+  not work yet; they now give the one that does.
 - **A night that the phone sleeps through no longer goes missing** (rf-daily 1.6.0). Cron skips
   the daily run for good when the phone sleeps for more than three hours over 03:17, and a run
   that began when the phone woke briefly could stop half way. Now a run takes the Termux wake
@@ -111,8 +123,8 @@ every release is an annotated tag built, reproduced and attested by
   that opens with the new passphrase already is checked and left as it is.
 - **The independent verifier has a home of its own:**
   [rightsframes-verify](https://github.com/cloydRightsFrames/rightsframes-verify), MIT,
-  published as `pip install rightsframes-verify` with its own CI, tests on genuine node
-  evidence, and releases by trusted publishing with build provenance. `verifier/` is an
+  installed from that repository, with its own CI, tests on genuine node evidence, and
+  releases by trusted publishing with build provenance. `verifier/` is an
   exact copy of release 0.1.0; `verifier/UPSTREAM.json` records it and
   `tests/test_verifier_upstream.py` fails if a file drifts from it. The in-repository
   packaging (`pyproject.toml`, `MANIFEST.in`) is gone with it.
