@@ -14,7 +14,7 @@ stored signature and a proof (`inclusion_receipts`, `consistency_receipts`), rea
 with no private key: the receipt exporters stay what they are.
 
   protected   1 alg (-19 Ed25519, -49 ML-DSA-65, -50 ML-DSA-87), 4 kid (the key id),
-              15 CWT claims {1 iss: the node's name, 6 iat: the anchor's time,
+              15 CWT claims {1 iss: the node's origin, 6 iat: the anchor's time,
               7 cti: the anchor hash}, 395 vds = 1 (RFC9162_SHA256), and -65537 the
               tree size (private use): RFC 9942 does not sign the size in the proof
   unprotected 396 vdp {-1: [bstr .cbor [tree size, leaf index, path]]} (inclusion) or
@@ -47,8 +47,6 @@ except ImportError:
 
 SIDECAR_NAME = 'cose_roots.jsonl'
 SCHEMA = 'rf.cose-roots.v1'
-# The node's name in receipts (iss). Every stored root signature covers it, so it stays as
-# it is; the witnessed log has its own name (core/rf_checkpoint.py).
 ORIGIN_PREFIX = 'rightsframes/anchor-log/'
 COSE_ALGORITHMS = {'ed25519': -19, 'mldsa65': -49, 'mldsa87': -50}
 ALGORITHM_NAMES = {-19: 'ed25519', -49: 'ml-dsa-65', -50: 'ml-dsa-87'}

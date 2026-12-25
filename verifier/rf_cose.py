@@ -14,7 +14,7 @@ root of the ledger at an anchor. The protected header holds:
 
   1   alg   -19 Ed25519, -49 ML-DSA-65, -50 ML-DSA-87 (-48 ML-DSA-44, -8 EdDSA accepted)
   4   kid   the RightsFrames key id, e.g. "mldsa87:<hex>" (UTF-8 bytes)
-  15  CWT claims  1 iss: the node's name "rightsframes/anchor-log/<anchor 1 hash>",
+  15  CWT claims  1 iss: the node's origin "rightsframes/anchor-log/<anchor 1 hash>",
                   6 iat: the anchor's time, 7 cti: the anchor hash (32 bytes)
   395 vds   1 = RFC9162_SHA256
   -65537    the tree size (private use). RFC 9942 does not sign the size inside the
@@ -412,8 +412,7 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument('--entry-hash', help='inclusion: the entry_hash of the entry (64 hex digits)')
     group.add_argument('--old-root', help='consistency: the Merkle root of the earlier anchor (64 hex)')
     parser.add_argument('--pin-key-id', help='the key id the key must have')
-    parser.add_argument('--origin', help="the node's name the receipt must carry (iss): "
-                                         'rightsframes/anchor-log/<anchor 1 hash>')
+    parser.add_argument('--origin', help="the node's origin the receipt must name")
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
     try:

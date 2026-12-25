@@ -15,10 +15,9 @@ RightsFrames node, including those of the public witness network (witness-networ
   log          the anchor log. Leaf i is the raw 32-byte anchor_hash of anchor i+1, in
                the RFC 6962 / RFC 9162 Merkle tree that core/rf_merkle.py builds
                (leaf = SHA-256(0x00 || hash), node = SHA-256(0x01 || left || right))
-  origin       "rightsframes.online/anchor-log/" + the anchor_hash of anchor 1: the
-               project's own domain, so no other project's log can have the name. Derived
-               from the genesis anchor, so it never changes, every history of one node
-               shares it, and anyone holding the anchors recomputes it
+  origin       "rightsframes/anchor-log/" + the anchor_hash of anchor 1. Derived from the
+               genesis anchor, so it never changes, every history of one node shares it,
+               and anyone holding the anchors recomputes it
   checkpoint   c2sp.org/tlog-checkpoint (origin, number of anchors, base64 root, no
                extension lines) as a c2sp.org/signed-note signed by the checkpoint key
                (Ed25519, signature type 0x01, key name = origin)
@@ -67,7 +66,7 @@ except ImportError:
     import rf_merkle as _merkle  # type: ignore[no-redef]
     import rf_signer as _signer  # type: ignore[no-redef]
 
-ORIGIN_PREFIX = 'rightsframes.online/anchor-log/'
+ORIGIN_PREFIX = 'rightsframes/anchor-log/'
 ROLE = 'checkpoint'
 KEY_NAME = 'checkpoint_key.pem'
 PUBLIC_NAME = 'checkpoint_key.pub.pem'

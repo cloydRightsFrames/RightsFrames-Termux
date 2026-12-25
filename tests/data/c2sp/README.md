@@ -22,7 +22,6 @@ Go build). To regenerate, put it in an empty directory as `main.go`, then:
     go mod init example.invalid/c2spvectors
     go get golang.org/x/mod@v0.43.0 github.com/transparency-dev/formats@v0.1.1 \
         github.com/transparency-dev/merkle@v0.0.2
-    go mod tidy
     go run . generate > vectors.json
 
 The cosignature carries the time it was made, so a regenerated file differs there only.

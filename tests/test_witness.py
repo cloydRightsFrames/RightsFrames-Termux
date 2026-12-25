@@ -560,12 +560,9 @@ def test_the_verifier_refuses_checkpoints_that_do_not_match(node, witnesses, tmp
     note = (node.base / rf_checkpoint.WITNESSED_NAME).read_bytes()
     text, signatures = rf_checkpoint.parse_note(note)
     origin, size, root = rf_checkpoint.parse_checkpoint_text(text)
-    for other in (origin.replace('/anchor-log/', '/anchor-log/0'),
-                  origin.replace('rightsframes.online/', 'rightsframes/')):  # the name up to v0.7.0
-        assert other != origin
-        text = rf_checkpoint.checkpoint_text(other, size, root)
-        with pytest.raises(fail, match='origin is malformed|another log'):
-            verifier.verify_bundle(bundle, checkpoint=text + b'\n' + note.split(b'\n\n', 1)[1])
+    other = rf_checkpoint.checkpoint_text(origin.replace('/anchor-log/', '/anchor-log/0'), size, root)
+    with pytest.raises(fail, match='origin is malformed|another log'):
+        verifier.verify_bundle(bundle, checkpoint=other + b'\n' + note.split(b'\n\n', 1)[1])
     bad_witness_line = note.replace(note.split(b'\n')[-2], note.split(b'\n')[-2][:-6] + b'AAAAA=')
     with pytest.raises(fail, match='does not verify|not canonical|malformed'):
         verifier.verify_bundle(bundle, witnesses=[w1['vkey']], checkpoint=bad_witness_line, now=NOW)
