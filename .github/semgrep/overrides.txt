@@ -2,11 +2,5 @@
 # release pins these to versions with published advisories; the scan works
 # with the fixed versions (checked in CI by running the scan).
 mcp>=1.30.0,<2
-# opentelemetry-sdk 1.46 removed the LoggingHandler that semgrep 1.179.0 imports at startup.
-opentelemetry-api>=1.45.1,<1.46
-opentelemetry-sdk>=1.45.1,<1.46
-opentelemetry-exporter-otlp-proto-http>=1.45.1,<1.46
-opentelemetry-instrumentation-requests>=0.58b0,<0.67b0
-opentelemetry-instrumentation-threading>=0.58b0,<0.67b0
 # CVE-2026-141598: slow matching of long paths, fixed in 13.0.
 wcmatch>=13.0,<14

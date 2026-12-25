@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RightsFrames &mdash; A ledger that can&rsquo;t lie about its own history</title>
+<meta name="description" content="Tamper-evident evidence for AI-agent and operational events: hash-chained entries, anchors signed with Ed25519, ML-DSA-87 and SLH-DSA, offline verification. 30-day pilot, USD 2,500.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://rightsframes.online/">
+<meta property="og:title" content="A ledger that can&rsquo;t lie about its own history">
+<meta property="og:description" content="Tamper-evident evidence for AI-agent and operational events, signed three ways and checked offline by anyone.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230a0e17'/%3E%3Ctext x='16' y='22' font-family='sans-serif' font-size='17' font-weight='700' text-anchor='middle'%3E%3Ctspan fill='%23e6edf3'%3ER%3C/tspan%3E%3Ctspan fill='%232ecfa5'%3EF%3C/tspan%3E%3C/text%3E%3C/svg%3E">
+<link rel="canonical" href="https://rightsframes.online/">
+<style>
+:root{--bg:#0a0e17;--card:#111726;--line:#1c2333;--accent:#2ecfa5;--text:#e6edf3;--muted:#9aa5b8;--warn:#f0b35a;--mono:ui-monospace,SFMono-Regular,Consolas,'Liberation Mono',Menlo,monospace}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;line-height:1.6}
+a{color:var(--accent);overflow-wrap:anywhere}
+.wrap{max-width:980px;margin:0 auto;padding:0 20px}
+header{border-bottom:1px solid var(--line);padding:16px 0;position:sticky;top:0;background:rgba(10,14,23,.94);z-index:5}
+header .wrap{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
+.logo{font-weight:700;letter-spacing:.5px;color:var(--text);text-decoration:none}.logo span{color:var(--accent)}
+nav{display:flex;flex-wrap:wrap;gap:4px 16px}
+nav a{color:var(--muted);font-size:14px;text-decoration:none}nav a:hover{color:var(--text)}
+section{padding:56px 0;border-bottom:1px solid var(--line)}
+.eyebrow{color:var(--accent);font-family:var(--mono);font-size:12px;letter-spacing:1.5px;text-transform:uppercase;margin-bottom:12px}
+h1{font-size:clamp(30px,5vw,50px);line-height:1.12;max-width:780px}
+h2{font-size:clamp(23px,3.4vw,32px);line-height:1.25;max-width:700px;margin-bottom:8px}
+h3{font-size:17px;margin-bottom:8px}
+.sub{color:var(--muted);font-size:18px;max-width:680px;margin:18px 0 28px}
+.btn{display:inline-block;padding:12px 22px;border-radius:6px;font-weight:600;font-size:15px;text-decoration:none;cursor:pointer;border:1px solid transparent;margin:0 10px 10px 0;font-family:inherit}
+.btn-primary{background:var(--accent);color:#04160f}.btn-outline{background:transparent;color:var(--text);border-color:#2a3348}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-top:28px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:22px}
+.card p,.card li{color:var(--muted);font-size:15px}.card ul{padding-left:18px}
+.stats{display:flex;gap:28px;flex-wrap:wrap;margin-top:26px;font-family:var(--mono);font-size:13px;color:var(--muted)}.stats b{display:block;color:var(--text);font-size:15px}
+pre{background:#060912;border:1px solid var(--line);border-radius:8px;padding:16px;overflow-x:auto;font-family:var(--mono);font-size:13px;color:var(--text);margin-top:18px}
+.price{font-size:34px;font-weight:700}.price small{font-size:15px;color:var(--muted);font-weight:400}
+.note{color:var(--muted);font-size:13px;margin-top:6px}
+.yes li::marker{content:"\2713  ";color:var(--accent)}.no li::marker{content:"\2717  ";color:var(--warn)}
+footer{padding:36px 0;color:var(--muted);font-size:14px}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <a class="logo" href="#">RIGHTS<span>FRAMES</span></a>
+  <nav><a href="/gateway.html">Agent gateway</a><a href="#how">How it works</a><a href="#proof">Proof</a><a href="#limits">Limits</a><a href="#pilot">Pilot</a><a href="#contact">Contact</a></nav>
+</div></header>
+
+<section><div class="wrap">
+  <div class="eyebrow">Tamper-evident evidence ledger</div>
+  <h1>A ledger that can&rsquo;t lie about its own history.</h1>
+  <p class="sub">RightsFrames records what AI agents and operators do as hash-chained entries under signed anchors. Each anchor carries three signatures, two of them post-quantum. Anyone can check offline, with their own copy of the verifier, that no recorded entry was edited, removed or reordered afterwards.</p>
+  <a class="btn btn-primary" href="#pilot">Start a 30-day pilot</a>
+  <a class="btn btn-outline" href="https://github.com/cloydRightsFrames/RightsFrames-Termux">Run the proof yourself</a>
+  <div class="stats">
+    <div><b>Ed25519 + ML-DSA-87 + SLH-DSA</b>Hybrid signatures (NIST FIPS 204, 205)</div>
+    <div><b>Python + cryptography</b>All the verifier needs</div>
+    <div><b>RFC 9162</b>Merkle receipts and consistency proofs</div>
+  </div>
+</div></section>
+
+<section id="how"><div class="wrap">
+  <div class="eyebrow">How it works</div>
+  <h2>Each layer stops a specific attack on the record.</h2>
+  <div class="grid">
+    <div class="card"><h3>Hash chain</h3><p>Every entry commits to the one before it, so editing any past entry breaks the chain at that point.</p></div>
+    <div class="card"><h3>Anchor chain</h3><p>Anchors are signed and chained too, so cutting off recent history is detected.</p></div>
+    <div class="card"><h3>Three signatures</h3><p>Anchors carry Ed25519, ML-DSA-87 and SLH-DSA signatures, and all three must verify. A forger needs a quantum computer and a break of both lattice-based and hash-based cryptography. Stripping one is rejected as a downgrade.</p></div>
+    <div class="card"><h3>One-entry receipts</h3><p>Prove a single entry to an auditor or counterparty in about log2(n) hashes, without revealing any other entry.</p></div>
+    <div class="card"><h3>Consistency proofs</h3><p>Show that today&rsquo;s ledger is the one a reviewer pinned last time, with entries only appended, and disclose no entry.</p></div>
+    <div class="card"><h3>Sealed signing keys</h3><p>Keys at rest are sealed with Argon2id and AES-256-GCM, and the service can refuse to run with plaintext keys.</p></div>
+    <div class="card"><h3>Key rotation</h3><p>Anchors commit in advance to the next keys, which you keep off the server. A thief with today&rsquo;s keys cannot move the ledger to keys of their own.</p></div>
+    <div class="card"><h3>Outside time-stamps</h3><p>DigiCert and Sectigo time-stamp our node&rsquo;s anchors, so their dates do not rest on our clock.</p></div>
+    <div class="card"><h3>A public record</h3><p>Our own node publishes its anchors, append-only proofs and time-stamps <a href="https://github.com/cloydRightsFrames/RightsFrames-Termux/tree/rf-node-pins">on GitHub</a>, where anyone can check them with one command. Its anchors have carried all three signatures since 23 December 2026.</p></div>
+  </div>
+</div></section>
+
+<section id="proof"><div class="wrap">
+  <div class="eyebrow">Prove it yourself</div>
+  <h2>Don&rsquo;t take this page&rsquo;s word for it.</h2>
+  <p class="sub">The demo builds a ledger, exports signed evidence, then forges it: rewritten history, stolen signing keys, stripped signatures, edited and foreign receipts, a thief&rsquo;s key rotation. It checks 20 expectations and exits 0 only if every forgery is caught. The last command checks the record our own node publishes: every signature, append-only proof and time-stamp.</p>
+<pre>git clone https://github.com/cloydRightsFrames/RightsFrames-Termux
+cd RightsFrames-Termux
+python -m pip install --require-hashes -r core/requirements.txt
+python tools/rf_demo.py
+python tools/rf_buyer_check.py</pre>
+  <div class="grid">
+    <div class="card"><h3>Independent verifier</h3><p>Checking a ledger takes two files, <code>rf_verify.py</code> and <code>rf_slhdsa.py</code>: about 2,500 lines, MIT-licensed, that import nothing from RightsFrames. A reviewer can read all of it.</p></div>
+    <div class="card"><h3>Reproducible releases</h3><p>Two independent builds must match byte for byte, with SLSA Build L3 provenance and an attested CycloneDX SBOM.</p></div>
+    <div class="card"><h3>Locked supply chain</h3><p>Packages are hash-locked and CI actions pinned to commit SHAs. CodeQL, Semgrep, OWASP Dependency-Check, Trivy and secret scanning gate every change.</p></div>
+  </div>
+</div></section>
+
+<section id="limits"><div class="wrap">
+  <div class="eyebrow">What the evidence proves</div>
+  <h2>And what it does not.</h2>
+  <div class="grid">
+    <div class="card"><h3>Proves</h3><ul class="yes">
+      <li>What was recorded, and in what order it was recorded.</li>
+      <li>That no recorded entry was edited, removed or reordered after an anchor you hold.</li>
+      <li>Which signing keys signed each anchor.</li></ul></div>
+    <div class="card"><h3>Does not prove</h3><ul class="no">
+      <li>Actions that never reached the ledger.</li>
+      <li>That an action was blocked before it ran: the ledger records, it does not enforce. For enforcement, see the <a href="/gateway.html">Agent Evidence Gateway</a>.</li>
+      <li>That everyone is shown the same history. Until outside witnesses cosign the record, only comparing anchors would reveal it.</li>
+      <li>The human intent behind an authenticated action.</li>
+      <li>Independent assurance: there has been no third-party audit yet. A review of the verifier has been quoted.</li></ul></div>
+  </div>
+</div></section>
+
+<section id="pilot"><div class="wrap">
+  <div class="eyebrow">Work with RightsFrames</div>
+  <h2>30-day pilot on one of your workflows.</h2>
+  <div class="grid">
+    <div class="card"><div class="price">$2,500 <small>fixed price, invoiced after a scoping call</small></div>
+      <ul><li>One AI-agent or operational workflow instrumented: each action becomes a hash-chained entry under signed anchors.</li>
+      <li>Evidence bundles and single-entry receipts your auditors verify offline with the open-source verifier.</li>
+      <li>Anchor pins held on your side, not ours.</li>
+      <li>A written report: what was recorded, what the evidence proves and what it does not.</li></ul>
+      <p style="margin-top:16px"><a class="btn btn-primary" href="mailto:charlieloydrightsframes2027@gmail.com?subject=RightsFrames%20Pilot">E-mail to start a pilot</a></p></div>
+    <div class="card"><h3>Not ready for a pilot?</h3><p>An initial security-architecture consultation on audit trails and evidence for AI agents.</p>
+      <p style="margin-top:16px"><a class="btn btn-outline" href="mailto:charlieloydrightsframes2027@gmail.com?subject=RightsFrames%20Consultation">Book a consultation &mdash; $150</a><br><span class="note">E-mail to arrange a time; payment by invoice.</span></p>
+      <h3 style="margin-top:22px">Evidence Ledger 1.6</h3><p>The full service (RFC 9162 transparency log, witness cosigning, browser verifier) is available for evaluation on request.</p></div>
+  </div>
+</div></section>
+
+<section id="contact"><div class="wrap">
+  <div class="eyebrow">Contact</div>
+  <h2>Charlie Loyd</h2>
+  <p class="sub"><a href="mailto:charlieloydrightsframes2027@gmail.com">charlieloydrightsframes2027@gmail.com</a><br>
+  Code and documentation: <a href="https://github.com/cloydRightsFrames/RightsFrames-Termux">github.com/cloydRightsFrames/RightsFrames-Termux</a> (<a href="https://github.com/cloydRightsFrames/RightsFrames-Termux/releases/latest">newest release</a>)<br>
+  Security issues: <a href="https://github.com/cloydRightsFrames/RightsFrames-Termux/security/advisories/new">report privately on GitHub</a></p>
+  <p class="note">Built with extensive AI assistance. Every security claim on this page is backed by tests published in the repository; run them before you rely on any of it.</p>
+</div></section>
+
+<footer><div class="wrap">&copy; 2026 Charlie Loyd &middot; RightsFrames</div></footer>
+
+</body>
+</html>

@@ -6,7 +6,68 @@ every release is an annotated tag built, reproduced and attested by
 
 ## Unreleased
 
+### Added
+- **A recorded agent run can no longer disappear** (`rf oversight run`, README "Termux Node:
+  One Command"). It now goes into the ledger before the command begins, and again when it
+  ends. On a node that runs rf-daily, each of the two is sealed at once: anchored, pinned,
+  time-stamped and pushed to GitHub (new: `rf-daily anchor`, rf-daily 1.6.0), the start before
+  the command begins. `rf oversight verify` names a run without an end, or whose recorder is
+  frozen, and fails until someone has looked and closes it (`rf oversight close`). The end is
+  signed with a key that exists only in the recorder's memory, so a command cannot write its
+  own, or change it later. Each seal takes up to a minute, and a run adds two anchors, about
+  0.2 MB, to the public record; `--no-seal` or `RF_OVERSIGHT_SEAL=off` leaves that to the next
+  anchor. Witnesses are still asked once a day, by the daily run, whose checkpoint covers the
+  seals too. Whether what a run prints is true, no record can say.
+- **The website's front page is in the repository** (`site/`), with a test that fails when it
+  says something about the code that is no longer true (`tests/test_published_facts.py`). The
+  page on rightsframes.online was last updated on 19 November: it names ML-DSA-65, 14 demo
+  expectations and a verifier of under 900 lines. The new one names the three signatures that
+  anchors carry, key rotation, the outside time-stamps and the public record, and gives the
+  command that checks that record. `site/404.html` is a small page for wrong addresses, which
+  got an old copy of the front page.
+- **Python 3.15 is tested on every change.** The container image already ran on it, but the
+  test suite did not.
+
+### Changed
+- Packages updated, each at least 7 days after its release: fastapi 0.168.3, uvicorn 0.58.0
+  and starlette 1.11.0; for the checks on GitHub Semgrep 1.190.0, Ruff 0.17.8 and what they
+  and pip-audit need. Semgrep now asks for fixed opentelemetry versions itself, so the lock
+  no longer forces them.
+
 ### Fixed
+- **Old facts in the documents.** The README and `docs/CRYPTOGRAPHY-INVENTORY.md` said the
+  published node had yet to move to signature suite v6, which it did on 23 December 2026. The
+  line counts in `docs/INDEPENDENT-REVIEW-SCOPE.md` were up to half too low; the same test now
+  keeps them. The release notes of v0.7.0 gave an install command for the verifier that does
+  not work yet; they now give the one that does.
+- **A night that the phone sleeps through no longer goes missing** (rf-daily 1.6.0). Cron skips
+  the daily run for good when the phone sleeps for more than three hours over 03:17, and a run
+  that began when the phone woke briefly could stop half way. Now a run takes the Termux wake
+  lock first and leaves it held, as `rf sync` does (`RF_DAILY_WAKE_LOCK=off` leaves it alone),
+  and cron asks `rf-daily catch-up` twice an hour, which runs the day once it is overdue. An
+  anchor that could not be pushed goes out the same way when GitHub answers again, without a
+  second one. A run that never ended is named by the next. On a phone that already has the
+  timer, `rf install` adds the catch-up line, and `rf doctor` says so until then. Installing
+  again now keeps the time you chose, and a timer line that is commented out no longer counts
+  as a schedule.
+- **The nightly backup is made up for as well** (rf-backup 1.2.0). Its timer had the same gap.
+  The catch-up line of rf-daily now asks for the backup too, once the day is done: for one that
+  the phone slept through or that broke off, and for the copy to a target that was out of
+  reach, once it answers. The other targets get no second copy then, because it would push
+  older days out. The warning on the phone goes away with the next good backup, and
+  `rf backup status` says when a card or drive is not there.
+- **A run that cleaned its own log while it ran was recorded as if nothing had happened**, one
+  that killed its recorder was not recorded at all, and neither was one stopped with Ctrl-C.
+  The recorder (now `tools/rf_oversight.py`) keeps a copy of the output that the command cannot
+  reach, records Ctrl-C and a closed terminal like any other end, and says when a log was
+  touched. The command also runs with the umask it was typed with, not the recorder's.
+- **`rf oversight verify` stops where there is no ledger.** It created an empty one and called
+  it verified.
+- **Time-stamps no longer miss their revocation evidence** (rf-daily 1.6.0). DigiCert's comes
+  out once a week, and a run looked at no token older than 7 days and only at the 24 newest,
+  so a token could be a few minutes too old when it came out, or there were too many. Runs now
+  look back two weeks, at every token, and ask each address once for all of them.
+- **rf-daily waits up to two minutes for another rf-daily** instead of giving up at once.
 - **`rf backup` saves the ledger whatever else is in `~/.rightsframes`** (rf-backup 1.1.1). It
   copied that whole folder, so where another tool keeps large archives there, it went over
   its size limit and saved nothing. It now takes the ledger, the keys and what the node's own
@@ -70,8 +131,8 @@ every release is an annotated tag built, reproduced and attested by
   that opens with the new passphrase already is checked and left as it is.
 - **The independent verifier has a home of its own:**
   [rightsframes-verify](https://github.com/cloydRightsFrames/rightsframes-verify), MIT,
-  published as `pip install rightsframes-verify` with its own CI, tests on genuine node
-  evidence, and releases by trusted publishing with build provenance. `verifier/` is an
+  installed from that repository, with its own CI, tests on genuine node evidence, and
+  releases by trusted publishing with build provenance. `verifier/` is an
   exact copy of release 0.1.0; `verifier/UPSTREAM.json` records it and
   `tests/test_verifier_upstream.py` fails if a file drifts from it. The in-repository
   packaging (`pyproject.toml`, `MANIFEST.in`) is gone with it.

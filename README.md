@@ -59,9 +59,9 @@ repository:
 
 The check confirms that the branch was only ever appended to: one root, no merges, the
 pins only grew, and no proof was changed or removed. It verifies every proof with
-`verifier/rf_verify.py`, pinned to both of the proof's anchors (Ed25519 + ML-DSA-65,
-then Ed25519 + ML-DSA-87 + SLH-DSA once the node moves to suite v6; RFC 9162
-consistency). It verifies every time-stamp token with
+`verifier/rf_verify.py`, pinned to both of the proof's anchors (Ed25519 + ML-DSA-65 up
+to anchor #28; Ed25519 + ML-DSA-87 + SLH-DSA since the node moved to suite v6 on 23
+December 2026; RFC 9162 consistency). It verifies every time-stamp token with
 `verifier/rf_timestamp.py` against pinned authority roots (`verifier/tsa-roots.pem`),
 over the anchor hash it claims, and refuses any token that was changed or removed. It
 then reports the unbroken run, the days its signed anchor times cover, and the days the
@@ -165,8 +165,8 @@ auditor, court or counterparty without revealing any other record:
 
 The API serves the same receipt at `GET /v1/entries/{id}/receipt` (scope
 `ledger:read`). The verifier rejects any edit to the entry, the path, the root or
-either signature; a receipt re-signed with a stolen Ed25519 key fails the
-ML-DSA-65 check, and one forged with both keys fails against the pinned anchor.
+any signature; a receipt re-signed with a stolen Ed25519 key fails the
+post-quantum check, and one forged with every key fails against the pinned anchor.
 
 ## Prove Nothing Was Rewritten, Disclose No Entry
 
@@ -266,8 +266,8 @@ user with a read-only root filesystem, no Linux capabilities and
 `no-new-privileges`; the ledger and keys live in the `rf_data` volume. The
 image applies Debian security updates at build time and ships without pip.
 
-Supported Python versions: 3.12, 3.13 and 3.14 (tested in CI on Linux,
-plus 3.12 on Windows and macOS).
+Supported Python versions: 3.12 to 3.15 (tested in CI on Linux, plus 3.12 on
+Windows and macOS). The container image runs on 3.15.
 
 ## Engineering Assurance
 
@@ -276,7 +276,7 @@ someone other than its author) and these checks, all enforced in CI:
 
 | Control | Where |
 |---|---|
-| Full test suite on Linux and Windows (Python 3.12), plus Python 3.13 and 3.14 on Linux and 3.12 on macOS | `verify.yml` |
+| Full test suite on Linux and Windows (Python 3.12), plus Python 3.13, 3.14 and 3.15 on Linux and 3.12 on macOS | `verify.yml` |
 | Lint gate for correctness (pyflakes rules, syntax errors) | `verify.yml`, `ruff.toml` |
 | CodeQL, Semgrep, OWASP Dependency-Check, pip-audit of every lock file (runtime, tests, CI tools), Trivy filesystem scan, TruffleHog and GitGuardian secret scanning | `codeql-advanced.yml` |
 | Container built as documented, run read-only, non-root, with no Linux capabilities, auth and restart durability tested, image scanned by Trivy | `container.yml` |
@@ -373,8 +373,9 @@ the node's menu, Disable key expiry) avoids renewals altogether.
 Every other tool is a subcommand with the node's settings, the same defaults cron uses:
 `rf verify` (ledger, anchor log and pins, read-only; or `rf verify FILE` for a bundle,
 receipt or proof), `rf receipt ENTRY_ID`, `rf proof FROM_SEQ`, `rf evidence`, `rf demo`,
-`rf check`, `rf rotate`, `rf kit`, `rf seal`, `rf witness`, `rf repair`, `rf logs`, and the node
-scripts themselves as `rf sync`, `rf attest`, `rf daily` and `rf pinnacle`.
+`rf check`, `rf rotate`, `rf kit`, `rf seal`, `rf witness`, `rf repair`, `rf logs`,
+`rf oversight` (below), and the node scripts themselves as `rf sync`, `rf attest`,
+`rf daily` and `rf pinnacle`.
 
 `rf reclaim` (`termux/rf-reclaim.sh`) frees storage before a full phone stops the daily
 run. It runs as a dry run by default and only reports. `--apply` deletes, after one prompt,
@@ -408,6 +409,9 @@ the files it made itself.
     rf backup status          # each target's newest backup and its age
     rf backup restore         # the newest backup, proven, on this phone or a new one
 
+If the phone sleeps through 05:23, or the target is out of reach then, the backup is made
+once the phone is awake or the target answers: `rf-daily catch-up` asks for it (below).
+
 Keep `--no-output`: without it, rclone shows the login token on the screen. rclone's
 built-in Google login will be [heavily rate limited from 1 April 2027](https://forum.rclone.org/t/google-drive-and-google-photos-users-action-required/54005/28);
 before then, [make your own client ID](https://rclone.org/drive/#making-your-own-client-id)
@@ -426,6 +430,38 @@ refused, so it never pushes out a good backup. The passphrase itself is never in
 **without it no backup opens**, so keep a copy off the phone, but not beside the backups,
 because the two together are the signing keys. A restore overwrites nothing. Changing the
 passphrase does not change older backups, which the old one still opens.
+
+`rf oversight` (`termux/rf-oversight.sh`) records test runs, security scans and AI coding
+agents so that a run cannot clean up after itself:
+
+    rf oversight run --label agent -- claude -p "fix the failing test"
+    rf oversight verify       # did every run end, and is its log still what it printed?
+    rf oversight list         # the last runs, and how each ended
+    rf oversight show 41      # what run 41 printed
+
+An agent gets its task on the command line, as above: its chat screen needs the terminal to
+itself and cannot be recorded this way.
+
+A run goes into the ledger when it starts and again when it ends, with its exit code and
+the SHA-256 of all it printed. On a node that runs `rf-daily`, both are sealed at once
+(anchored, pinned, time-stamped and pushed to GitHub), the start before the command begins.
+A run is then found out when it
+
+- changes or deletes its log, while it runs (the true log is kept) or later;
+- kills or freezes its recorder: the run has no end, and `rf oversight verify` fails until
+  someone has looked and closes it (`rf oversight close ID`);
+- writes a result of its own: the end of a run is signed with a key that exists only in its
+  recorder's memory;
+- cuts itself out of the ledger: the next anchor stops, because GitHub has the later one.
+
+It records what a run printed, not whether that is true, and nothing the run did without
+printing it. Whoever can write the phone's files as you can still close a run, which `verify`
+shows for 30 days, or change these tools, which comparing the checkout with GitHub shows.
+
+Each seal takes up to a minute. The two of a run add about 0.2 MB to the public record,
+which shows when a run took place, never what it was: the output and the command line stay
+on the phone. `--no-seal` leaves both to the next anchor, and so does `RF_OVERSIGHT_SEAL=off`
+for every run.
 
 Exit codes of `rf up`: 0 all good, 4 needs attention, 5 anchored and pinned on the phone
 but not pushed, 1 usage or setup error. `rf` and `rf doctor` exit 4 on a failure
@@ -508,8 +544,9 @@ remain what detects rewritten history.
 signs an anchor that covers it, pins the anchor, and pushes the pins file to the
 `rf-node-pins` branch of this repository on GitHub. It also pushes the proof that the
 newly signed ledger is the previous one with entries appended, and RFC 3161 time-stamps
-of the new anchor from independent authorities. That record grows by one pin, one proof
-and its time-stamps a day and lives off the phone. Each run:
+of the new anchor from independent authorities. That record lives off the phone and grows
+by one pin, one proof and its time-stamps a day, and by two for each run that `rf oversight`
+seals. Each run:
 
 1. fetches `rf-node-pins` and stops unless the phone's pins file extends GitHub's copy
    byte for byte. A missing file is restored from GitHub; the first run starts from
@@ -532,19 +569,31 @@ and its time-stamps a day and lives off the phone. Each run:
    Each token is kept with revocation evidence for the authority's certificate: an OCSP
    response from its CA (or the CA's CRL), verified offline before it is kept and produced
    after the token. A CA that pre-generates responses may have none newer than a token
-   just made, so later runs fill evidence in for tokens up to 7 days old; missing evidence
-   never fails a run;
+   just made, so later runs look for it for two weeks; missing evidence never fails a run;
 7. commits the pins file, `proofs/`, `timestamps/`, `revocation/` and a README to `rf-node-pins` as a
    fast-forward of GitHub's copy, never forced, and pushes it with retries. Anything that
    could not be pushed is kept and goes out with the next run.
+
+A phone sleeps at night, and Android may stop Termux, so a night can still go wrong. Each
+run first takes the Termux wake lock and leaves it held, so that the phone is awake for the
+next night too. That costs battery; a line `RF_DAILY_WAKE_LOCK=off` above the job in
+`crontab -e` leaves the lock alone. And cron asks `rf-daily catch-up` twice an hour. It does
+nothing until the last run is more than a day old, or failed two hours ago: then it runs the
+day, or publishes the anchor that the last run signed and could not push. With the day done,
+it asks `rf backup` the same. So a night the phone slept through, or a run that Android
+stopped half way, is made up once the phone is awake and Termux runs. Android decides
+whether Termux may run in the background. If it still restricts that, it asks during
+`--install`: allow it (or Settings, Apps, Termux, Battery, Unrestricted).
 
 Cron reads none of `~/.bashrc`, so the defaults match the node's layout:
 `~/rightsframes-data`, `~/.rightsframes/secrets/rf_key_passphrase`, sealed keys required,
 and pins in `~/.rightsframes/node-pins.jsonl`. `--install` also points `RF_PINS_FILE` at
 that file in `~/.bashrc`, so interactive `rf-attest` checks the same pins.
 
-    bash ~/RightsFrames-Termux/termux/rf-daily.sh --install   # once: rf-daily command, cron job at 03:17
+    bash ~/RightsFrames-Termux/termux/rf-daily.sh --install   # once: rf-daily command, cron job at 03:17 and its catch-up
     rf-daily                                                   # run now
+    rf-daily anchor                                            # the same without the attestation (for rf oversight)
+    rf-daily catch-up                                          # run now if the last run is overdue
     rf-daily status                                            # last run, schedule, crond, pins, proofs, time-stamps
 
 Exit codes: 0 done, 4 needs attention (pins or ledger refused, a proof that did not
@@ -588,7 +637,8 @@ so neither is an independent code review.
   one-command buyer check, the release verifier, and the evidence-bundle spec. Anyone
   can audit and run them without asking. The verifier's own home is
   [rightsframes-verify](https://github.com/cloydRightsFrames/rightsframes-verify)
-  (`pip install rightsframes-verify`); `verifier/` holds an exact copy of a release of it.
+  (`pip install git+https://github.com/cloydRightsFrames/rightsframes-verify@v0.1.0`);
+  `verifier/` holds an exact copy of a release of it.
 - **Functional Source License 1.1 (FSL-1.1-ALv2): everything else, from v0.5.0 on.**
   You can read, run, evaluate and pilot it, and use it inside your own organisation.
   Offering it to others as a competing commercial product or service needs a

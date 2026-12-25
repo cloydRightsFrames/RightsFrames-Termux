@@ -5,7 +5,7 @@ logic must ship with a test proving it still catches tampering.
 
 ## Set up
 
-Python 3.12, 3.13 or 3.14. Every install is hash-locked:
+Python 3.12, 3.13, 3.14 or 3.15. Every install is hash-locked:
 
     python -m venv .venv && . .venv/bin/activate
     python -m pip install --require-hashes -r core/requirements.txt -r core/requirements-test.txt

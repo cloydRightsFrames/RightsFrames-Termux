@@ -1,6 +1,6 @@
 # Third-party acknowledgments and license inventory
 
-Review date: 2026-12-22. Scope: the Python packages locked in `core/requirements.txt` and `core/requirements-test.txt`. This is an inventory, not an SBOM or a license clearance certificate. All upstream rights remain with their respective owners. The repository's own licenses (MIT and FSL-1.1-ALv2, see LICENSING.md) do not replace third-party terms.
+Review date: 2026-12-25. Scope: the Python packages locked in `core/requirements.txt` and `core/requirements-test.txt`. This is an inventory, not an SBOM or a license clearance certificate. All upstream rights remain with their respective owners. The repository's own licenses (MIT and FSL-1.1-ALv2, see LICENSING.md) do not replace third-party terms.
 
 ## Python dependency inventory
 
@@ -14,17 +14,17 @@ The license is what each package declares in its PyPI metadata for the exact loc
 | runtime | `cffi==2.1.1 ; platform_python_implementation != 'PyPy'` | MIT-0 | [PyPI](https://pypi.org/project/cffi/2.1.1/) |
 | runtime | `click==8.5.1` | BSD-3-Clause | [PyPI](https://pypi.org/project/click/8.5.1/) |
 | runtime | `cryptography==51.0.1` | Apache-2.0 OR BSD-3-Clause | [PyPI](https://pypi.org/project/cryptography/51.0.1/) |
-| runtime | `fastapi==0.168.1` | MIT | [PyPI](https://pypi.org/project/fastapi/0.168.1/) |
+| runtime | `fastapi==0.168.3` | MIT | [PyPI](https://pypi.org/project/fastapi/0.168.3/) |
 | runtime | `h11==0.16.0` | MIT | [PyPI](https://pypi.org/project/h11/0.16.0/) |
 | runtime | `idna==3.22` | BSD-3-Clause | [PyPI](https://pypi.org/project/idna/3.22/) |
 | runtime | `opentelemetry-api==1.46.1` | Apache-2.0 | [PyPI](https://pypi.org/project/opentelemetry-api/1.46.1/) |
 | runtime | `pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'` | BSD-3-Clause | [PyPI](https://pypi.org/project/pycparser/3.12/) |
 | runtime | `pydantic==2.14.4` | MIT | [PyPI](https://pypi.org/project/pydantic/2.14.4/) |
 | runtime | `pydantic-core==2.50.5` | MIT | [PyPI](https://pypi.org/project/pydantic-core/2.50.5/) |
-| runtime | `starlette==1.10.0` | BSD-3-Clause | [PyPI](https://pypi.org/project/starlette/1.10.0/) |
+| runtime | `starlette==1.11.0` | BSD-3-Clause | [PyPI](https://pypi.org/project/starlette/1.11.0/) |
 | runtime | `typing-extensions==4.16.0` | PSF-2.0 | [PyPI](https://pypi.org/project/typing-extensions/4.16.0/) |
 | runtime | `typing-inspection==0.4.5` | MIT | [PyPI](https://pypi.org/project/typing-inspection/0.4.5/) |
-| runtime | `uvicorn==0.57.0` | BSD-3-Clause | [PyPI](https://pypi.org/project/uvicorn/0.57.0/) |
+| runtime | `uvicorn==0.58.0` | BSD-3-Clause | [PyPI](https://pypi.org/project/uvicorn/0.58.0/) |
 | test | `anyio==4.16.0 ; sys_platform != 'emscripten'` | MIT | [PyPI](https://pypi.org/project/anyio/4.16.0/) |
 | test | `colorama==0.4.6 ; sys_platform == 'win32'` | BSD License (from its classifier) | [PyPI](https://pypi.org/project/colorama/0.4.6/) |
 | test | `h11==0.16.0 ; sys_platform != 'emscripten'` | MIT | [PyPI](https://pypi.org/project/h11/0.16.0/) |

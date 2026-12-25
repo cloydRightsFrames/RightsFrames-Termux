@@ -60,7 +60,9 @@ personal Android/Termux deployment described in the README.
 
 ## The project website
 
-rightsframes.online is a static page served through Cloudflare. Its
+rightsframes.online is a static page served through Cloudflare. Its source is
+[`site/index.html`](site/index.html), and `tests/test_published_facts.py` fails when the
+page says something about the code that is no longer true. Its
 Content-Security-Policy allows `'unsafe-inline'` in `script-src` for one reason:
 Cloudflare's bot check (JavaScript detections) arrives as an inline script that
 Cloudflare adds to the page, and it cannot be switched off while Bot Fight Mode is

@@ -13,6 +13,8 @@
 #    bash termux/rf-daily.sh --install   # make `rf-daily` a command, schedule it with cron
 #    rf-daily                            # run it now
 #    rf-daily status                     # last run, schedule, cron daemon, pins
+#    rf-daily anchor                     # anchor and publish what the ledger holds now
+#    rf-daily catch-up                   # run it now if the last one is overdue (cron asks)
 #
 #  Each run:
 #    1  fetches the rf-node-pins branch from origin (the pinned GitHub repository)
@@ -40,6 +42,21 @@
 #       a README to rf-node-pins as a fast-forward (never forced) and pushes it,
 #       retrying; anything that could not be pushed goes out with the next run
 #
+#  rf-daily anchor is a run without steps 4 and 8. It does not stand in for the day's
+#  attestation, so it leaves last-run.json and the notification alone and writes
+#  last-anchor.json. rf oversight seals each recorded run with it, before the run's
+#  command starts and after it ends. Witnesses are asked once a day, by the daily run:
+#  its checkpoint covers every anchor made since the last one.
+#
+#  A phone sleeps at night, and Android may stop Termux. So a run takes the Termux wake
+#  lock first and leaves it held, which keeps the phone awake for the next night's timer
+#  too, and cron asks rf-daily catch-up twice an hour. That does nothing until the last
+#  run is more than a day old (the phone slept through the night, or the run broke off),
+#  or failed two hours ago. Then it runs the day, or publishes the anchor that the last run
+#  signed and could not push. With the day done, it asks rf-backup catch-up the same for
+#  the night's backup. Let Termux run in the background: Android asks during --install,
+#  or Android's settings, Apps, Termux, Battery, Unrestricted.
+#
 #  Anyone can check the published record: python3 tools/rf_buyer_check.py
 #  (Windows: tools\rf-buyer-check.ps1).
 #
@@ -52,6 +69,8 @@
 #    RF_DAILY_BRANCH         published branch       default rf-node-pins
 #    RF_DAILY_SCHEDULE       cron schedule          default "17 3 * * *" (03:17 every day)
 #    RF_DAILY_RETRY_DELAYS   seconds between pushes default "30 120 600"
+#    RF_DAILY_WAKE_LOCK      keep the phone awake   default on; off (a line of its own above
+#                                                   the job in crontab -e): leave the lock alone
 #    RF_TSA_URLS             time-stamp services    default "http://timestamp.digicert.com
 #                                                   https://timestamp.sectigo.com"; empty: off
 #    RF_ANCHOR_AUTO_REPAIR   repair a torn log      default on; off: stop and say so
@@ -59,8 +78,8 @@
 #
 #  Each time-stamp is kept with revocation evidence for the authority's certificate
 #  (an OCSP response or CRL, docs/DESIGN-TSA-REVOCATION.md) once its CA has evidence
-#  newer than the token; later runs fill it in for tokens up to 7 days old. Missing
-#  evidence never fails a run.
+#  newer than the token; later runs look for it for two weeks. Missing evidence never
+#  fails a run.
 #
 #  Exit codes: 0 done; 4 needs attention (pins or ledger refused, a failing
 #  attestation check, no time-stamp for the new anchor, or too few witness
@@ -89,14 +108,15 @@ fi
 set -Eeuo pipefail
 umask 077
 
-readonly RF_DAILY_VERSION="1.5.0"
+readonly RF_DAILY_VERSION="1.6.0"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly PINS_NAME="node-pins.jsonl"
 # Marks the cron and ~/.bashrc lines this script owns. Other tools also tag lines
 # "# rf-daily", so ownership is never decided by that tag alone.
 readonly CRON_TAG="# RightsFrames-Termux rf-daily"
-# This script's cron line: the current tag, or a 1.0.0 line (old tag, this script's path).
-readonly OURS_CRON_RE=' # RightsFrames-Termux rf-daily$|/termux/rf-daily\.sh .* # rf-daily$'
+readonly CATCH_UP_TAG="$CRON_TAG catch-up"
+# This script's cron lines: the current tags, or a 1.0.0 line (old tag, this script's path).
+readonly OURS_CRON_RE=' # RightsFrames-Termux rf-daily( catch-up)?$|/termux/rf-daily\.sh .* # rf-daily$'
 # Its ~/.bashrc line: the RF_PINS_FILE export, with either tag.
 readonly OURS_RC_RE='^export RF_PINS_FILE=.* # (RightsFrames-Termux rf-daily|rf-daily)$'
 
@@ -121,7 +141,8 @@ fi
 RF_PINS_FILE="${RF_PINS_FILE:-$HOME/.rightsframes/node-pins.jsonl}"
 RF_REPO_DIR="${RF_REPO_DIR:-$CODE_DIR}"
 RF_DAILY_BRANCH="${RF_DAILY_BRANCH:-rf-node-pins}"
-RF_DAILY_SCHEDULE="${RF_DAILY_SCHEDULE:-17 3 * * *}"
+RF_DAILY_SCHEDULE="${RF_DAILY_SCHEDULE:-}"
+RF_DAILY_WAKE_LOCK="${RF_DAILY_WAKE_LOCK:-on}"
 RF_DAILY_RETRY_DELAYS="${RF_DAILY_RETRY_DELAYS-30 120 600}"
 RF_DAILY_HOME="${RF_DAILY_HOME:-$HOME/.rightsframes/daily}"
 RF_TSA_URLS="${RF_TSA_URLS-http://timestamp.digicert.com https://timestamp.sectigo.com}"
@@ -130,7 +151,15 @@ PYTHON="${PYTHON:-python3}"
 LOG_FILE="$RF_DAILY_HOME/rf-daily.log"
 STATUS_FILE="$RF_DAILY_HOME/last-run.json"
 CRON_OUT="$RF_DAILY_HOME/cron.out"
+AWAKE_FILE="$RF_DAILY_HOME/awake"
 readonly MAX_LOG_BYTES=1048576
+readonly LOCK_WAIT=120
+# When catch-up steps in, in seconds: a day and five minutes after the last run, or two
+# hours after one that published no anchor or broke off.
+readonly OVERDUE_AFTER=86700 RETRY_AFTER=7200
+readonly CRON_FIELDS_RE='^[0-9*/,-]+( [0-9*/,-]+){4}$'
+# A run once a day at a fixed time: the schedule that catch-up can make up for.
+readonly ONCE_A_DAY_RE='^([0-9]{1,2}) [0-9]{1,2}( \*){3}$'
 
 MODE="run"
 REMOTE_TIP=""
@@ -148,6 +177,9 @@ STAMPS_TOTAL=""
 EVIDENCE_TOTAL=""
 CHECKPOINTS_TOTAL=""
 WITNESSED=""
+LAST_ENDED=""
+MAKING_UP=""
+SIGNED=""
 declare -a ATTENTION=()
 
 # ---------------------------------------------------------------- output ---
@@ -160,6 +192,8 @@ usage() {
 while (($#)); do
   case "$1" in
     run) MODE="run" ;;
+    anchor) MODE="anchor" ;;
+    catch-up) MODE="catch-up" ;;
     status) MODE="status" ;;
     --install) MODE="install" ;;
     --repo)
@@ -178,10 +212,11 @@ while (($#)); do
   shift
 done
 
+if [[ $MODE == anchor ]]; then STATUS_FILE="$RF_DAILY_HOME/last-anchor.json"; fi
 [[ $RF_DAILY_BRANCH =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && $RF_DAILY_BRANCH != *..* \
    && $RF_DAILY_BRANCH != */ && $RF_DAILY_BRANCH != *.lock ]] \
   || die "RF_DAILY_BRANCH is not a valid branch name"
-[[ $RF_DAILY_SCHEDULE =~ ^[0-9*/,-]+( [0-9*/,-]+){4}$ ]] \
+[[ -z $RF_DAILY_SCHEDULE || $RF_DAILY_SCHEDULE =~ $CRON_FIELDS_RE ]] \
   || die "RF_DAILY_SCHEDULE must be five cron fields, e.g. \"17 3 * * *\""
 [[ $RF_DAILY_RETRY_DELAYS =~ ^[0-9\ ]*$ ]] || die "RF_DAILY_RETRY_DELAYS must be whole seconds separated by spaces"
 declare -A tsa_seen=()
@@ -229,11 +264,14 @@ with_timeout() {
 
 # Termux:API commands hang when the Termux:API app is missing, hence the timeout.
 notify() {
+  [[ $MODE == run ]] || return 0
   command -v termux-notification >/dev/null 2>&1 || return 0
-  with_timeout 20 termux-notification --id rf-daily --priority high \
+  # A catch-up that fails again and again updates the notification without another sound.
+  with_timeout 20 termux-notification --id rf-daily --priority high ${MAKING_UP:+--alert-once} \
     --title "RightsFrames daily: $1" --content "$2" >/dev/null 2>&1 || true
 }
 clear_notification() {
+  [[ $MODE == run ]] || return 0
   command -v termux-notification-remove >/dev/null 2>&1 || return 0
   with_timeout 20 termux-notification-remove rf-daily >/dev/null 2>&1 || true
 }
@@ -280,6 +318,13 @@ if d.get('witnessed_size') is not None:
     print(f"  witnessed  anchors #1 to #{d['witnessed_size']}")
 if d.get('published_commit'):
     print(f"  published  {d.get('branch')} {d['published_commit'][:12]}")
+PY
+)
+
+PY_TAKE_OVER=$(cat <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+print(d.get('attestation') or '', d.get('attestation_entry') or '', *(d.get('attention') or []), sep='\n')
 PY
 )
 
@@ -339,8 +384,54 @@ rotate() {
 
 acquire_lock() {
   command -v flock >/dev/null 2>&1 || return 0
+  [[ -z ${lock_fd:-} ]] || return 0  # catch-up already holds it
   exec {lock_fd}>"$RF_DAILY_HOME/lock"
-  flock -n "$lock_fd" || die "another rf-daily is running"
+  flock -n "$lock_fd" && return 0
+  # The run that catch-up looks for is under way.
+  [[ $MODE != catch-up ]] || exit 0
+  # Another run takes about a minute at most: wait for it instead of giving up at once.
+  local ended
+  ended="$(last_run finished_at)"
+  note "lock" "another rf-daily is running; waiting up to ${LOCK_WAIT}s for it"
+  flock -w "$LOCK_WAIT" "$lock_fd" || die "another rf-daily is running"
+  # When the phone wakes, cron starts the daily run it missed and the catch-ups together, and
+  # one of them does the day. Only cron's own run stops here: any other, such as the one
+  # rf-kit starts to publish a rotation, may have something newer to publish.
+  if [[ $MODE == run && /dev/fd/1 -ef $CRON_OUT && $(last_run finished_at) != "$ended" ]] && day_is_done; then
+    ok "lock" "the other run has published the day: nothing left to do"
+    exit 0
+  fi
+}
+
+# A value that the last daily run left in last-run.json; empty: none.
+last_run() {
+  sed -n "s/^ *\"$1\": //p" -- "$STATUS_FILE" 2>/dev/null | sed -E 's/,$//; s/^null$//; s/^"(.*)"$/\1/' || true
+}
+# Whether that run published its anchor.
+day_is_done() { [[ $(last_run result) == ok || -n $(last_run published_commit) ]]; }
+# When the last run in the log started, if it never ended.
+broken_off() {
+  grep -E '^[0-9TZ:-]+ (START|END) ' -- "$LOG_FILE" 2>/dev/null | tail -n 1 | sed -n 's/ START .*//p' || true
+}
+
+# A sleeping phone fires the timer hours late or never, and stops a run half way. Termux has
+# one wake lock and does not count its holders, so it is left held, as rf-sync leaves it:
+# releasing it would take it from the service stack too. When Android stops Termux the lock is
+# gone, and opening Termux starts a new crond. "keep_awake once" takes the lock again for each
+# new crond, and otherwise leaves a lock that you released yourself alone.
+keep_awake() {
+  local crond timer=""
+  if [[ $RF_DAILY_WAKE_LOCK == off ]] || ! command -v termux-wake-lock >/dev/null 2>&1; then return 0; fi
+  if crond="$(pgrep -ox crond 2>/dev/null)"; then
+    timer="$crond $(cut -d ' ' -f 22 "/proc/$crond/stat" 2>/dev/null || true)"
+  fi
+  if [[ ${1:-} == once ]] \
+      && [[ -z $timer || $timer == "$(cat -- "$AWAKE_FILE" 2>/dev/null || true)" ]]; then return 0; fi
+  if with_timeout 20 termux-wake-lock >/dev/null 2>&1; then
+    printf '%s\n' "$timer" >"$AWAKE_FILE"
+  elif [[ ${1:-} != once ]]; then
+    note "awake" "termux-wake-lock failed: the phone may sleep through the next run"
+  fi
 }
 
 # --------------------------------------------------------------- 0 setup ---
@@ -570,17 +661,17 @@ export_proofs() {
 }
 
 # ----------------------------------------------------------- 7 timestamps ---
-# Published tokens of the newest anchors that GitHub has no revocation evidence for yet,
-# copied out for rf_timestamp_anchor.py to fill in (it skips tokens over 7 days old).
+# Tokens published in the last 15 days without revocation evidence, copied out for
+# rf_timestamp_anchor.py to fill in (it looks at tokens made in the last 14).
 recent_tokens_without_evidence() {
-  local have=$1 have_evidence=$2 dir=$3 name
+  local have_evidence=$1 dir=$2 name
   mkdir -p -- "$dir"
   [[ -n $REMOTE_TIP ]] || return 0
   while IFS= read -r name; do
-    [[ $name == *.tst ]] || continue
-    if grep -qxF -e "${name%.tst}.ocsp" -e "${name%.tst}.crl" -- "$have_evidence"; then continue; fi
     g show "$REMOTE_TIP:timestamps/$name" >"$dir/$name" 2>/dev/null || rm -f -- "$dir/$name"
-  done < <(LC_ALL=C sort -r -- "$have" | head -n 24)
+  done < <(g log --since='15 days ago' --diff-filter=A --name-only --format= "$REMOTE_TIP" -- timestamps \
+    | sed -n 's|^timestamps/\(.*\.tst\)$|\1|p' \
+    | grep -vxF -f <(sed -nE 's/\.(ocsp|crl)$/.tst/p' -- "$have_evidence") || true)
 }
 
 # What the time-stamp step found out about revocation evidence.
@@ -602,7 +693,7 @@ report_evidence() {
     ok "revocation" "$new OCSP/CRL record(s) kept: the authorities' certificates were not revoked when they signed"
   fi
   if ((${missing:-0} > 0)); then
-    note "revocation" "no revocation evidence yet for $missing time-stamp(s): $(printf '%s\n' "$out" | sed -n 's/^NO EVIDENCE: //p' | sed -n '1p'); later runs retry for 7 days"
+    note "revocation" "no revocation evidence yet for $missing time-stamp(s): $(printf '%s\n' "$out" | sed -n 's/^NO EVIDENCE: //p' | sed -n '1p'); later runs look again"
   fi
 }
 
@@ -617,7 +708,7 @@ timestamp_anchor() {
   have_evidence="$WORK_DIR/revocation-published"
   published_names timestamps >"$have"
   published_names revocation >"$have_evidence"
-  recent_tokens_without_evidence "$have" "$have_evidence" "$WORK_DIR/timestamps-recent"
+  recent_tokens_without_evidence "$have_evidence" "$WORK_DIR/timestamps-recent"
   local -a args=(--pins "$RF_PINS_FILE" --have-file "$have" --out-dir "$WORK_DIR/timestamps"
                  --evidence-dir "$WORK_DIR/revocation" --published-dir "$WORK_DIR/timestamps-recent"
                  --have-evidence-file "$have_evidence")
@@ -655,6 +746,11 @@ witness_anchor() {
   local out rc=0 have size cosigned quorum published waiting detail
   if [[ ! -f $RF_DATA_DIR/witnesses.conf ]]; then
     note "witnesses" "off (no witnesses configured; see docs/WITNESSING.md)"
+    return 0
+  fi
+  # Witnesses are promised at most 24 checkpoints a day; recorded runs could need more.
+  if [[ $MODE == anchor ]]; then
+    note "witnesses" "left to the daily run"
     return 0
   fi
   make_work_dir
@@ -711,13 +807,14 @@ branch_readme() {
   cat <<'MD'
 # rf-node-pins
 
-Written only by `termux/rf-daily.sh` on the RightsFrames Termux node. Every day the
-node signs a new ledger anchor (Ed25519 + ML-DSA-65, or with signature suite v6
-Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s), pins it here, and publishes the proof that
-the ledger it signs is the previous day's ledger with entries appended.
+Written only by `termux/rf-daily.sh` on the RightsFrames Termux node. Every day, and when
+a recorded run of an AI agent starts and ends, the node signs a new ledger anchor
+(Ed25519 + ML-DSA-65, or with signature suite v6 Ed25519 + ML-DSA-87 +
+SLH-DSA-SHA2-256s), pins it here, and publishes the proof that the ledger it signs is
+the one before it with entries appended.
 
-- `node-pins.jsonl`: one line per daily anchor (seq, anchor_hash, ledger_count,
-  key_id, times). Lines are only ever appended.
+- `node-pins.jsonl`: one line per anchor (seq, anchor_hash, ledger_count, key_id,
+  times). Lines are only ever appended.
 - `proofs/AAAAAAAA-BBBBBBBB.json`: an rf.consistency.v1 append-only proof from pinned
   anchor A to pinned anchor B: two signed anchors and their public keys, no ledger
   entry. A published proof is never changed or removed.
@@ -846,19 +943,29 @@ publish() {
 }
 
 do_run() {
+  local before
   acquire_lock
+  before="$(broken_off)"
   rotate "$LOG_FILE"
   rotate "$CRON_OUT"
   trap 'on_err $LINENO' ERR
   printf '%s\n' "── RightsFrames daily $RF_DAILY_VERSION ── $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-  log "START rf-daily $RF_DAILY_VERSION data=$RF_DATA_DIR pins=$RF_PINS_FILE repo=$RF_REPO_DIR"
+  [[ -z $MAKING_UP ]] || note "catch-up" "$MAKING_UP"
+  [[ -z $before ]] \
+    || note "broken off" "the run that started at $before never ended: Android stopped it, or the phone went off"
+  keep_awake
+  log "START rf-daily $RF_DAILY_VERSION $MODE data=$RF_DATA_DIR pins=$RF_PINS_FILE repo=$RF_REPO_DIR"
   check_setup
   fetch_published
   check_pins
   repair_torn_anchor_log
   check_ledger
-  run_attest
-  anchor_and_pin
+  if [[ -n $SIGNED ]]; then
+    take_over_anchor
+  else
+    if [[ $MODE == run ]]; then run_attest; else note "attest" "left to the daily run"; fi
+    anchor_and_pin
+  fi
   cose_roots
   export_proofs
   timestamp_anchor
@@ -870,7 +977,71 @@ do_run() {
   finish 0 "anchor #${SEQ:-?} published"
 }
 
+# -------------------------------------------------------------- catch-up ---
+# Whether the day is still to do. A run that published its anchor is good for a day. One that
+# broke off or failed is tried again after two hours: if its anchor is signed and pinned, all
+# that is left is to publish it (SIGNED), and an offline phone waits until GitHub answers.
+overdue() {
+  local ended started now
+  LAST_ENDED="$(last_run finished_at)"
+  [[ -n $LAST_ENDED ]] || return 1  # none yet: the first run is the timer's, or yours
+  ended="$(date -d "$LAST_ENDED" +%s 2>/dev/null)" || return 1
+  now="$(date +%s)"
+  started="$(broken_off)"
+  [[ -z $started ]] || ((now - $(date -d "$started" +%s) > RETRY_AFTER)) || return 1
+  MAKING_UP="the last run ended at $LAST_ENDED: making up for it now"
+  ((now - ended <= OVERDUE_AFTER)) || return 0
+  if ((now - ended <= RETRY_AFTER)) || day_is_done; then return 1; fi
+  [[ -n $(last_run anchor_seq) ]] || return 0
+  SIGNED=1
+  MAKING_UP="the run that ended at $LAST_ENDED did not publish its anchor: publishing it now"
+  with_timeout 60 git -C "$RF_REPO_DIR" ls-remote -q origin HEAD >/dev/null 2>&1
+}
+
+# In place of a second attestation and a second anchor: what the last run left.
+take_over_anchor() {
+  local pin line
+  local -a last=()
+  pin="$(tail -n 1 -- "$RF_PINS_FILE")"
+  SEQ="$(sed -n 's/.*"seq":\([0-9]*\).*/\1/p' <<<"$pin")"
+  LEDGER_COUNT="$(sed -n 's/.*"ledger_count":\([0-9]*\).*/\1/p' <<<"$pin")"
+  mapfile -t last < <("$PYTHON" -c "$PY_TAKE_OVER" "$STATUS_FILE" 2>>"$LOG_FILE" || true)
+  ATTEST_SUMMARY="${last[0]:-}"
+  ATTEST_ENTRY="${last[1]:-}"
+  for line in "${last[@]:2}"; do
+    [[ $line == attest* ]] || continue
+    ATTENTION+=("$line")
+    warn "attest" "from the last run: ${line#attest: }"
+  done
+  ok "anchor" "#${SEQ:-?} over ${LEDGER_COUNT:-?} ledger entries is signed and pinned already"
+}
+
+do_catch_up() {
+  acquire_lock
+  keep_awake once
+  if ! overdue; then
+    # Under cron, silence: it asks 48 times a day.
+    [[ ! -t 1 ]] || ok "catch-up" "nothing to do now (last run: ${LAST_ENDED:-none yet})"
+    # The night's backup has the same second chance. It comes after the day, to hold its
+    # anchor, and without this lock, since sending it can take a while.
+    [[ -z ${lock_fd:-} ]] || exec {lock_fd}>&-
+    exec "$BASH" "$CODE_DIR/termux/rf-backup.sh" catch-up
+  fi
+  MODE="run"
+  do_run
+}
+
 # ---------------------------------------------------------------- status ---
+# This script's cron lines: the daily run, or with "catch-up" the line that asks for it.
+cron_line() {
+  local lines
+  lines="$( (crontab -l 2>/dev/null || true) | grep -v '^[[:space:]]*#' | grep -E -- "$OURS_CRON_RE" || true)"
+  if [[ ${1:-} == catch-up ]]; then lines="$(grep -- "$CATCH_UP_TAG\$" <<<"$lines" || true)"
+  else lines="$(grep -v -- "$CATCH_UP_TAG\$" <<<"$lines" || true)"; fi
+  printf '%s' "${lines%%$'\n'*}"
+}
+cron_fields() { awk '{ print $1, $2, $3, $4, $5 }' <<<"$1"; }
+
 do_status() {
   printf '%s\n' "── RightsFrames daily $RF_DAILY_VERSION ── status"
   if [[ -f $STATUS_FILE ]] && command -v "$PYTHON" >/dev/null 2>&1; then
@@ -878,9 +1049,12 @@ do_status() {
   else
     note "last run" "none yet"
   fi
-  local line
-  line="$( (crontab -l 2>/dev/null || true) | grep -E -- "$OURS_CRON_RE" | sed -n '1p' || true)"
-  if [[ -n $line ]]; then ok "schedule" "$(printf '%s' "$line" | awk '{print $1, $2, $3, $4, $5}') (cron)"; else warn "schedule" "not scheduled; run: bash $(tilde "$SELF") --install"; fi
+  local line schedule
+  line="$(cron_line)"
+  schedule="$(cron_fields "$line")"
+  if [[ -n $line ]]; then ok "schedule" "$schedule (cron)"; else warn "schedule" "not scheduled; run: bash $(tilde "$SELF") --install"; fi
+  if [[ -n $(cron_line catch-up) ]]; then ok "catch-up" "a night the phone sleeps through is made up once it wakes"
+  elif [[ $schedule =~ $ONCE_A_DAY_RE ]]; then warn "catch-up" "a night the phone sleeps through is lost; run: bash $(tilde "$SELF") --install"; fi
   if pgrep -x crond >/dev/null 2>&1; then ok "crond" "running"; else warn "crond" "not running; run: sv-enable crond"; fi
   local tip=""
   tip="$(g rev-parse -q --verify "refs/remotes/origin/$RF_DAILY_BRANCH^{commit}" 2>/dev/null || true)"
@@ -941,8 +1115,19 @@ do_install() {
     command -v crontab >/dev/null 2>&1 || die "crontab still not found after installing cronie"
   fi
 
-  local job="$RF_DAILY_SCHEDULE $BASH $SELF >>$CRON_OUT 2>&1 $CRON_TAG"
+  # The time chosen before stays, unless RF_DAILY_SCHEDULE names one now.
+  local schedule=$RF_DAILY_SCHEDULE job catch_up="" minute
+  [[ -n $schedule ]] || schedule="$(cron_fields "$(cron_line)")"
+  [[ $schedule =~ $CRON_FIELDS_RE ]] || schedule="17 3 * * *"
+  job="$schedule $BASH $SELF >>$CRON_OUT 2>&1 $CRON_TAG"
   [[ $job != *%* ]] || die "a path contains %, which cron cannot run"
+  # Cron skips what a sleeping phone missed, except jobs at fixed hours that it finds within
+  # three hours. So this line names its hours (0-23, not *), and asks 20 minutes after the
+  # daily run, then every half hour.
+  if [[ $schedule =~ $ONCE_A_DAY_RE ]]; then
+    minute=$(((10#${BASH_REMATCH[1]} + 20) % 30))
+    catch_up="$minute,$((minute + 30)) 0-23 * * * $BASH $SELF catch-up >>$CRON_OUT 2>&1 $CATCH_UP_TAG"
+  fi
   # Read the whole crontab before writing it back. Only this script's own line is
   # replaced; every other job is kept as it is, and the old crontab is saved first.
   local previous others kept backup
@@ -952,14 +1137,22 @@ do_install() {
     printf '%s\n' "$previous" >"$backup"
   fi
   others="$(printf '%s\n' "$previous" | grep -vE -- "$OURS_CRON_RE" | grep -v '^$' || true)"
-  { if [[ -n $others ]]; then printf '%s\n' "$others"; fi; printf '%s\n' "$job"; } | crontab - \
+  { if [[ -n $others ]]; then printf '%s\n' "$others"; fi
+    printf '%s\n' "$job"
+    if [[ -n $catch_up ]]; then printf '%s\n' "$catch_up"; fi; } | crontab - \
     || die "crontab could not be written"
-  ok "schedule" "$RF_DAILY_SCHEDULE (cron, phone's local time)"
+  ok "schedule" "$schedule (cron, phone's local time)"
+  if [[ -n $catch_up ]]; then ok "catch-up" "a night the phone sleeps through is made up once it wakes"; fi
   kept="$(printf '%s\n' "$others" | grep -cvE '^(#|$)' || true)"
   if [[ -n ${backup:-} ]]; then
     note "cron" "kept ${kept:-0} other job(s); previous crontab saved to $(tilde "$backup")"
   fi
   start_crond
+  if command -v termux-wake-lock >/dev/null 2>&1; then
+    # If Android still restricts Termux, taking the lock makes Android ask on the screen.
+    keep_awake
+    note "battery" "if Android asks whether Termux may run in the background, allow it (its settings: Apps, Termux, Battery, Unrestricted)"
+  fi
 
   # Interactive rf-attest should check the same pins file the daily job keeps.
   local rc_file="$HOME/.bashrc" value=$RF_PINS_FILE
@@ -976,5 +1169,6 @@ mkdir -p -- "$RF_DAILY_HOME"
 case $MODE in
   install) do_install ;;
   status) do_status ;;
-  run) do_run ;;
+  catch-up) do_catch_up ;;
+  run|anchor) do_run ;;
 esac
