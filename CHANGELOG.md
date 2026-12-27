@@ -25,10 +25,11 @@ every release is an annotated tag built, reproduced and attested by
   anchors carry, key rotation, the outside time-stamps and the public record, and gives the
   command that checks that record. `site/404.html` is a small page for wrong addresses, which
   got an old copy of the front page.
-- **One command puts the front page live** (`python site/publish.py`, also in Termux). It asks
-  for a Cloudflare key and does not keep it, uploads the page as a new version of the Worker
-  that serves it, switches over and looks at the live site. When the front page is not right
-  then, or another page of the site changed, it switches back to the version before.
+- **The website follows the repository.** The Cloudflare Worker of rightsframes.online
+  (`site/worker.mjs`) takes the front page, the page for wrong addresses and the sitemap from
+  `main` every 15 minutes, so a merge changes them, and nobody has to publish anything or hold
+  a key. When GitHub has nothing usable, the last good page stays. `python site/check.py` says
+  whether the live page is the one in the folder.
 - **Python 3.15 is tested on every change.** The container image already ran on it, but the
   test suite did not.
 

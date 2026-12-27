@@ -62,8 +62,9 @@ personal Android/Termux deployment described in the README.
 
 rightsframes.online is a static page served through Cloudflare. Its source is
 [`site/index.html`](site/index.html), and `tests/test_published_facts.py` fails when the
-page says something about the code that is no longer true. `site/publish.py` puts it live
-with a Cloudflare key that it asks for, sends to Cloudflare only and does not keep. Its
+page says something about the code that is no longer true. The Worker that serves it
+([`site/worker.mjs`](site/worker.mjs)) takes the page from `main` every 15 minutes, so a change
+of the website needs the same approvals and checks as a change of the code, and no key. Its
 Content-Security-Policy allows `'unsafe-inline'` in `script-src` for one reason:
 Cloudflare's bot check (JavaScript detections) arrives as an inline script that
 Cloudflare adds to the page, and it cannot be switched off while Bot Fight Mode is

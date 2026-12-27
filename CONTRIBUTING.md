@@ -70,14 +70,20 @@ the two files line by line and can keep two versions of a package, which pip ref
 
 ## The website
 
-`site/` holds the front page of rightsframes.online. Merging does not publish it; this does:
+`site/` holds the front page of rightsframes.online, the page for wrong addresses and the
+sitemap. The website takes them from `main` by itself, so a merge is all it takes to change
+them; give it half an hour. This says whether the live page is the one in your folder:
 
-    python site/publish.py            # --check only says whether the live page is this one
+    python site/check.py
 
-It works in Termux too and needs nothing installed. It opens the page at Cloudflare that
-makes a key (permission: edit Workers), asks for the key and does not keep it. Then it
-uploads the Worker that serves the page, switches to it and looks at the live site. If the
-front page is not right then, or another page changed, it switches back to the old version.
+Only a change of the Worker that does this (`site/worker.mjs`, `site/wrangler.jsonc`) has to be
+published, by someone with access to the Cloudflare account. `login` prints a link to approve
+at Cloudflare, on any device:
+
+    cd site
+    npx wrangler@4.176.0 login --device
+    npx wrangler@4.176.0 deploy
+    npx wrangler@4.176.0 logout
 
 ## Workflows
 
