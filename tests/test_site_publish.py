@@ -271,7 +271,7 @@ def test_the_key_is_found_in_what_was_pasted(publish, monkeypatch):
     monkeypatch.setattr(publish, 'open_key_page', lambda: None)
     monkeypatch.delenv('CLOUDFLARE_API_TOKEN', raising=False)
     old = 'A1_b-' * 8
-    for pasted, key in ((KEY, KEY), (f'  {KEY}\n', KEY), (old, old),
+    for pasted, key in ((KEY, KEY), (f'  {KEY}\n', KEY), (old, old), (f'\x1b[200~{KEY}\x1b[201~', KEY), (f'\x1b[200~{old}\x1b[201~', old),
                         (f'curl "https://api.cloudflare.com/x" -H "Authorization: Bearer {KEY}"', KEY)):
         monkeypatch.setattr(publish.getpass, 'getpass', lambda prompt, pasted=pasted: pasted)
         assert publish.read_key() == key
@@ -279,6 +279,12 @@ def test_the_key_is_found_in_what_was_pasted(publish, monkeypatch):
         monkeypatch.setattr(publish.getpass, 'getpass', lambda prompt, pasted=pasted: pasted)
         with pytest.raises(publish.Problem, match='not a key'):
             publish.read_key()
+
+    def closed(prompt):
+        raise EOFError
+    monkeypatch.setattr(publish.getpass, 'getpass', closed)
+    with pytest.raises(publish.Problem, match='not a key'):
+        publish.read_key()
 
 
 def test_the_key_page_asks_for_two_permissions_only(publish):

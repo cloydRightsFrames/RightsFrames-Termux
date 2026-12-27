@@ -147,7 +147,11 @@ def read_key() -> str:
     text = os.environ.get('CLOUDFLARE_API_TOKEN')
     if not text:
         open_key_page()
-        text = getpass.getpass('Come back here, paste the key and press Enter. Nothing shows while you paste: ')
+        try:
+            text = getpass.getpass('Come back here, paste the key and press Enter. Nothing shows while you paste: ')
+        except EOFError:
+            text = ''
+    text = re.sub(r'\x1b\[20[01]~', '', text)  # marks that some terminals put around what is pasted
     # The page that shows a new key also shows a command with the key in it.
     found = re.search(r'cf(?:ut|at)_[^\s"\']+', text)
     key = found.group(0) if found else text.strip()
