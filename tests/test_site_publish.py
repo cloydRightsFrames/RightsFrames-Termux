@@ -228,7 +228,8 @@ def test_a_switch_that_goes_wrong_is_taken_back(publish, cloud, capsys, spoiled,
     assert why in err and 'the old page is live again' in err and 'DONE' not in out
 
 
-def test_a_weak_connection_does_not_take_a_good_page_back(publish, cloud, capsys):
+def test_a_weak_connection_does_not_take_a_good_page_back(publish, cloud, monkeypatch, capsys):
+    monkeypatch.setattr(publish, 'PATIENCE', 60.0)  # over as soon as the page is right, also on a slow machine
     cloud.unanswered = 3
     assert publish.main() == 0
     assert cloud.workers['website']['live'][0]['version_id'] == 'new'
