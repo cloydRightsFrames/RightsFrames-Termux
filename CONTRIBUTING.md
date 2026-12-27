@@ -65,6 +65,20 @@ automated regeneration cannot drop the overrides or fail on them.
 Every lock file (runtime, tests and CI tools) is audited by the
 "Dependency audit (pip-audit)" job on every change and weekly.
 
+When `main` is merged into a branch and both changed a lock, regenerate it. Git joins
+the two files line by line and can keep two versions of a package, which pip refuses.
+
+## The website
+
+`site/` holds the front page of rightsframes.online. Merging does not publish it; this does:
+
+    python site/publish.py            # --check only says whether the live page is this one
+
+It works in Termux too and needs nothing installed. It opens the page at Cloudflare that
+makes a key (permission: edit Workers), asks for the key and does not keep it. Then it
+uploads the Worker that serves the page, switches to it and looks at the live site. If the
+front page is not right then, or another page changed, it switches back to the old version.
+
 ## Workflows
 
 - Pin every action to a full 40-character commit SHA and note the version in

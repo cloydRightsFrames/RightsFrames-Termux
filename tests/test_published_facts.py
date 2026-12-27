@@ -1,7 +1,7 @@
 """The website and the review scope say what the code does.
 
-site/ holds the source of rightsframes.online, which is published by hand, so nothing else
-notices when a fact on it goes stale: in December 2026 the front page still named ML-DSA-65,
+site/ holds the source of rightsframes.online. Publishing it is a step of its own, so nothing
+else notices when a fact on it goes stale: in December 2026 the front page still named ML-DSA-65,
 14 demo expectations and a verifier of under 900 lines. The review scope a prospective
 reviewer is quoted on had old line counts too. Two of the front page's facts are checked in
 tests/test_suite_v6.py, which has a suite v6 ledger and runs the demo: how many expectations
@@ -172,4 +172,5 @@ def test_the_site_is_tracked_whole():
         pytest.skip('not a git checkout')
     tracked = subprocess.run(['git', 'ls-files', 'site'], cwd=ROOT, capture_output=True, text=True, check=True)
     assert sorted(tracked.stdout.split()) == sorted(
-        path.relative_to(ROOT).as_posix() for path in SITE.rglob('*') if path.is_file())
+        path.relative_to(ROOT).as_posix() for path in SITE.rglob('*')
+        if path.is_file() and '__pycache__' not in path.parts)
