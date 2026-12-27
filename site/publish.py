@@ -8,7 +8,7 @@ A Cloudflare Worker serves the front page. This uploads a new version of it, mad
 worker.mjs, index.html, 404.html and sitemap.xml, switches to it and looks at the live site.
 If the front page is not the one in this folder then, or another page of the site is not what
 it was, it switches back to the version that was live before. A copy of that version goes to
-~/rf-site-old. The Worker's address, settings and secrets stay as they are.
+~/rf-site-old. The Worker's address, variables and secrets stay as they are.
 """
 from __future__ import annotations
 
@@ -32,6 +32,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 API = 'https://api.cloudflare.com/client/v4'
+# The version of that interface this was written for, so that a later one changes nothing here.
+API_VERSION = '2026-10-01.epoch'
 SITE = 'https://rightsframes.online'
 WWW = 'https://www.rightsframes.online'
 # Pages that come from the server behind the Worker and must not change.
@@ -80,7 +82,7 @@ def ask(url: str, headers: dict | None = None, body: bytes | None = None) -> tup
 
 def cloudflare(key: str, path: str, body: dict | None = None):
     """What Cloudflare's interface returns for a call; a refusal ends the run with its reason."""
-    headers = {'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'}
+    headers = {'Authorization': f'Bearer {key}', 'Content-Type': 'application/json', 'api-version': API_VERSION}
     data = None if body is None else json.dumps(body).encode()
     status, _, raw = ask(API + path, headers, data)
     for _ in range(5):

@@ -73,6 +73,7 @@ class Cloud:
                             'v7', OLD_CODE, compatibility_date='2026-11-01', compatibility_flags=['nodejs_compat'],
                             bindings=[{'type': 'secret_text', 'name': 'TOKEN'}, {'type': 'assets', 'name': 'ASSETS'}])}}}
         self.calls: list[tuple[str, str]] = []
+        self.interface_versions: set[str | None] = set()
         self.keys_seen_by_the_site: list[str] = []
         self.others = {'/gateway.html': '<p>Gateway, <a href="mailto:a@b.c?subject=x&amp;body=y">a@b.c</a></p></body>', '/demo/report.html': '<p>Report</p></body>',
                        '/robots.txt': 'User-agent: *', '/.well-known/security.txt': 'Contact: x'}
@@ -142,6 +143,7 @@ def cloud(publish, monkeypatch, tmp_path):
             size = int(self.headers.get('Content-Length') or 0)
             body = json.loads(self.rfile.read(size)) if size else None
             if self.path.startswith('/api/'):
+                cloud.interface_versions.add(self.headers.get('api-version'))
                 status, answer = cloud.api(self.command, self.path.removeprefix('/api'), self.headers.get('Authorization'), body)
                 self.reply(status, json.dumps(answer), '')
                 return
@@ -205,6 +207,7 @@ def test_the_page_goes_live(publish, cloud, tmp_path, capsys):
     kept = json.loads((tmp_path / 'rf-site-old' / f'rf-site-{OLD_BUILD}.json').read_text(encoding='utf-8'))
     assert base64.b64decode(kept['modules'][0]['content_base64']).decode() == OLD_CODE
     assert out.splitlines()[-1].startswith('DONE - the new page is live') and not err
+    assert cloud.interface_versions == {'2026-10-01.epoch'}
     # The key goes to Cloudflare and nowhere else.
     assert KEY not in out and not cloud.keys_seen_by_the_site
     assert not [path for path in tmp_path.rglob('*') if path.is_file() and KEY in path.read_text(encoding='utf-8')]
