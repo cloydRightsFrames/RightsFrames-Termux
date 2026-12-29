@@ -22,7 +22,8 @@ audit.
   cosign a node's log and refuse a rewritten one. The published `rclone` backs up to an OpenSSH
   and an S3 server, and the backup is restored from there. Go libraries for COSE, CBOR, Merkle
   trees and signatures accept the node's anchors and COSE receipts, and refuse them with any byte
-  changed. SLH-DSA passes all 792 of NIST's test vectors for it.
+  changed. SLH-DSA passes all 792 of NIST's test vectors for it, leaving aside its pre-hash
+  variant, which RightsFrames does not use.
 - **Linux, Windows, macOS and Termux check each other** (`tests/evidence_exchange.py`). A node
   made on each system goes to all the others, which verify its evidence, refuse it when it is
   changed, and go on with the node. Each of them also checks the newest release. The whole test
