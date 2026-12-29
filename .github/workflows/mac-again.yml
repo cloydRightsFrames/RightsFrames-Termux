@@ -1,0 +1,52 @@
+# Asks GitHub again for a Mac. "Wait for a Mac" in macos.yml starts this when it stops a run that got
+# none: only a run that is over can be repeated, so it cannot do that for itself. What has passed
+# stays as it is; only what was stopped is repeated, in the same place.
+name: Ask again for a Mac
+run-name: Ask again for a Mac (run ${{ inputs.run }})
+permissions:
+  contents: read
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The run of macos.yml that got no Mac (the number in its address)
+        type: string
+        required: true
+
+jobs:
+  again:
+    name: Ask again for a Mac
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Repeat what was stopped
+        # When GitHub refuses it, nothing is wrong with the commit, so this is no failed check.
+        continue-on-error: true
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run }}
+        run: |
+          # GitHub refuses a request now and then. Then it is made again, five times in all.
+          api() {
+            local n answer
+            for n in 1 2 3 4 5; do
+              if answer="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN$1" "${@:2}")"; then
+                printf '%s\n' "$answer"
+                return
+              fi
+              sleep $((n * 5))
+            done
+            return 1
+          }
+          [[ "$RUN" =~ ^[0-9]+$ ]] || { echo '::error::That is not the number of a run.'; exit 1; }
+          while status="$(api '' --jq .status)" && [ "$status" != completed ]; do sleep 5; done
+          # For a pull request that is closed, or that has a newer commit, nobody needs it any more.
+          # GitHub names a run's pull request only while that is open, and with its newest commit.
+          needed="$(api '' --jq '.event != "pull_request" or
+            (.head_sha as $tested | any(.pull_requests[]; .head.sha == $tested))')"
+          [ "$needed" = true ] || { echo 'The pull request is closed or has a newer commit.'; exit; }
+          api /rerun-failed-jobs -X POST
+          echo "Asked again: https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN"

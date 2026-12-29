@@ -292,13 +292,15 @@ Linux and Windows, the PKCS#11 signer, CodeQL and Semgrep, the scans of dependen
 container files and secrets, the supply-chain policy, the contributor register, and
 manifests of the source that must be the same on Linux and Windows. The other checks below
 run on every change as well, without blocking the merge; `scripts/cut_release.sh` refuses to
-tag a release while one of them has failed.
+tag a release while one of them has failed. GitHub has had too few Macs since November 2026, so
+everything that needs one is a single job, and GitHub is asked again until one comes. That can
+take hours, and some commits may never get one.
 
 | Control | Where |
 |---|---|
-| Full test suite on Linux and Windows (Python 3.12), plus Python 3.13, 3.14 and 3.15 on Linux, 3.12 on macOS, and inside Termux on ARM64; on Windows and macOS without the tests of the phone's shell scripts | `verify.yml`, `validation.yml` |
+| Full test suite on Linux and Windows (Python 3.12), plus Python 3.13, 3.14 and 3.15 on Linux, 3.12 on macOS, and inside Termux on ARM64; on Windows and macOS without the tests of the phone's shell scripts | `verify.yml`, `validation.yml`, `macos.yml` |
 | RightsFrames against what others wrote: two witness programs, rclone with two storage servers, other implementations of COSE, Merkle trees and signatures, and NIST's test vectors for SLH-DSA | `validation.yml`, `tests/outside/` |
-| Evidence made by a node on Linux, Windows, macOS and Termux, checked and continued on each of the others, and the newest release checked on all four | `validation.yml`, `tests/evidence_exchange.py` |
+| Evidence made by a node on Linux, Windows, macOS and Termux, checked and continued on each of the others, and the newest release checked on all four | `validation.yml`, `macos.yml`, `tests/evidence_exchange.py` |
 | Lint gate for correctness (pyflakes rules, syntax errors) | `verify.yml`, `ruff.toml` |
 | CodeQL, Semgrep, OWASP Dependency-Check, pip-audit of every lock file (runtime, tests, CI tools), Trivy filesystem scan, TruffleHog and GitGuardian secret scanning | `codeql-advanced.yml` |
 | Container built as documented, run read-only, non-root, with no Linux capabilities, auth and restart durability tested, image scanned by Trivy | `container.yml` |

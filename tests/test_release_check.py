@@ -3,7 +3,8 @@
 GitHub is played by a folder: git reads the repository from it, and a stand-in for gh hands out
 the release's files and knows what was attested, and by which workflow. That the real
 attestations verify is checked on GitHub, by the "Evidence checked on" jobs
-(.github/workflows/validation.yml) and several times a day (continuous-release-integrity.yml).
+(.github/workflows/validation.yml), on a Mac (macos.yml) and several times a day
+(continuous-release-integrity.yml).
 """
 from __future__ import annotations
 

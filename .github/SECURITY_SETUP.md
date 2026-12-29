@@ -35,9 +35,14 @@ Apart from every pull request and every push to `main`, in UTC:
 | Hourly, of which GitHub starts one to five a day | The newest release is verified again | `continuous-release-integrity.yml` |
 | Daily, after 20:41 | The live record is checked | `record-check.yml` |
 | Sundays, 02:00 | Every code scanner and dependency scan | `codeql-advanced.yml` |
+| Mondays, 04:47 | The test suite and the evidence of other systems, on a Mac | `macos.yml` |
 | Mondays, 05:23 | The validation against other people's programs and between systems | `validation.yml` |
 | Mondays, 05:41 | OpenSSF Scorecard | `scorecard.yml` |
 | Wednesdays, 04:23 | Longer fuzzing | `fuzz.yml` |
+
+GitHub often has no Mac to give, and would then count a run of `macos.yml` as failed. So the run
+stops itself before that, which leaves it as "cancelled", and `mac-again.yml` asks for one again,
+23 times at most. A test that fails on a Mac fails the run.
 
 Dependabot proposes new versions seven days after their release: for the node's packages and the
 container image every day, for the tools of the checks, the actions and the programs in

@@ -1,5 +1,6 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# What the Termux jobs of .github/workflows/validation.yml run inside the official Termux image.
+# What the Termux jobs of validation.yml and macos.yml (.github/workflows/) run inside the official
+# Termux image.
 #
 #   termux.sh suite           every test, with the packages that core/requirements.txt locks, and
 #                             what a ledger of 10,000 and of 100,000 entries costs here

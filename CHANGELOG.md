@@ -22,7 +22,6 @@ every release is an annotated tag built, reproduced and attested by
 - **The buyer check says what to do in an unpacked release archive** (1.6.2). The record is on a
   branch of the repository, so the check needs a clone. It said only "not a git checkout"; now it
   gives the command that gets one.
-
 - **The SHA-256 of a signed declaration no longer gives its answers away**
   (`legal/sign_declaration.py`). The copy is a public form with a few short answers, so anyone with
   its SHA-256 could have tried places, for example, until one fits. A random number in the copy now
@@ -32,6 +31,13 @@ every release is an annotated tag built, reproduced and attested by
   question wants a typed answer now and comes again without one.
 
 ### Changed
+- **A Mac that GitHub does not have no longer looks like a failed check.** Since November 2026
+  GitHub has too few Macs: it gives up on a job that gets none within a quarter of an hour, and the
+  run counted as failed although nothing had been tested. Now everything that needs a Mac is one
+  job in a workflow of its own (`.github/workflows/macos.yml`), which stops waiting before GitHub
+  gives up, and `mac-again.yml` asks for a Mac again until one comes. What fails on a Mac still
+  fails the run. `scripts/cut_release.sh` waits for the first try only, and says so when it goes on
+  without a Mac.
 - **The ownership declaration is signed for everything up to v0.8.0**, on 29 December 2026
   (`docs/IP-OWNERSHIP.md`, `legal/README.md`). In it the owner names OpenAI's ChatGPT as a further
   AI tool that wrote code. The README, the ownership record and the copyright worksheet now say so.

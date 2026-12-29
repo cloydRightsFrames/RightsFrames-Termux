@@ -13,8 +13,8 @@ the node's own data directory. `check` takes the folders that `made` holds, and
 - goes on with the node: the sealed keys open, a new anchor is signed here, and the proof from
   the last anchor made there to it holds.
 
-The "Evidence across systems" jobs on GitHub run it on Linux, Windows, macOS and Termux
-(.github/workflows/validation.yml); tests/test_evidence_exchange.py runs it on one.
+GitHub runs it between Linux, Windows and Termux (.github/workflows/validation.yml) and between
+those and a Mac (.github/workflows/macos.yml); tests/test_evidence_exchange.py runs it on one system.
 """
 from __future__ import annotations
 

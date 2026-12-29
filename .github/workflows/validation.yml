@@ -129,7 +129,6 @@ jobs:
         include:
           - {system: Linux, os: ubuntu-24.04}
           - {system: Windows, os: windows-2022}
-          - {system: macOS, os: macos-15}
           - {system: Termux, os: ubuntu-24.04-arm}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -166,8 +165,7 @@ jobs:
 
   checked:
     # Each system checks what every system made, and goes on with its node, and then checks the
-    # newest release as a buyer does. GitHub sometimes has no Mac to give; the others then still
-    # check each other.
+    # newest release as a buyer does. The same with a Mac: macos.yml.
     name: Evidence checked on ${{ matrix.system }}
     needs: made
     if: ${{ !cancelled() }}
@@ -180,7 +178,6 @@ jobs:
         include:
           - {system: Linux, os: ubuntu-24.04}
           - {system: Windows, os: windows-2022}
-          - {system: macOS, os: macos-15}
           - {system: Termux, os: ubuntu-24.04-arm}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
