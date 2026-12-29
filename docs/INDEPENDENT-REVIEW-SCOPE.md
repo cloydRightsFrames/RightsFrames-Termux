@@ -21,26 +21,26 @@ deployments, hosting, or the Android/Termux node.
 
 ## 2. In scope
 
-About 10,400 lines of Python, pinned to one commit of
+About 13,000 lines of Python, pinned to one commit of
 `github.com/cloydRightsFrames/RightsFrames-Termux` named in the engagement letter. The
 review can be split in two phases (section 8): phase 1 is claims 1 to 13, phase 2
 claims 14 to 19.
 
 | Component | Path | Lines | Review focus | Phase |
 |---|---|---|---|---|
-| Independent verifier | `verifier/rf_verify.py` | ~1,880 | Every check; fail-closed behaviour; parser strictness; trust-level logic | 1 |
-| Time-stamp verifier | `verifier/rf_timestamp.py`, `verifier/tsa-roots.pem` | ~550 | DER strictness, CMS signed-attribute handling, RFC 3161 section 2.3 certificate rules, chain building to pinned roots | 1 |
-| Ledger core | `core/rf_core.py` | ~2,070 | Entry hashing, anchor creation and verification, downgrade rules, snapshot use, crash consistency, key loading | 1 |
+| Independent verifier | `verifier/rf_verify.py` | ~1,900 | Every check; fail-closed behaviour; parser strictness; trust-level logic | 1 |
+| Time-stamp verifier | `verifier/rf_timestamp.py`, `verifier/tsa-roots.pem` | ~1,040 | DER strictness, CMS signed-attribute handling, RFC 3161 section 2.3 certificate rules, chain building to pinned roots, OCSP responses and CRLs as revocation evidence | 1 |
+| Ledger core | `core/rf_core.py` | ~2,250 | Entry hashing, anchor creation and verification, downgrade rules, snapshot use, crash consistency, key loading | 1 |
 | Merkle tree, consistency proofs | `core/rf_merkle.py`, `core/rf_consistency.py` | ~460 | RFC 9162 conformance (tree head, inclusion and consistency paths) | 1 |
-| Inclusion receipts | `core/rf_receipt.py`, `tools/rf_export_receipt.py` | ~250 | That a receipt proves exactly what the verifier reports | 1 |
-| COSE Receipts (RFC 9942) | `verifier/rf_cose.py`, `core/rf_cose.py`, `tools/rf_cose_roots.py` | ~870 | Deterministic CBOR strictness; that a receipt proves exactly what it claims (root, tree size, leaf, anchor); root signatures only for verified anchors of the current key period | 1 |
-| Sealed keys | `core/rf_keyseal.py` | ~280 | KDF and AEAD use, header binding, parameter bounds, failure modes | 1 |
-| Exporter | `tools/rf_export_evidence.py` | ~220 | Snapshot ordering of anchors versus ledger; the witnessed checkpoint it adds | 1 |
-| Auth store (secondary) | `core/rf_auth.py` | ~290 | Token hashing, transaction atomicity of credential changes and audit entries | 1 |
-| Key rotation | `core/rf_rotation.py`, `tools/rf_rotate_keys.py` | ~720 | Next-key commitments, planned and recovery rotations, replacements of a lost kit and their waiting period, key epochs in the verifier | 2 |
-| External signers | `core/rf_signer.py`, `tools/rf_pkcs11_signer.py` | ~460 | That the node writes nothing a device signed until it has verified the signature; the signer protocol | 2 |
-| Witnessing | `core/rf_checkpoint.py`, `verifier/rf_witness.py` | ~1,410 | C2SP signed notes, checkpoints and cosignatures; the reference witness's state and its consistency checks; the checkpoint verifier | 2 |
-| Published-record check | `tools/rf_buyer_check.py` | ~1,380 | History, pins, proofs, time-stamps, witness checkpoints, lost-kit replacements and freshness of the `rf-node-pins` branch; the quantum posture and `--pq-only` | 2 |
+| Inclusion receipts | `core/rf_receipt.py`, `tools/rf_export_receipt.py` | ~280 | That a receipt proves exactly what the verifier reports | 1 |
+| COSE Receipts (RFC 9942) | `verifier/rf_cose.py`, `core/rf_cose.py`, `tools/rf_cose_roots.py` | ~880 | Deterministic CBOR strictness; that a receipt proves exactly what it claims (root, tree size, leaf, anchor); root signatures only for verified anchors of the current key period | 1 |
+| Sealed keys | `core/rf_keyseal.py` | ~300 | KDF and AEAD use, header binding, parameter bounds, failure modes | 1 |
+| Exporter | `tools/rf_export_evidence.py` | ~270 | Snapshot ordering of anchors versus ledger; the witnessed checkpoint it adds | 1 |
+| Auth store (secondary) | `core/rf_auth.py` | ~310 | Token hashing, transaction atomicity of credential changes and audit entries | 1 |
+| Key rotation | `core/rf_rotation.py`, `tools/rf_rotate_keys.py` | ~730 | Next-key commitments, planned and recovery rotations, replacements of a lost kit and their waiting period, key epochs in the verifier | 2 |
+| External signers | `core/rf_signer.py`, `tools/rf_pkcs11_signer.py` | ~490 | That the node writes nothing a device signed until it has verified the signature; the signer protocol | 2 |
+| Witnessing | `core/rf_checkpoint.py`, `verifier/rf_witness.py` | ~1,730 | C2SP signed notes, checkpoints and cosignatures; the reference witness's state and its consistency checks; the checkpoint verifier | 2 |
+| Published-record check | `tools/rf_buyer_check.py` | ~1,540 | History, pins, proofs, time-stamps, witness checkpoints, lost-kit replacements and freshness of the `rf-node-pins` branch; the quantum posture and `--pq-only` | 2 |
 | Signature suite v6 | `verifier/rf_slhdsa.py`, `core/rf_keys.py` | ~910 | SLH-DSA (FIPS 205) against the standard and NIST's vectors; key roles, files and ids of both suites; the suite transition rules in the verifier | 2 |
 
 Formats: [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md) (`rf.evidence.v1/v2/v3/v4`,
@@ -193,8 +193,9 @@ collusion of every witness a party relies on.
   `tests/test_post_quantum.py`, `tests/test_merkle_receipts.py`,
   `tests/test_key_sealing.py`, `tests/test_transaction_consistency.py`,
   `tests/test_key_rotation.py`, `tests/test_external_signer.py`,
-  `tests/test_witness.py` and `tests/test_rf_buyer_check.py`, and the C2SP test
-  vectors in `tests/data/c2sp/`, written with the Go reference implementations.
+  `tests/test_witness.py`, `tests/test_suite_v6.py` and `tests/test_rf_buyer_check.py`,
+  the C2SP test vectors in `tests/data/c2sp/`, written with the Go reference
+  implementations, and NIST's SLH-DSA vectors in `tests/data/slh-dsa/`.
 - Seven coverage-guided fuzz targets (`fuzz/`): the verifier's three document parsers,
   the time-stamp verifier, the OCSP responses and CRLs it accepts as revocation
   evidence, the two Merkle implementations against each other, and the reference

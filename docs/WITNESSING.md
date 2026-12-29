@@ -82,8 +82,9 @@ ML-DSA-44 cosignatures are checked in these ways:
    - **The public witness network.** Print the request with
      `python tools/rf_checkpoint.py --data-dir ~/rightsframes-data request --contact WHERE`
      and email it yourself, from your own address, to the address it names. The
-     maintainers may ignore requests sent by AI agents. The network is experimental:
-     it runs testing and staging lists, and logs join the staging list.
+     maintainers may ignore requests sent by AI agents. The network publishes the
+     contact in its log list, so name one that may be public. The network is
+     experimental: it runs testing and staging lists, and logs join the staging list.
    - **A witness you or a counterparty run** (see below). The strongest witness for a
      buyer is one the buyer runs, or one run by someone the buyer trusts, such as
      their auditor.
@@ -108,6 +109,10 @@ ML-DSA-44 cosignatures are checked in these ways:
    `rf-node-pins` when the quorum is met. When too few witnesses cosign, the day is
    still anchored, pinned and published. The run exits 4 and posts a notification,
    and the next run asks again with a proof covering both days.
+
+   Only this run asks the witnesses. The seals of recorded agent runs
+   (`rf-daily anchor`) do not, however many there are: the request promises at most 24
+   checkpoints a day, and the next daily run's checkpoint covers their anchors too.
 
    A witness added before it configured your log does not raise that alarm. Until the
    quorum is met for the first time, a run where every witness that did not cosign

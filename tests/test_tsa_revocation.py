@@ -589,8 +589,8 @@ def test_later_runs_fill_in_evidence_for_recent_published_tokens(services, tmp_p
     by_seq = _read_pins(pins)
     published = tmp_path / 'published'
     published.mkdir()
-    # Token 1: eight days old, too old for evidence. Token 2: an hour old, no evidence
-    # yet (the responder was down). Token 3: already has published evidence.
+    # Token 1: eight days old, so evidence made now comes too late for it. Token 2: an hour
+    # old, no evidence yet (the responder was down). Token 3: already has published evidence.
     for seq, age in ((1, dt.timedelta(days=8)), (2, dt.timedelta(hours=1)), (3, dt.timedelta(hours=1))):
         digest = bytes.fromhex(by_seq[seq]['anchor_hash'])
         (published / f'{seq:08d}-127.0.0.1.tst').write_bytes(service.tsa.token(digest, gen_time=now() - age))
@@ -599,7 +599,27 @@ def test_later_runs_fill_in_evidence_for_recent_published_tokens(services, tmp_p
                   have_evidence=['00000003-127.0.0.1.ocsp'])
     assert result['tokens'] == [] and [e[0] for e in result['evidence']] == ['00000002-127.0.0.1.ocsp']
     assert sorted(p.name for p in (tmp_path / 'evidence').iterdir()) == ['00000002-127.0.0.1.ocsp']
-    assert sum(1 for how, name in service.log if name == 'ocsp') == 1
+    assert result['evidence_missing'] == []   # no later run could find any for token 1
+    assert len(service.log) == len(set(service.log)), 'one answer serves both tokens'
+
+
+def test_a_weekly_crl_reaches_every_token_made_before_it(services, tmp_path, monkeypatch):
+    """DigiCert renews the CRL that is its evidence on Wednesdays. The first run after that
+    fetches it once for the whole week, up to a token that is 7 days old by then."""
+    service = services(ocsp=False)
+    issued = service.tsa.crl(this_update=now() - dt.timedelta(hours=17))
+    monkeypatch.setattr(service.tsa, 'crl', lambda: issued)
+    published = tmp_path / 'published'
+    published.mkdir()
+    pins = _pins(tmp_path, range(1, 41))
+    for seq, pin in _read_pins(pins).items():
+        made = now() - dt.timedelta(days=7, minutes=1) + dt.timedelta(hours=4) * (seq - 1)
+        (published / f'{seq:08d}-127.0.0.1.tst').write_bytes(
+            service.tsa.token(bytes.fromhex(pin['anchor_hash']), gen_time=made))
+    result = _run(service, tmp_path, pins=pins, have=[p.name for p in published.iterdir()], published_dir=published)
+    assert sorted(e[0] for e in result['evidence']) == [f'{seq:08d}-127.0.0.1.crl' for seq in range(1, 39)]
+    assert [name[:8] for name, _ in result['evidence_missing']] == ['00000040', '00000039']   # newer than the CRL
+    assert service.log == [('GET', 'crl')]
 
 
 def test_a_published_token_that_does_not_verify_is_reported(services, tmp_path):

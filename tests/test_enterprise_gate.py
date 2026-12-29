@@ -42,6 +42,7 @@ def evaluate(checkout):
     repo, env, _ = checkout
     run = subprocess.run([sys.executable, '-m', 'enterprise.control_plane.cli', 'evaluate'],
                          cwd=repo, env=env, capture_output=True, text=True, timeout=30)
+    print(run.stderr)  # pytest shows it when the test fails: which of the gate's own tests did
     return run.returncode, json.loads(run.stdout)
 
 

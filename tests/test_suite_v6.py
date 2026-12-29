@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -661,9 +662,24 @@ def test_the_demo_with_suite_v6(capsys):
     assert report['passed'] is True and report['signature_suite'] == 'v6'
     checks = {item['check']: item for item in report['results']}
     assert len(checks) == 20
+    page = (ROOT / 'site' / 'index.html').read_text(encoding='utf-8')
+    assert f'It checks {len(checks)} expectations' in page, 'site/index.html names another number'
     assert 'SLH-DSA signature invalid at anchor 1' in checks[
         'SLH-DSA backstop: stolen Ed25519 + ML-DSA-87 keys, re-sign anchors, key pins only']['outcome']
     assert checks['downgrade: strip SLH-DSA signatures, re-sign Ed25519 + ML-DSA-87, key pins only'][
         'outcome'].startswith('REJECTED')
     assert 'SLH-DSA signature invalid' in checks[
         'receipt: Ed25519 + ML-DSA-87 forger re-roots Merkle tree, re-signs both, key pins only']['outcome']
+
+
+def test_the_two_verifier_files_the_website_names_check_a_ledger_alone(fresh, tmp_path):
+    """site/index.html: checking a ledger takes rf_verify.py and rf_slhdsa.py, nothing else."""
+    for name in ('rf_verify.py', 'rf_slhdsa.py'):
+        shutil.copy(ROOT / 'verifier' / name, tmp_path / name)
+    newest = fresh['a4']
+    result = subprocess.run(
+        [sys.executable, '-I', str(tmp_path / 'rf_verify.py'), str(fresh['bundle']), '--require-slh-dsa',
+         '--pin-anchor', f"{newest['seq']}:{newest['anchor_hash']}"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'anchor_pinned' in result.stdout

@@ -386,6 +386,14 @@
             "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
           },
           {
+            "location": "tools/rf_oversight.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey"
+          },
+          {
+            "location": "tools/rf_oversight.py",
+            "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
+          },
+          {
             "location": "tools/rf_pkcs11_signer.py",
             "symbol": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey"
           },
@@ -808,6 +816,10 @@
           {
             "location": "core/rf_signer.py",
             "symbol": "os.urandom"
+          },
+          {
+            "location": "tools/rf_oversight.py",
+            "symbol": "secrets.token_bytes"
           },
           {
             "location": "tools/rf_pkcs11_signer.py",
@@ -1233,10 +1245,6 @@
             "symbol": "sha256sum"
           },
           {
-            "location": "termux/rf-oversight.sh",
-            "symbol": "sha256sum"
-          },
-          {
             "location": "tools/provenance/cross_env_verify.ps1",
             "symbol": "Get-FileHash -Algorithm SHA256"
           },
@@ -1282,6 +1290,14 @@
           },
           {
             "location": "tools/rf_independent_evidence_audit.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "tools/rf_oversight.py",
+            "symbol": "hashlib.file_digest('sha256')"
+          },
+          {
+            "location": "tools/rf_oversight.py",
             "symbol": "hashlib.sha256"
           },
           {
@@ -1742,5 +1758,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:32d731f3-0e92-8df9-aacc-ade43f46a8b4"
+  "serialNumber": "urn:uuid:b54582ae-8bae-88a7-8b8f-7a2457978b00"
 }

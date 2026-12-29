@@ -1,0 +1,16 @@
+{
+  // The Worker of rightsframes.online. To publish a change of worker.mjs, in this folder:
+  //   npx wrangler@4.176.0 login --device     (opens a page at Cloudflare; approve there)
+  //   npx wrangler@4.176.0 deploy
+  //   npx wrangler@4.176.0 logout
+  // The pages need no publishing: the Worker takes them from `main` by itself.
+  "name": "rf-site",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "rules": [{ "type": "Text", "globs": ["**/*.xml"], "fallthrough": true }],
+  "kv_namespaces": [{ "binding": "PAGES" }],
+  "version_metadata": { "binding": "VERSION" },
+  "triggers": { "crons": ["*/15 * * * *"] }
+}
