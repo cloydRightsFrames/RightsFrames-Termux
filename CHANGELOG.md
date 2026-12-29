@@ -23,7 +23,17 @@ every release is an annotated tag built, reproduced and attested by
   branch of the repository, so the check needs a clone. It said only "not a git checkout"; now it
   gives the command that gets one.
 
+- **The SHA-256 of a signed declaration no longer gives its answers away**
+  (`legal/sign_declaration.py`). The copy is a public form with a few short answers, so anyone with
+  its SHA-256 could have tried places, for example, until one fits. A random number in the copy now
+  prevents that. The one signed on 29 December 2026 has none, so its SHA-256 stays in the ledger and
+  is not published.
+- **Signing the declaration no longer takes Enter for a "no"** (`legal/sign_declaration.py`). Each
+  question wants a typed answer now and comes again without one.
+
 ### Changed
+- **The ownership declaration is signed for everything up to v0.8.0**, on 29 December 2026
+  (`docs/IP-OWNERSHIP.md`, `legal/README.md`).
 - **The node's backup has been restored from Google Drive for the first time.** Right after the
   release of v0.8.0, `rf-all` fetched the newest one from there and restored it, as a test.
   [docs/VALIDATION.md](docs/VALIDATION.md) no longer lists that as open.

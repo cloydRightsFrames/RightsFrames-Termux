@@ -6,7 +6,8 @@ the signature. Nothing is signed, written or recorded unless that name is typed 
 
 The signed copy stays out of the repository, in ~/.rightsframes/legal, where every backup takes it
 along (rf backup). Its SHA-256, and nothing of its text, goes into the ledger: the next anchor
-signs it, and outside authorities time-stamp that anchor.
+signs it, and outside authorities time-stamp that anchor. The text is public but for a few short
+answers, so a random number in the copy keeps them from being guessed with the help of its SHA-256.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import datetime as dt
 import hashlib
 import os
 import re
+import secrets
 import subprocess
 import sys
 import textwrap
@@ -23,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FORM = ROOT / 'legal' / 'OWNERSHIP-DECLARATION.md'
 SIGNED = Path(os.environ.get('RF_STATE_DIR') or Path.home() / '.rightsframes') / 'legal'
 RULE = '\n---\n'
+NONE = ('n', 'no', 'none')
 
 
 class Unsigned(Exception):
@@ -47,9 +50,13 @@ def fill(form: str, old: str, new: str) -> str:
     return form.replace(old, new)
 
 
-def answer(question: str) -> str:
-    print()
-    return ' '.join(input(question).split())
+def answer(question: str, needed: bool = True) -> str:
+    """What is typed. Enter alone answers nothing in a legal paper, so the question comes again."""
+    while True:
+        print()
+        typed = ' '.join(input(question).split())
+        if typed or not needed:
+            return typed
 
 
 def complete(form: str) -> str:
@@ -59,22 +66,20 @@ def complete(form: str) -> str:
         raise Unsigned(f'{FORM.name} names no signer')
     name = match[1].strip()
     claims = answer('Does an employer, client, school or anyone else have a claim to RightsFrames?\n'
-                    'Press Enter for NO, or type who and why: ')
-    if claims.lower() in ('', 'n', 'no', 'none'):
+                    'Type no, or who and why: ')
+    if claims.lower() in NONE:
         form = fill(form, '- [ ] No employer,', '- [x] No employer,')
     else:
         form = fill(form, '- [ ] Exceptions, with details: ' + '_' * 46, f'- [x] Exceptions, with details: {claims}')
     tools = answer('Did AI tools other than Claude Code and Copilot Autofix write code or text in it\n'
-                   '(ChatGPT, Codex, Gemini, Qwen and the like)? Press Enter for NONE, or type which: ')
-    if tools.lower() in ('', 'n', 'no', 'none'):
+                   '(ChatGPT, Codex, Gemini, Qwen and the like)? Type none, or which ones: ')
+    if tools.lower() in NONE:
         form = fill(form, '- [ ] None.', '- [x] None.')
     else:
         form = fill(form, '- [ ] These: ' + '_' * 46, f'- [x] These: {tools}')
     place = answer('Where are you now (city and state)? ')
-    if not place:
-        raise Unsigned('a declaration needs its place')
     typed = answer('If all of it is true, sign it: type your full name as it stands above.\n'
-                   'Anything else signs nothing: ')
+                   'Anything else signs nothing: ', needed=False)
     if typed.casefold() != name.casefold():
         raise Unsigned('the name was not typed')
     now = dt.datetime.now().astimezone()
@@ -82,7 +87,8 @@ def complete(form: str) -> str:
     return fill(form, 'Date: ' + '_' * 20 + '  Place: ' + '_' * 20,
                 f'Date: {now:%Y-%m-%d}  Place: {place}\n\n'
                 f'Signed electronically: the signer read this text on a terminal and typed the name above '
-                f'as the signature, at {now.isoformat(timespec="seconds")}.')
+                f'as the signature, at {now.isoformat(timespec="seconds")}. Random number, so that this '
+                f"copy's SHA-256 gives nothing in it away: {secrets.token_hex(16)}")
 
 
 def record(covers: str, digest: str, commit: str) -> int | None:
