@@ -16,9 +16,13 @@ Do not query revocation services when verifying.
   of time and serve them for days, so the response fetched right after a token can have
   a `producedAt` before its `genTime` and must be refused (it says nothing about the
   certificate at that time). Retrying is therefore the normal path, not a fallback:
-  every run copies the newest published tokens without evidence out of the branch and
-  asks again for each one still within the 7-day window
-  (`rf_timestamp_anchor.py --published-dir`, `--have-evidence-file`).
+  every run copies the tokens published in the last 15 days without evidence out of the
+  branch and looks for evidence again (`rf_timestamp_anchor.py --published-dir`,
+  `--have-evidence-file`), asking each address once for all of them.
+- **Looking for longer than 7 days (rf-daily 1.6.0).** Evidence must date from within 7
+  days of its token, but may be fetched later. In practice DigiCert's evidence is always
+  its CRL, issued once a week, so a daily run could first see the one that covers a token
+  when that token was a few minutes too old to be looked at. Runs now look for 14 days.
 - **`thisUpdate`, not `producedAt`, must follow `genTime`.** The design below bounds
   `producedAt`. But an OCSP status is known correct as of `thisUpdate` (RFC 6960
   section 2.4), and a responder can sign a new response (`producedAt`) from status it
@@ -41,9 +45,8 @@ Do not query revocation services when verifying.
   those hashes identify the certificate, they do not authenticate anything, and the
   response's signature must be SHA-256 or stronger.
 - **CRLs are not deduplicated.** A CRL fallback is published per token, as
-  `revocation/<seq>-<host>.crl`. Both configured TSAs answer OCSP, so CRLs are rare, and
-  their TSA CAs' CRLs are small; `crl/<sha256>.crl` with references can follow if that
-  changes.
+  `revocation/<seq>-<host>.crl`. The configured TSAs' CRLs are under 1 KB, and git stores
+  the same file once; `crl/<sha256>.crl` with references can follow if that changes.
 - **Stricter than the design.** A CRL whose issuing distribution point names a
   distribution point covers only certificates that name it (RFC 5280 section 6.3.3), so
   a partition for other certificates is refused, as is a delta CRL however its indicator

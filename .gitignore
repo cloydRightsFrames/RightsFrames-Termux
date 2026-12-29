@@ -1,6 +1,7 @@
 # RightsFrames enterprise verifier evidence
 .rightsframes-enterprise/
 __pycache__/
+.wrangler/
 *.py[cod]
 .pytest_cache/
 .venv/

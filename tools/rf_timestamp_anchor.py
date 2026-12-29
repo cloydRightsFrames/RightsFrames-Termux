@@ -28,7 +28,8 @@ kept only once the independent verifier accepts it for that token, as
 and within 7 days of it, and a responder that pre-generates answers may hand out one
 older than a token just made, so --published-dir (published tokens) and
 --have-evidence-file (published evidence names) let later runs fill in evidence for
-recent tokens that have none. Missing evidence never fails a run: the token is kept.
+recent tokens that have none. A later run asks each address once, however many tokens
+wait for the answer. Missing evidence never fails a run: the token is kept.
 A token whose evidence shows its certificate was revoked at or before the token's time
 is not written at all, and is reported as REVOKED (a published one cannot be withdrawn,
 so it is reported for the owner to act on).
@@ -61,9 +62,10 @@ EVIDENCE_NAME = re.compile(r'^(\d{8})-([a-z0-9.-]+)\.(ocsp|crl)\Z')
 OID_SHA256 = '2.16.840.1.101.3.4.2.1'
 MAX_PINS = 30
 TIMEOUT = 20
-# Published tokens a run looks at for missing evidence, newest first. A day's anchor has
-# two tokens, so this covers the 7-day window with room for days a responder was down.
-MAX_BACKFILL = 24
+# How far back a run looks for published tokens without evidence. Evidence dates from at
+# most 7 days after its token, but may be fetched later than that: DigiCert's CRL comes out
+# once a week, so the one that covers a token of last Thursday can be six days old by now.
+LOOK_BACK = dt.timedelta(days=14)
 
 
 def _load(name: str, rel: str):
@@ -219,16 +221,30 @@ def _locations(leaf) -> tuple[list[str], list[str]]:
 
 
 def fetch_revocation(token: bytes, digest: bytes, roots, verifier, opener=None,
-                     timeout: float = TIMEOUT) -> tuple[str, bytes, dict]:
+                     timeout: float = TIMEOUT, answers: dict | None = None) -> tuple[str, bytes, dict]:
     """Fetch revocation evidence for a verified token's TSA certificate and verify it with
     the independent verifier. Returns (kind 'ocsp' or 'crl', DER, verification) or raises
-    ValueError naming every attempt that failed."""
+    ValueError naming every attempt that failed. An answer is about the certificate, not
+    the token, so `answers` lets one serve every token made before it was fetched."""
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.x509 import ocsp
 
     leaf, issuer = verifier.signer_certificates(token, digest, roots)
     ocsp_urls, crl_urls = _locations(leaf)
     tried: list[str] = []
+    answers = {} if answers is None else answers
+
+    def get(url: str, limit: int, **how) -> bytes:
+        key = (url, *sorted(how.items()))
+        if key not in answers:
+            try:
+                answers[key] = _get(url, opener, timeout, limit, **how)
+            except ValueError as exc:
+                answers[key] = str(exc)
+        if isinstance(answers[key], str):
+            raise ValueError(answers[key])
+        return answers[key]
+
     # RFC 9919 (July 2026, obsoleting RFC 5019) has clients hash the CertID with SHA-256.
     # No SHA-1 fallback: a responder that cannot answer it leaves the CRL, which is
     # evidence of the same standing.
@@ -239,11 +255,11 @@ def fetch_revocation(token: bytes, digest: bytes, roots, verifier, opener=None,
         for how in ('POST', 'GET'):
             try:
                 if how == 'POST':
-                    answer = _get(url, opener, timeout, verifier.MAX_OCSP_BYTES, data=request,
-                                  content_type='application/ocsp-request', accept='application/ocsp-response')
+                    answer = get(url, verifier.MAX_OCSP_BYTES, data=request,
+                                 content_type='application/ocsp-request', accept='application/ocsp-response')
                 else:
-                    answer = _get(url, opener, timeout, verifier.MAX_OCSP_BYTES,
-                                  accept='application/ocsp-response', suffix=encoded)
+                    answer = get(url, verifier.MAX_OCSP_BYTES, accept='application/ocsp-response',
+                                 suffix=encoded)
                 return 'ocsp', answer, verifier.verify_token(token, digest, roots, ocsp=answer)
             except verifier.RevokedError:
                 raise  # signed evidence that the token is worthless: nothing to retry
@@ -251,7 +267,7 @@ def fetch_revocation(token: bytes, digest: bytes, roots, verifier, opener=None,
                 tried.append(f'OCSP {how} {tsa_host(url)}: {exc}')
     for url in crl_urls:
         try:
-            answer = _get(url, opener, timeout, verifier.MAX_CRL_BYTES, accept='application/pkix-crl')
+            answer = get(url, verifier.MAX_CRL_BYTES, accept='application/pkix-crl')
             return 'crl', answer, verifier.verify_token(token, digest, roots, crl=answer)
         except verifier.RevokedError:
             raise
@@ -263,14 +279,14 @@ def fetch_revocation(token: bytes, digest: bytes, roots, verifier, opener=None,
 
 
 def _keep_evidence(name: str, token: bytes, digest: bytes, roots, verifier, evidence_dir: Path,
-                   result: dict, opener, timeout: float) -> bool:
+                   result: dict, opener, timeout: float, answers: dict | None = None) -> bool:
     """Fetch, verify and write one token's revocation evidence; record what happened.
 
     Returns False only when signed evidence shows the token's certificate was revoked at
     or before the token's time (the token is worthless); missing evidence, whatever the
     reason, returns True and never stops the run."""
     try:
-        kind, data, verified = fetch_revocation(token, digest, roots, verifier, opener, timeout)
+        kind, data, verified = fetch_revocation(token, digest, roots, verifier, opener, timeout, answers)
     except verifier.RevokedError as exc:
         result['revoked'].append((name, str(exc)))
         return False
@@ -350,8 +366,8 @@ def _backfill_evidence(published_dir: Path, pins, roots, verifier, evidence_dir:
                        result: dict, opener, timeout: float, now: dt.datetime) -> None:
     """Evidence for published tokens that have none and are recent enough to get it."""
     by_seq = {p['seq']: p for p in pins}
-    names = sorted((p.name for p in published_dir.glob('*.tst') if TOKEN_NAME.match(p.name)), reverse=True)
-    for name in names[:MAX_BACKFILL]:
+    answers: dict = {}
+    for name in sorted((p.name for p in published_dir.glob('*.tst') if TOKEN_NAME.match(p.name)), reverse=True):
         if any(other in have for other in evidence_names(name)):
             continue
         pin = by_seq.get(int(TOKEN_NAME.match(name).group(1)))
@@ -364,9 +380,11 @@ def _backfill_evidence(published_dir: Path, pins, roots, verifier, evidence_dir:
         except verifier.TimestampError as exc:
             result['evidence_missing'].append((name, f'published token does not verify: {exc}'))
             continue
-        if now - gen_time > verifier.REVOCATION_WINDOW:
-            continue  # too old for evidence that must be at most 7 days after the token
-        _keep_evidence(name, token, digest, roots, verifier, evidence_dir, result, opener, timeout)
+        if now - gen_time > LOOK_BACK:
+            continue
+        if now - gen_time > verifier.REVOCATION_WINDOW:  # its last chance: no later run may do better
+            result = {**result, 'evidence_missing': []}
+        _keep_evidence(name, token, digest, roots, verifier, evidence_dir, result, opener, timeout, answers)
 
 
 def main(argv=None) -> int:

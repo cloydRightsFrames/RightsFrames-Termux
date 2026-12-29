@@ -16,6 +16,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,7 @@ SCRIPT = ROOT / 'termux' / 'rf-daily.sh'
 GITHUB_URL = 'https://github.com/cloydRightsFrames/RightsFrames-Termux.git'
 BRANCH = 'rf-node-pins'
 TAG = '# RightsFrames-Termux rf-daily'
+CATCH_UP_TAG = f'{TAG} catch-up'
 BASH = shutil.which('bash')
 pytestmark = pytest.mark.skipif(
     sys.platform not in ('linux', 'android') or BASH is None or shutil.which('git') is None,
@@ -49,6 +51,10 @@ rf_core.create_anchor()
 """
 
 
+def stamp(hours_ago: float) -> str:
+    return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours_ago)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
 class Phone:
     def __init__(self, tmp: Path, pq: bool = False):
         self.tmp = tmp
@@ -63,6 +69,7 @@ class Phone:
         self.daily = self.home / '.rightsframes' / 'daily'
         self.notes = tmp / 'notifications.log'
         self.crontab = tmp / 'crontab.txt'
+        self.wake_log = tmp / 'wake-lock.log'
         for path in (self.home, self.stubs, self.prefix / 'bin'):
             path.mkdir(parents=True)
         self.data.mkdir(mode=0o700)
@@ -92,6 +99,7 @@ else
   exit 2
 fi
 """)
+        self.stub('termux-wake-lock', f'echo lock >> {self.wake_log}\n')  # never this machine's own
         self.stub('pgrep', 'exit 1\n')
         self.stub('sv-enable', f'echo "sv-enable $*" >> {self.tmp / "sv.log"}\n')
 
@@ -185,6 +193,16 @@ fi
 
     def status(self) -> dict:
         return json.loads((self.daily / 'last-run.json').read_text())
+
+    def last_run(self, hours_ago: float, **values) -> None:
+        """Make the last daily run one that ended then, and in this way."""
+        path = self.daily / 'last-run.json'
+        status = self.status() if path.exists() else {'result': 'ok', 'published_commit': 'c' * 40, 'anchor_seq': 1}
+        self.daily.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({**status, **values, 'finished_at': stamp(hours_ago)}, indent=2, sort_keys=True) + '\n')
+
+    def wake_locks(self) -> int:
+        return len(self.wake_log.read_text().splitlines()) if self.wake_log.exists() else 0
 
     def notifications(self) -> str:
         return self.notes.read_text() if self.notes.exists() else ''
@@ -369,6 +387,222 @@ def test_a_failing_attestation_check_is_reported_but_the_day_is_still_anchored(p
         assert FAKE_AWS not in text
 
 
+def test_anchor_mode_publishes_without_standing_in_for_the_daily_run(phone):
+    first = phone.run('anchor')
+    assert first.returncode == 0, first.out
+    assert phone.published() == phone.pins.read_bytes() and 'left to the daily run' in first.out
+    assert not (phone.daily / 'last-run.json').exists() and 'node.attestation' not in phone.entry_types()
+    status = json.loads((phone.daily / 'last-anchor.json').read_text())
+    assert status['result'] == 'ok' and status['anchor_seq'] == 2 and status['published_commit'] == phone.tip()
+    assert status['attestation'] is None
+    # The daily run's failure stays on the screen until a daily run succeeds.
+    assert phone.run(RF_KEY_PASSPHRASE_FILE=str(phone.tmp / 'nowhere')).returncode == 1
+    daily, shown = phone.status(), phone.notifications()
+    assert daily['result'] == 'error' and 'is not readable' in shown
+    assert phone.run('anchor').returncode == 0
+    assert phone.run('anchor', RF_KEY_PASSPHRASE_FILE=str(phone.tmp / 'nowhere')).returncode == 1
+    assert phone.status() == daily and phone.notifications() == shown
+    assert phone.run().returncode == 0 and phone.status()['result'] == 'ok'
+
+
+def test_a_run_waits_for_the_one_before_it(phone):
+    phone.daily.mkdir(parents=True)
+    env = {**phone.env, 'SCRIPT': str(SCRIPT), 'LOCK': str(phone.daily / 'lock')}
+    both = subprocess.run([BASH, '-c', 'flock "$LOCK" sleep 2 & sleep 0.5; "$BASH" "$SCRIPT" anchor'], env=env,
+                          text=True, capture_output=True, timeout=300)
+    assert both.returncode == 0 and 'another rf-daily is running; waiting' in both.stdout, both.stdout + both.stderr
+    assert phone.published() == phone.pins.read_bytes()
+
+
+# ------------------------------------------------ nights the phone sleeps through ---
+
+def test_a_night_the_phone_slept_through_is_made_up_once(phone):
+    assert phone.run().returncode == 0
+    assert phone.pin_seqs() == [1, 2]
+    # Twice an hour cron asks. On a day that has its run, that does nothing and says nothing.
+    quiet = phone.run('catch-up')
+    assert (quiet.returncode, quiet.out) == (0, '')
+    assert phone.pin_seqs() == [1, 2]
+
+    phone.last_run(hours_ago=27)
+    proc = phone.run('catch-up')
+    assert proc.returncode == 0, proc.out
+    assert 'the last run ended at' in proc.out and 'making up for it now' in proc.out
+    assert phone.pin_seqs() == [1, 2, 3]
+    assert phone.published() == phone.pins.read_bytes()
+    assert phone.status()['result'] == 'ok' and phone.status()['anchor_seq'] == 3
+    assert phone.entry_types().count('node.attestation') == 2, 'the whole daily run, attestation included'
+    assert phone.run('catch-up').out == '' and phone.pin_seqs() == [1, 2, 3]
+
+
+@pytest.mark.parametrize('hours, last, due', [
+    (23.9, {}, False),   # tonight's own run is still to come
+    (24.2, {}, True),
+    # An alarm about a day that was published: the next night looks again.
+    (12, {'result': 'attention'}, False),
+    # No anchor went out, whatever the reason: again after two hours, not at once.
+    (1.9, {'result': 'attention', 'published_commit': None, 'anchor_seq': None}, False),
+    (2.1, {'result': 'attention', 'published_commit': None, 'anchor_seq': None}, True),
+    (1.9, {'result': 'error', 'published_commit': None, 'anchor_seq': None}, False),
+    (2.1, {'result': 'error', 'published_commit': None, 'anchor_seq': None}, True),
+    (1.9, {'result': 'not_pushed', 'published_commit': None}, False),
+    (2.1, {'result': 'not_pushed', 'published_commit': None}, True),
+])
+def test_catch_up_runs_the_day_only_when_it_is_overdue(phone, hours, last, due):
+    phone.last_run(hours, **last)
+    # Without a ledger a run stops as soon as it has started, which is all this looks at.
+    proc = phone.run('catch-up', RF_DATA_DIR=str(phone.tmp / 'nowhere'))
+    assert ('── RightsFrames daily' in proc.out) is due, proc.out
+    assert proc.returncode == (1 if due else 0)
+    if due:
+        assert '--alert-once' in phone.notifications(), 'failing every two hours makes one sound, not twelve a day'
+
+
+def test_an_anchor_that_could_not_be_pushed_is_published_once_the_phone_is_online(phone):
+    assert phone.run().returncode == 0
+    away = phone.tmp / 'unreachable'
+    phone.bare.rename(away)
+    assert phone.run().returncode == 5
+    assert phone.pin_seqs() == [1, 2, 3]
+    attested = {key: phone.status()[key] for key in ('attestation', 'attestation_entry')}
+    assert all(attested.values())
+    phone.last_run(hours_ago=5)
+    proc = phone.run('catch-up')
+    assert (proc.returncode, proc.out) == (0, ''), 'still offline: nothing to try'
+
+    away.rename(phone.bare)
+    proc = phone.run('catch-up')
+    assert proc.returncode == 0, proc.out
+    assert 'did not publish its anchor: publishing it now' in proc.out
+    assert phone.pin_seqs() == [1, 2, 3] and phone.published() == phone.pins.read_bytes()
+    assert phone.entry_types().count('node.attestation') == 2, 'one for each day, none for the second try'
+    status = phone.status()
+    assert (status['result'], status['anchor_seq'], status['published_commit']) == ('ok', 3, phone.tip())
+    assert {key: status[key] for key in attested} == attested
+    assert phone.github('log', '-1', '--format=%s', BRANCH).stdout.decode().strip() == 'pins: node anchor #3'
+
+
+def test_a_push_that_github_refuses_is_repeated_without_a_new_anchor(phone):
+    # An expired token: GitHub answers, and takes nothing. The day also had a failing check.
+    hook = phone.bare / 'hooks' / 'pre-receive'
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text('#!/bin/sh\nexit 1\n')
+    hook.chmod(0o755)
+    assert phone.run().returncode == 5
+    alarm = 'attest: ports 8765 open · tailnet'
+    phone.last_run(hours_ago=3, attention=[alarm, 'pins not pushed to GitHub; the next run retries'])
+    for _ in range(2):
+        proc = phone.run('catch-up')
+        assert proc.returncode == 5 and '#2 over' in proc.out, proc.out
+        assert phone.pin_seqs() == [1, 2] and phone.entry_types().count('node.attestation') == 1
+        assert phone.run('catch-up').out == '', 'not again within two hours'
+        phone.last_run(hours_ago=3)
+    hook.unlink()
+    proc = phone.run('catch-up')
+    assert proc.returncode == 4 and phone.published() == phone.pins.read_bytes(), proc.out
+    assert phone.status()['attention'] == [alarm], 'the day is out, its alarm stays'
+    assert phone.run('catch-up').out == ''
+
+
+def test_the_first_run_is_the_timers_or_yours(phone):
+    proc = phone.run('catch-up')
+    assert (proc.returncode, proc.out) == (0, '')
+    assert phone.tip() is None
+
+
+def test_a_run_android_stopped_is_made_up_and_named(phone):
+    # As a phone left it on 2026-12-24: the run began when it woke at 6:20, and no more.
+    phone.last_run(hours_ago=30)
+    log = (f'{stamp(30.1)} START rf-daily 1.5.0 data=x\n{stamp(30)} END rc=0 result=ok seq=1\n'
+           '%s START rf-daily 1.5.0 data=x\n  check: trust_level: anchor_pinned\n')
+    (phone.daily / 'rf-daily.log').write_text(log % stamp(1.9))
+    assert phone.run('catch-up').out == '', 'if every run is stopped, not every half hour one more'
+    began = stamp(2.1)
+    (phone.daily / 'rf-daily.log').write_text(log % began)
+    proc = phone.run('catch-up')
+    assert proc.returncode == 0, proc.out
+    assert f'the run that started at {began} never ended' in proc.out
+    assert phone.pin_seqs() == [1, 2]
+    phone.last_run(hours_ago=30)
+    assert 'never ended' not in phone.run('catch-up').out
+
+
+def together(phone, first: str, then: str) -> str:
+    """Start one run, and others while it is at work; what cron.out and the terminal got."""
+    running, cron_out = phone.tmp / 'running', phone.daily / 'cron.out'
+    phone.stub('termux-wake-lock', f'touch {running}; sleep 1\n')
+    phone.daily.mkdir(parents=True, exist_ok=True)
+    script = f'''rf() {{ "$BASH" {SCRIPT} "$@"; }}; cron() {{ rf "$@" >>{cron_out} 2>&1; }}
+{first} & until [ -e {running} ]; do sleep 0.02; done; {then}; wait'''
+    proc = subprocess.run([BASH, '-c', script], text=True, capture_output=True, timeout=300, cwd=phone.tmp, env=phone.env)
+    return (cron_out.read_text() if cron_out.exists() else '') + proc.stdout + proc.stderr
+
+
+def test_a_phone_that_wakes_up_makes_one_run_of_all_the_timers_it_missed(phone):
+    # Cron then starts the daily run and every catch-up it missed at once.
+    phone.last_run(hours_ago=26.4)
+    out = together(phone, 'cron catch-up', 'cron & for i in 1 2 3; do cron catch-up & done')
+    assert out.count('── RightsFrames daily') == 1, out
+    assert 'the other run has published the day: nothing left to do' in out
+    assert phone.pin_seqs() == [1, 2] and phone.published() == phone.pins.read_bytes()
+
+
+def test_a_run_you_ask_for_is_made_even_right_after_the_timers(phone):
+    # As rf-kit does to publish a key rotation: the anchor it needs may be newer than the timer's.
+    phone.last_run(hours_ago=26.4)
+    out = together(phone, 'cron catch-up', 'rf | cat')
+    assert 'another rf-daily is running; waiting' in out and 'nothing left to do' not in out, out
+    assert phone.pin_seqs() == [1, 2, 3] and phone.published() == phone.pins.read_bytes()
+
+
+def test_the_timers_run_does_the_day_even_right_after_a_seal(phone):
+    assert phone.run().returncode == 0
+    out = together(phone, 'rf anchor', 'cron')
+    assert 'another rf-daily is running; waiting' in out and 'nothing left to do' not in out, out
+    assert phone.pin_seqs() == [1, 2, 3, 4]
+    assert phone.entry_types().count('node.attestation') == 2
+
+
+def test_catch_up_leaves_a_run_that_is_under_way_alone(phone):
+    import fcntl  # not on Windows, where this file is read and skipped
+
+    phone.last_run(hours_ago=27)
+    with (phone.daily / 'lock').open('w') as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        started = time.monotonic()
+        proc = phone.run('catch-up')
+    assert (proc.returncode, proc.out) == (0, '')
+    assert time.monotonic() - started < 30, 'it does not wait for the lock'
+    assert phone.tip() is None and not phone.pins.exists()
+
+
+def test_a_run_keeps_the_phone_awake_and_a_new_crond_gets_the_lock_again(phone):
+    assert phone.run().returncode == 0
+    assert phone.wake_locks() == 1
+    assert phone.run('anchor', RF_DAILY_WAKE_LOCK='off').returncode == 0
+    assert phone.wake_locks() == 1
+    assert phone.run('status').returncode == 0
+    assert phone.wake_locks() == 1
+
+    # Android stopped Termux and you opened it again: a new crond, and the lock is gone.
+    phone.stub('pgrep', f'echo {os.getpid()}\n')
+    for _ in range(2):  # but a lock you released yourself is not taken back every half hour
+        assert phone.run('catch-up').out == ''
+        assert phone.wake_locks() == 2
+    phone.stub('pgrep', f'echo {os.getppid()}\n')
+    assert phone.run('catch-up', RF_DAILY_WAKE_LOCK='off').out == '' and phone.wake_locks() == 2
+    assert phone.run('catch-up').out == '' and phone.wake_locks() == 3
+
+
+def test_a_wake_lock_that_fails_does_not_stop_the_run(phone):
+    phone.stub('termux-wake-lock', 'exit 1\n')
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    assert 'termux-wake-lock failed' in proc.out
+    phone.stub('pgrep', f'echo {os.getpid()}\n')
+    assert phone.run('catch-up').out == '', 'not a line in the log every half hour'
+
+
 def test_a_missing_passphrase_is_a_setup_error_that_notifies(phone):
     proc = phone.run(RF_KEY_PASSPHRASE_FILE=str(phone.tmp / 'nowhere'))
     assert proc.returncode == 1, proc.out
@@ -389,6 +623,9 @@ def test_install_is_idempotent_and_keeps_other_cron_jobs(phone):
     ours = [line for line in jobs if line.endswith(TAG)]
     assert len(ours) == 1
     assert ours[0].startswith(f'17 3 * * * {BASH} {SCRIPT} >>')
+    assert jobs[2:] == [f'7,37 0-23 * * * {BASH} {SCRIPT} catch-up >>{phone.daily}/cron.out 2>&1 {CATCH_UP_TAG}']
+    # Taken while you look at the screen, since Android may ask there about the battery.
+    assert phone.wake_locks() == 2 and 'Battery, Unrestricted' in proc.out
     bashrc = (phone.home / '.bashrc').read_text().splitlines()
     assert bashrc.count(f'export RF_PINS_FILE="$HOME/.rightsframes/node-pins.jsonl" {TAG}') == 1
     assert bashrc[0] == 'alias ll=ls'
@@ -400,6 +637,21 @@ def test_install_is_idempotent_and_keeps_other_cron_jobs(phone):
     assert proc.returncode == 0, proc.out
     ours = [line for line in phone.crontab.read_text().splitlines() if line.endswith(TAG)]
     assert len(ours) == 1 and ours[0].startswith('5 22 * * * ')
+    # The time you chose stays when it is installed again, as rf doctor may ask for.
+    chosen = phone.crontab.read_text()
+    assert '\n25,55 0-23 * * * ' in chosen
+    assert phone.run('--install').returncode == 0
+    assert phone.crontab.read_text() == chosen
+
+
+@pytest.mark.parametrize('schedule', ['17 3 * * 0', '17 3,15 * * *', '17 */6 * * *'])
+def test_catch_up_is_only_for_a_run_once_a_day(phone, schedule):
+    assert phone.run('--install').returncode == 0
+    assert CATCH_UP_TAG in phone.crontab.read_text()
+    assert phone.run('--install', RF_DAILY_SCHEDULE=schedule).returncode == 0
+    (job,) = phone.crontab.read_text().splitlines()
+    assert job.startswith(f'{schedule} ') and job.endswith(TAG)
+    assert 'catch-up' not in phone.run('status').out
 
 
 def test_install_replaces_only_its_own_lines_never_another_tools_rf_daily(phone):
@@ -420,7 +672,7 @@ def test_install_replaces_only_its_own_lines_never_another_tools_rf_daily(phone)
     assert legacy not in jobs
     assert [line for line in jobs if line.endswith(TAG)] == [
         f'17 3 * * * {BASH} {SCRIPT} >>{phone.daily}/cron.out 2>&1 {TAG}']
-    assert len(jobs) == 2
+    assert len(jobs) == 3 and jobs[2].endswith(CATCH_UP_TAG)
     assert 'kept 1 other job(s)' in proc.out
     (backup,) = phone.daily.glob('crontab.before-*')
     assert backup.read_text() == f'{foreign}\n{legacy}\n'
@@ -444,6 +696,12 @@ def test_status_reports_the_last_run_and_schedule(phone):
     assert proc.returncode == 0, proc.out
     assert 'ok (exit 0)' in proc.out and 'anchor     #2' in proc.out
     assert '17 3 * * * (cron)' in proc.out
+    assert 'made up once it wakes' in proc.out
+    # The timer as rf-daily 1.5.0 installed it.
+    phone.crontab.write_text(phone.crontab.read_text().splitlines()[0] + '\n')
+    assert 'a night the phone sleeps through is lost' in phone.run('status').out
+    phone.crontab.write_text('#' + phone.crontab.read_text())
+    assert 'not scheduled' in phone.run('status').out
     assert f'{BRANCH} ' in proc.out
 
 
@@ -700,7 +958,7 @@ def test_revocation_evidence_is_published_and_filled_in_by_later_runs(tmp_path):
         assert set(phone.timestamps()) == _names([1, 2], ['127.0.0.1'])
         assert phone.revocation() == {}
         assert 'no revocation evidence yet for 2 time-stamp(s)' in proc.out
-        assert 'later runs retry for 7 days' in proc.out
+        assert 'later runs look again' in proc.out
 
         # Day 2: the responder is back. The new token gets evidence, and so do the two
         # published ones; nothing published is changed.
@@ -713,7 +971,7 @@ def test_revocation_evidence_is_published_and_filled_in_by_later_runs(tmp_path):
         assert all(phone.timestamps()[name] == blob for name, blob in stamps.items())
         assert '3 OCSP/CRL record(s) kept' in proc.out
         message = phone.github('log', '-1', '--format=%B', phone.tip()).stdout.decode()
-        assert 'revocation: 3\n' in message and 'rf-daily 1.5.0\n' in message
+        assert 'revocation: 3\n' in message and 'rf-daily 1.6.0\n' in message
         assert phone.status()['revocation'] == 3
         assert 'revocation/SSSSSSSS-HOST.ocsp' in phone.github('show', f'{BRANCH}:README.md').stdout.decode()
         assert 'revocation   3 of them with revocation evidence' in phone.run('status').out
@@ -848,7 +1106,7 @@ def test_witnesses_cosign_the_anchor_log_every_run_and_the_buyer_check_holds_the
     assert published == (phone.data / 'witnessed_checkpoint.txt').read_bytes()
     assert b'\n\xe2\x80\x94 witness.test/daily ' in published
     message = phone.github('log', '-1', '--format=%B', phone.tip()).stdout.decode()
-    assert 'checkpoints: 1\n' in message and 'rf-daily 1.5.0\n' in message
+    assert 'checkpoints: 1\n' in message and 'rf-daily 1.6.0\n' in message
     assert phone.status()['checkpoints'] == 1 and phone.status()['witnessed_size'] == 2
     readme = phone.github('show', f'{BRANCH}:README.md').stdout.decode()
     assert 'checkpoints/SSSSSSSS.checkpoint' in readme and '--witness VKEY' in readme
@@ -890,6 +1148,28 @@ def test_witnesses_cosign_the_anchor_log_every_run_and_the_buyer_check_holds_the
     assert check.returncode == 0, check.out
     assert {c['name']: c['status'] for c in report['checks']}['witnesses'] == 'warn'
     assert 'cosigned by witness.test/daily, but those cosignatures were not checked' in check.out
+
+
+def test_only_the_daily_run_asks_the_witnesses(tmp_path, witness):
+    # The seals of recorded agent runs do not, however many there are: the witnesses are
+    # promised at most 24 checkpoints a day. So a seal works with the witnesses down.
+    phone = _witnessed_phone(tmp_path, witness)
+    assert phone.run().returncode == 0
+    first = _checkpoints(phone)
+    assert set(first) == {'00000002.checkpoint', '00000002.leaves'}
+    witness.stop()
+    for _ in range(2):
+        proc = phone.run('anchor')
+        assert proc.returncode == 0, proc.out
+        assert 'witnesses' in proc.out and 'cosignature' not in proc.out
+        assert phone.published() == phone.pins.read_bytes() and _checkpoints(phone) == first
+    witness.start()
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    assert 'anchors #1 to #5 cosigned by 1 witness(es), quorum 1; publishing 00000005.checkpoint' in proc.out
+    hashes = phone.anchor_hashes()
+    leaves = phone.github('show', f'{BRANCH}:checkpoints/00000005.leaves').stdout.decode()
+    assert leaves == ''.join(f'{seq} {hashes[seq]}\n' for seq in (3, 4, 5)), 'the seals are covered too'
 
 
 def test_a_new_log_waits_quietly_for_the_witnesses_to_list_it(tmp_path, witness):

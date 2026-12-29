@@ -1,9 +1,8 @@
 # Semgrep SAST CLI used by the "Semgrep SAST Analysis" job.
 #
-# Every semgrep release pins mcp==1.29.0 and opentelemetry ~=1.37.0, which
-# have published advisories (mcp: fixed in 1.30.0; opentelemetry-api
-# CVE-2026-114603: fixed in 1.45.1). The scan never runs Semgrep's MCP server
-# or parses inbound trace headers, but the lock must not carry a
+# Semgrep pins mcp==1.29.0 and wcmatch ~=8.3, which have published advisories
+# (mcp: fixed in 1.30.0; wcmatch CVE-2026-141598: fixed in 13.0). The scan
+# never runs Semgrep's MCP server, but the lock must not carry a
 # known-vulnerable package, so overrides.txt lifts them to fixed versions and
 # the job installs this lock with --no-deps (every transitive dependency is
 # pinned and hashed here). The scan runs in CI with these versions. The lock
@@ -16,4 +15,4 @@
 # header; set --exclude-newer to 7 days ago (the Dependabot cooldown).
 # --no-annotate keeps uv's "# via --override ..." comment lines out of the
 # lock: OWASP Dependency-Check parses them as a package.
-semgrep==1.179.0
+semgrep==1.190.0

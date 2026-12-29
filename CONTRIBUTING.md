@@ -5,7 +5,7 @@ logic must ship with a test proving it still catches tampering.
 
 ## Set up
 
-Python 3.12, 3.13 or 3.14. Every install is hash-locked:
+Python 3.12, 3.13, 3.14 or 3.15. Every install is hash-locked:
 
     python -m venv .venv && . .venv/bin/activate
     python -m pip install --require-hashes -r core/requirements.txt -r core/requirements-test.txt
@@ -64,6 +64,26 @@ automated regeneration cannot drop the overrides or fail on them.
 
 Every lock file (runtime, tests and CI tools) is audited by the
 "Dependency audit (pip-audit)" job on every change and weekly.
+
+When `main` is merged into a branch and both changed a lock, regenerate it. Git joins
+the two files line by line and can keep two versions of a package, which pip refuses.
+
+## The website
+
+`site/` holds the front page of rightsframes.online, the page for wrong addresses and the
+sitemap. The website takes them from `main` by itself, so a merge is all it takes to change
+them; give it half an hour. This says whether the live page is the one in your folder:
+
+    python site/check.py
+
+Only a change of the Worker that does this (`site/worker.mjs`, `site/wrangler.jsonc`) has to be
+published, by someone with access to the Cloudflare account. `login` prints a link to approve
+at Cloudflare, on any device:
+
+    cd site
+    npx wrangler@4.176.0 login --device
+    npx wrangler@4.176.0 deploy
+    npx wrangler@4.176.0 logout
 
 ## Workflows
 

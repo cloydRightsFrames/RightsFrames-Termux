@@ -52,8 +52,8 @@
 #                                          witnesses, anchor-log repair, pins
 #    rf kit status|send|take|rotate|passphrase|rekey  next-key kits kept OFF the phone,
 #                                          on the PC and in Google Drive (rf-kit.sh)
-#    rf oversight run|verify|list|show     test, scan and AI-agent run logs that
-#                                          cannot be deleted or edited unnoticed
+#    rf oversight run|verify|list|show|close  test, scan and AI-agent runs that cannot
+#                                          disappear, nor their logs be edited, unnoticed
 #    rf logs [up|sync|daily|attest|pinnacle] [LINES]
 #    rf completion                         bash tab completion (rf install adds it)
 #    rf install --name NAME                install under another command name
@@ -91,7 +91,8 @@ umask 077
 
 readonly RF_CLI_VERSION="1.0.0"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
-# rf-daily's cron line ends with this tag (termux/rf-daily.sh, CRON_TAG).
+# rf-daily's cron line ends with this tag, and the one that makes up for a missed night with
+# this tag and "catch-up" (termux/rf-daily.sh, CRON_TAG and CATCH_UP_TAG).
 readonly DAILY_CRON_TAG="# RightsFrames-Termux rf-daily"
 readonly SEALED_MARK="-----BEGIN RF SEALED PRIVATE KEY-----"
 
@@ -417,7 +418,7 @@ else:
 last = read_json(os.path.join(daily_home, 'last-run.json'))
 crontab = run('crontab', '-l', timeout=10) or ''
 scheduled = next((raw.split()[:5] for raw in crontab.splitlines()
-                  if raw.rstrip().endswith(sys.argv[10])), None)
+                  if raw.rstrip().endswith(sys.argv[10]) and not raw.lstrip().startswith('#')), None)
 crond = run('pgrep', '-x', 'crond', timeout=10) is not None
 parts, status, fix = [], 'ok', ''
 if not last:
@@ -1025,8 +1026,13 @@ cmd_doctor() {
     taken="$(name_taken_by rf "$SELF")"
     add info name "rf is taken by ${taken:-another command} on this phone, so this command is $name"
   fi
-  if (crontab -l 2>/dev/null || true) | grep -qF -- "$DAILY_CRON_TAG"; then add ok schedule "daily run in crontab"
-  else add warn schedule "the daily run is not scheduled" "rf install"; fi
+  local jobs daily
+  jobs="$( (crontab -l 2>/dev/null || true) | grep -v '^[[:space:]]*#' || true)"  # one commented out never runs
+  daily="$(grep -- "$DAILY_CRON_TAG\$" <<<"$jobs" || true)"
+  if [[ -z $daily ]]; then add warn schedule "the daily run is not scheduled" "rf install"
+  elif [[ $jobs == *"$DAILY_CRON_TAG catch-up"* ]]; then add ok schedule "daily run in crontab; a night the phone sleeps through is made up"
+  elif [[ $daily =~ ^[0-9]+\ [0-9]+(\ \*){3}\  ]]; then add warn schedule "daily run in crontab, but a night the phone sleeps through is lost" "rf install"
+  else add ok schedule "daily run in crontab"; fi
 
   local row status label detail fix fails=0 warns=0 next=""
   for row in "${rows[@]}"; do
@@ -1161,13 +1167,13 @@ _rf() {
     tailscale) COMPREPLY=($(compgen -W "status renew" -- "$cur")) ;;
     sync) COMPREPLY=($(compgen -W "status --dry-run --force --restart --install" -- "$cur")) ;;
     attest) COMPREPLY=($(compgen -W "--json --strict --record" -- "$cur")) ;;
-    daily) COMPREPLY=($(compgen -W "run status" -- "$cur")) ;;
+    daily) COMPREPLY=($(compgen -W "run anchor catch-up status" -- "$cur")) ;;
     pinnacle) COMPREPLY=($(compgen -W "install diagnose status pause resume uninstall --dry-run" -- "$cur")) ;;
     reclaim) COMPREPLY=($(compgen -W "--apply --yes --git --dupes --big --help" -- "$cur")) ;;
-    backup) COMPREPLY=($(compgen -W "run status restore --install" -- "$cur")) ;;
+    backup) COMPREPLY=($(compgen -W "run status restore catch-up --install" -- "$cur")) ;;
     rotate) COMPREPLY=($(compgen -W "status prepare rotate upgrade check-kit replace-lost-kit" -- "$cur")) ;;
     kit) COMPREPLY=($(compgen -W "status send take rotate passphrase rekey" -- "$cur")) ;;
-    oversight) COMPREPLY=($(compgen -W "run verify list show" -- "$cur")) ;;
+    oversight) COMPREPLY=($(compgen -W "run verify list show close" -- "$cur")) ;;
     witness) COMPREPLY=($(compgen -W "init show request add-witness remove-witness quorum submit" -- "$cur")) ;;
     verify) COMPREPLY=($(compgen -f -- "$cur")) ;;
   esac
@@ -1567,7 +1573,7 @@ main() {
     check|buyer-check) need_python; exec "$PYTHON" "$CODE_DIR/tools/rf_buyer_check.py" --repo "$RF_REPO_DIR" "$@" ;;
     rotate) need_python; exec "$PYTHON" "$CODE_DIR/tools/rf_rotate_keys.py" --data-dir "$RF_DATA_DIR" "$@" ;;
     kit) exec "$BASH" "$TERMUX_DIR/rf-kit.sh" "$@" ;;
-    oversight) exec "$BASH" "$TERMUX_DIR/rf-oversight.sh" "$@" ;;
+    oversight) RF_OVERSIGHT_COMMAND="$RF_NAME oversight" exec "$BASH" "$TERMUX_DIR/rf-oversight.sh" "$@" ;;
     seal) need_python; exec "$PYTHON" "$CODE_DIR/tools/rf_seal_keys.py" --data-dir "$RF_DATA_DIR" "$@" ;;
     witness) need_python; exec "$PYTHON" "$CODE_DIR/tools/rf_checkpoint.py" --data-dir "$RF_DATA_DIR" "$@" ;;
     repair) need_python; exec "$PYTHON" "$CODE_DIR/tools/rf_repair_anchor_log.py" --data-dir "$RF_DATA_DIR" "$@" ;;
