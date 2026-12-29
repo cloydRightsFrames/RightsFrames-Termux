@@ -33,7 +33,7 @@ jobs:
       - name: Validate dependency consistency
         run: python -m pip check
       - name: Run full test suite
-        run: python -m pytest -q
+        run: python tests/run_all.py
       - name: Smoke test - chain, anchor, tamper detection
         if: runner.os == 'Linux'
         run: |
@@ -96,7 +96,7 @@ jobs:
       - name: Validate dependency consistency
         run: python -m pip check
       - name: Run full test suite
-        run: python -m pytest -q
+        run: python tests/run_all.py
 
   lint:
     name: Lint (ruff)

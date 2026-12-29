@@ -17,7 +17,8 @@ import pytest
 
 SUITE_VARIABLE = 'RF_SIGNATURE_SUITE'
 # Settings that steer the test run itself, not the code under test.
-TEST_CONTROLS = frozenset({SUITE_VARIABLE, 'RF_SLOW_TESTS', 'RF_REQUIRE_SOFTHSM', 'RF_ACVP_DIR'})
+TEST_CONTROLS = frozenset({SUITE_VARIABLE, 'RF_SLOW_TESTS', 'RF_REQUIRE_SOFTHSM', 'RF_ACVP_DIR',
+                           'RF_REQUIRE_OUTSIDE', 'RF_OUTSIDE_DIR'})
 
 
 def node_settings(environ: dict[str, str]) -> list[str]:
