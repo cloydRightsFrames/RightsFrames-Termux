@@ -207,7 +207,7 @@ fi
                GIT_CONFIG_VALUE_0='https://github.com/cloydRightsFrames/RightsFrames-Termux')
 
     first, second = plan()
-    code, screen = on_a_terminal([BASH, '-c', first], env, b'key passphrase: ', 'correct horse battery staple')
+    code, screen = on_a_terminal([BASH, '-c', first], env, (b'key passphrase: ', 'correct horse battery staple'))
     assert code == 0 and 'passes the independent verifier' in screen, screen
     proc = subprocess.run([BASH, '-c', second], cwd=home, env=env, capture_output=True, text=True, timeout=300)
     assert proc.returncode == 0, proc.stdout + proc.stderr

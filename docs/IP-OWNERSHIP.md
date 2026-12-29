@@ -1,6 +1,6 @@
 # Intellectual property: ownership record
 
-Status as of 2026-12-04. This record states who contributed to RightsFrames, on what
+Status as of 2026-12-29. This record states who contributed to RightsFrames, on what
 basis the owner holds the rights in those contributions, and what that means for a
 buyer or licensee. It is a factual record for due diligence, not legal advice. Have
 an intellectual-property lawyer review it before any sale, assignment or exclusive
@@ -8,14 +8,15 @@ license.
 
 ## Summary
 
-- **Owner:** Charlie Loyd. Every account and identity that authored commits on
-  `main` belongs to the owner, or is an automation or AI tool the owner operated.
-  No other person has contributed.
+- **Owner:** Charlie Loyd. Every commit on `main` was made by the owner or by an AI
+  tool or automation the owner operated, or is a merge or an accepted suggestion of such
+  a tool. Some of them went through the accounts of two reviewers, who have assigned
+  any rights to the owner. No other person has written any part of it.
 - **Declaration:** the owner confirms this in a signed declaration,
   [`legal/OWNERSHIP-DECLARATION.md`](../legal/OWNERSHIP-DECLARATION.md). Status:
-  signed on 2026-12-04 for releases up to v0.4.0; the form now covers v0.7.0 and is to be
-  signed again. See [Signed declaration](#signed-declaration) for the fingerprint of the
-  signed copy.
+  signed on 2026-12-04 for releases up to v0.4.0. The form now covers everything up to
+  v0.8.0; no signature for the later releases is recorded yet. See
+  [Signed declaration](#signed-declaration).
 - **Enforcement:** a CI check refuses any pull request containing commits from an
   account outside the contributor register,
   [`.github/contributor-rights.json`](../.github/contributor-rights.json). The check
@@ -26,17 +27,17 @@ license.
 
 ## Contributor register
 
-Commit counts are those GitHub lists for `main` on 2026-12-04: 121 commits from
-2026-09-09 to 2026-12-04, counted by author account.
+Commit counts are those GitHub lists for `main` at `d7daff9` on 2026-12-29: 193 commits
+from 2026-09-09 to 2026-12-29, counted by author account.
 
 | Account | Kind | Commits | Basis |
 |---|---|---|---|
-| `cloydRightsFrames` | owner | 60 | The owner's primary GitHub account. |
-| `JessicaGypsy` | contributor | 5 | Used by a reviewer who is not the owner, to review, approve and merge at the owner's request; see Signed assignments below. Four of its commits (#134 to #137, 2026-12-03 and 04) were made by the owner's Claude Code sessions while they were connected to GitHub through this account; the fifth is a merge of a Dependabot update (#64). |
-| `charlieloydrightsframes2027` | contributor | 1 | Used by a reviewer who is not the owner, to review, approve and merge at the owner's request; see Signed assignments below. The owner's Claude Code sessions also work through this account; what they make is the owner's. |
-| `dependabot[bot]` | automation | 50 | GitHub Dependabot: dependency version and hash updates, merged by the owner or, at his request, by a reviewer. These change version numbers and hashes, not original expression. |
-| `claude` | AI tool | (co-author) | Claude Code (Anthropic), operated by the owner. |
-| `github-advanced-security[bot]` | AI tool | (co-author) | GitHub Copilot Autofix suggestions accepted by the owner (2 commits). |
+| `cloydRightsFrames` | owner | 77 | The owner's primary GitHub account. |
+| `JessicaGypsy` | contributor | 5 | Used by a reviewer who is not the owner, to review, approve and merge at the owner's request; see Signed assignments below. Four of its commits (#134 to #137, 2026-12-03 and 04) were made by the owner's Claude Code sessions while they were connected to GitHub through this account; the fifth is a merge of a Dependabot update (#64). 8 suggestions of Copilot Autofix were accepted on pull requests through this account. |
+| `charlieloydrightsframes2027` | contributor | 32 | Used by a reviewer who is not the owner, to review, approve and merge at the owner's request; see Signed assignments below. 31 of its commits were made by the owner's Claude Code sessions, which work through this account; one accepts a suggestion of Copilot Autofix (#61), and 13 more such suggestions were accepted on pull requests through it. |
+| `dependabot[bot]` | automation | 74 | GitHub Dependabot: dependency version and hash updates, merged by the owner or, at the owner's request, by a reviewer. These change version numbers and hashes, not original expression. |
+| `claude` | AI tool | (co-author) | Claude Code (Anthropic), operated by the owner. 66 of the 193 commits name it. |
+| `github-advanced-security[bot]` | AI tool | (co-author) | GitHub Copilot Autofix: 22 suggestions accepted on pull requests, which are part of 13 commits on `main` (#21, #42, #45, #61, #126, #129, #141 to #145, #168, #175). |
 | `web-flow` | platform | (committer) | GitHub's committer identity for merges and web edits. It authors nothing. |
 
 ## Signed assignments
@@ -46,7 +47,7 @@ The two `contributor` accounts above are used by reviewers who are not the owner
 assignment to the owner of any right, title or interest they have or may have in the
 Project. In it they confirm that, to the best of their knowledge, they wrote and edited
 no part of the Project, and that changes appearing under their accounts which they did
-not make were made by the owner or by tools he used. The owner holds the signed
+not make were made by the owner or by tools the owner used. The owner holds the signed
 originals; a buyer's or licensee's advisers can see them on request.
 
 Two identities have no GitHub account. They come from early work, PRs #36 to #80,
@@ -64,9 +65,12 @@ settings, or commit with a linked address.
 ## AI-assisted development
 
 A large share of the code was written by AI tools the owner operated: Claude Code
-(the `claude` author and the `Co-Authored-By: Claude` trailers) and GitHub Copilot
-Autofix (two security fixes). The owner chose the work, directed it,
-reviewed it, and merged it through two-party review.
+(the `claude` author and the `Co-Authored-By: Claude` trailers) and, for small fixes to
+findings of the code scanner, GitHub Copilot Autofix. The owner chose the work, directed
+it, reviewed it, and merged it through two-party review. OpenAI's Codex reviewed 19 pull
+requests; a review adds no code, but some fixes answer what it found (#190, for example).
+46 of the 193 commits name no AI tool. Whether one was used all the same, and which, only
+the owner can say: the declaration asks for it.
 
 - **Who holds the rights.** Anthropic's terms assign to the user whatever rights
   Anthropic has in Claude's output. GitHub does not claim ownership of Copilot
@@ -75,8 +79,10 @@ reviewed it, and merged it through two-party review.
   Office's report *Copyright and Artificial Intelligence, Part 2: Copyrightability*
   (January 2025) concludes that material generated by AI without sufficient human
   control is not protected. The human selection, arrangement and modification of it,
-  and human-written parts, can be. How much of this code a court would treat as
-  protected has not been tested.
+  and human-written parts, can be. On 2 March 2026 the Supreme Court
+  [declined to review](https://www.mayerbrown.com/en/insights/publications/2026/03/supreme-court-denies-review-in-ai-authorship-case)
+  the ruling that an author must be human (*Thaler v. Perlmutter*). How much of this code
+  a court would treat as protected has not been tested.
 - **What follows for a buyer.** Exclusivity should not rest on copyright alone. It
   also rests on the FSL terms of new versions, the RightsFrames name, the unpublished
   production deployment, the node's signing keys and live record, and customer
@@ -89,9 +95,9 @@ The README's disclosure section says the same in short.
 - **Dependencies** are installed from hash-locked files, not copied into this
   repository. Each keeps its own license: see
   [`THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md) and the CycloneDX SBOM of each
-  release. That file lists the license each locked Python package declares for
-  the exact pinned version; all are permissive. The full license texts, the container
-  base image and CI tools still need checking before a sale.
+  release. Every package that the software or its tests install is permissive; one
+  optional package, for keys in a hardware device, is GPL, and no release contains it.
+- **Test vectors.** `tests/data/slh-dsa/` holds a part of NIST's published vectors.
 - **Certificates and tokens.** `verifier/tsa-roots.pem` holds public root
   certificates, and `tests/data/tsa/` holds time-stamp tokens, both published by the
   time-stamping authorities named in them.
@@ -121,18 +127,20 @@ The README's disclosure section says the same in short.
   [`CONTRIBUTING.md`](../CONTRIBUTING.md#contributor-terms). Their account is then
   added to the register in a separate, reviewed pull request before their own pull
   request can pass.
-- If the declaration is ever re-signed, for example to cover later releases, add
-  the new copy's SHA-256 to the table below. Keep every signed original outside
-  the repository.
+- The declaration is signed again for later releases. `legal/sign_declaration.py` does
+  it on the phone in one command; the new copy's SHA-256 then goes into the table below.
+  Every signed original stays outside the repository.
 
 ## Signed declaration
 
-The owner signed the declaration electronically, as a filled-in PDF of
-[`legal/OWNERSHIP-DECLARATION.md`](../legal/OWNERSHIP-DECLARATION.md). The signed
-PDF is kept by the owner, outside the repository. Its SHA-256 fingerprint is
-recorded here so that anyone given the PDF can confirm it is the same file:
+The owner keeps every signed copy of
+[`legal/OWNERSHIP-DECLARATION.md`](../legal/OWNERSHIP-DECLARATION.md) outside the
+repository. Its SHA-256 fingerprint is recorded here, so that anyone given the copy can
+confirm it is the same file. The first one is a filled-in PDF; from v0.8.0 on it is a text
+file made by `legal/sign_declaration.py`, which also puts the fingerprint into the
+RightsFrames ledger, where the next anchor signs it and outside authorities time-stamp it.
 
-| Recorded | Covers | SHA-256 of the signed PDF |
+| Recorded | Covers | SHA-256 of the signed copy |
 |---|---|---|
 | 2026-12-04 | `main` up to the date of signature; releases up to v0.4.0 | `7305a0566a9f370979011bc813bb3fd6fcb492274aa36117af898a4d9eac4645` |
 

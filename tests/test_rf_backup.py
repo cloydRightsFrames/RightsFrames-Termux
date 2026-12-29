@@ -111,8 +111,8 @@ def test_a_backup_is_proven_recorded_and_restores_on_a_new_phone(phone):
     assert keys and sorted(p.name for p in (restored / 'rightsframes-data').glob('*.pem')) == keys
 
 
-def on_a_terminal(argv: list[str], env: dict[str, str], question: bytes, answer: str) -> tuple[int, str]:
-    """Runs a command on a terminal of its own and types the answer once it asks: (exit code, screen)."""
+def on_a_terminal(argv: list[str], env: dict[str, str], *steps: tuple[bytes, str]) -> tuple[int, str]:
+    """Runs a command on a terminal of its own and types each answer once it asks: (exit code, screen)."""
     import pty  # not on Windows, where this file is read and skipped
     child, terminal = pty.fork()
     if child == 0:
@@ -120,13 +120,14 @@ def on_a_terminal(argv: list[str], env: dict[str, str], question: bytes, answer:
             os.execve(argv[0], argv, env)
         finally:
             os._exit(127)
-    screen = b''
+    screen, asked, waiting = b'', 0, list(steps)
     with contextlib.suppress(OSError):  # the terminal is gone once the command has ended
         while part := os.read(terminal, 4096):
             screen += part
-            if answer and question in screen:
+            while waiting and waiting[0][0] in screen[asked:]:
+                question, answer = waiting.pop(0)
+                asked = screen.index(question, asked) + len(question)
                 os.write(terminal, answer.encode() + b'\n')
-                answer = ''
     os.close(terminal)
     return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), screen.decode()
 
@@ -140,11 +141,11 @@ def test_a_new_phone_asks_for_the_passphrase_and_keeps_the_one_that_opens_the_ba
     kept.unlink()  # it holds nothing at all
     restore = [BASH, str(SCRIPT), 'restore', str(phone.card)]
 
-    code, screen = on_a_terminal(restore, env, b'key passphrase: ', 'not the right passphrase')
+    code, screen = on_a_terminal(restore, env, (b'key passphrase: ', 'not the right passphrase'))
     assert code == 4 and 'the key passphrase does not open it' in screen, screen
     assert not kept.exists() and not (home / 'rightsframes-data').exists()
 
-    code, screen = on_a_terminal(restore, env, b'key passphrase: ', 'correct horse battery staple')
+    code, screen = on_a_terminal(restore, env, (b'key passphrase: ', 'correct horse battery staple'))
     assert code == 0 and 'correct horse' not in screen, screen
     assert f'bash {phone.repo}/termux/rf.sh install' in screen
     assert kept.read_text() == 'correct horse battery staple\n' and kept.stat().st_mode & 0o077 == 0
@@ -190,11 +191,14 @@ def test_another_tools_folders_stay_out_and_are_named(phone):
     (state / 'ops' / 'pgdata' / 'PG_VERSION').write_text('18')
     (state / 'oversight' / 'logs').mkdir(parents=True)
     (state / 'oversight' / 'logs' / 'run.log').write_text('kept')
+    (state / 'legal').mkdir()
+    (state / 'legal' / 'signed.md').write_text('/s/')  # legal/sign_declaration.py keeps them here
     proc = backup(phone, targets=str(phone.card))
     assert proc.returncode == 0, proc.out
     assert 'ops, vault' in proc.out
     restored = restored_state(phone)
     assert (restored / 'oversight' / 'logs' / 'run.log').read_text() == 'kept'
+    assert (restored / 'legal' / 'signed.md').read_text() == '/s/'
     assert (restored / 'daily' / 'last-run.json').is_file() and (restored / 'node-pins.jsonl').is_file()
     assert not (restored / 'vault').exists() and not (restored / 'ops').exists()
 
@@ -239,6 +243,7 @@ def test_every_record_the_nodes_own_scripts_keep_is_in_a_backup():
     """A new tool's folder in ~/.rightsframes is either backed up or left out on purpose."""
     used = {name for script in (ROOT / 'termux').glob('*.sh')
             for name in re.findall(r'(?:HOME|~)/\.rightsframes/([\w-]+(?:\.jsonl)?)', script.read_text(encoding='utf-8'))}
+    used.add('legal')  # the signed papers of legal/sign_declaration.py
     taken = set(re.search(r"^STATE = f'([^{]+)", SCRIPT.read_text(encoding='utf-8'), re.M).group(1).split())
     assert used - taken == {'pinnacle', 'secrets'}  # service logs, the passphrase
     assert taken <= used

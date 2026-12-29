@@ -37,7 +37,14 @@ Each version becomes available under the **Apache License 2.0 on the second
 anniversary of the date it is released**. The FSL grants this in advance and
 irrevocably. The two years run per version: the code you have always opens up two
 years after its release, while newer versions stay under the FSL until their own
-anniversary.
+anniversary:
+
+| Version | Released | Apache-2.0 from |
+|---|---|---|
+| v0.4.0 and earlier | | already MIT |
+| v0.5.0, v0.6.0 | 2026-12-04 | 2028-12-04 |
+| v0.7.0 | 2026-12-23 | 2028-12-23 |
+| later versions | the release's date on GitHub | two years after it |
 
 ## Earlier versions stay MIT
 

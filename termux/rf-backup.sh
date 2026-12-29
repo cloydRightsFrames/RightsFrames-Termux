@@ -5,7 +5,7 @@
 #  Lose the phone and the ledger goes with it: the public record proves what was
 #  anchored, but the entries, the sealed keys and the run logs exist only on the phone.
 #  rf-backup takes one consistent snapshot of the data directory and of the node's own
-#  records in ~/.rightsframes (pins, reports and logs; never the passphrase file, nor
+#  records in ~/.rightsframes (pins, reports, logs, signed papers; never the passphrase file, nor
 #  what other tools keep there: each run lists that in ~/.rightsframes/backup/left-out
 #  and points out keys; to add a name, write it in backup/also), seals it with the key passphrase you already keep off
 #  the phone (the sealed keys' own Argon2id or scrypt, then AES-256-GCM) and copies it
@@ -115,7 +115,7 @@ SKIP = re.compile(ENV.get('RF_BACKUP_SKIP') or r'^home/(secrets|backup(?!/also$)
 # What the node's own tools keep in ~/.rightsframes. Another tool's folders there (archives, virtual environments, a
 # live database, which copied file by file would not open again) stay out: they are not the node's, and must never
 # keep the ledger from being saved. Of rf-backup's own folder only the list of what else to take goes along.
-STATE = f'attest backup daily node-pins.jsonl oversight rf rf-kit-rekeyed rf-kit-sending sync {ENV["RF_BACKUP_ALSO"]}'.split() + ENV['RF_BACKUP_ALSO'].splitlines()
+STATE = f'attest backup daily legal node-pins.jsonl oversight rf rf-kit-rekeyed rf-kit-sending sync {ENV["RF_BACKUP_ALSO"]}'.split() + ENV['RF_BACKUP_ALSO'].splitlines()
 KEYLIKE = re.compile(r'key|sign|secret|wallet|seed|^id_|\.(pem|p12|pfx|gpg|asc)$', re.I)  # another tool's, and likely nowhere else
 SECRET = os.path.realpath(ENV.get('RF_KEY_PASSPHRASE_FILE') or os.devnull)  # never in a backup, wherever it is kept
 KEYS = {**kk.KEY_FILES, 'checkpoint': ('checkpoint_key.pem', 'checkpoint_key.pub.pem')}
