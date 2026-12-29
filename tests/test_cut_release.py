@@ -185,9 +185,10 @@ def test_only_a_mac_that_never_came_is_no_failure(world):
 
 
 def test_what_is_not_ready_is_named(world):
-    (world.phone / 'new').write_text('x')
-    world.stops('the worktree has changes')
-    (world.phone / 'new').unlink()
+    (world.phone / 'CHANGELOG.md').write_text('x')
+    assert ' M CHANGELOG.md\n' in world.stops('these files are edited here')
+    world.git('checkout', '-q', '--', '.')
+    (world.phone / 'my notes.txt').write_text('a file that git does not know cannot get into a release')
     world.git('switch', '-q', '-c', 'other')
     world.stops('check out main first')
     world.git('switch', '-q', 'main')

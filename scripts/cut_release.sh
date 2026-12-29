@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Publishes a release from start to finish: bash scripts/cut_release.sh v0.8.0
 #
-# 1. The checks. It stops, with nothing tagged, unless the worktree is clean, main is checked out
-#    and equal to origin/main, docs/releases/v0.8.0.md and a "## v0.8.0" in CHANGELOG.md are
+# 1. The checks. It stops, with nothing tagged, unless no tracked file is edited, main is checked
+#    out and equal to origin/main, docs/releases/v0.8.0.md and a "## v0.8.0" in CHANGELOG.md are
 #    there, and every GitHub check on the commit has finished without failing; it waits for those
 #    that have not finished. One exception, which it names: a job that GitHub gave up on because
 #    it had no Mac to give.
@@ -94,7 +94,9 @@ checks() {
 git fetch --quiet origin main || die 'GitHub cannot be reached; run the same command again later'
 ON_GITHUB="$(git ls-remote origin "refs/tags/$V")" || die 'GitHub cannot be reached; run the same command again later'
 if [ -z "$ON_GITHUB" ]; then
-  [ -z "$(git status --porcelain)" ] || die 'the worktree has changes; commit or stash them first'
+  EDITED="$(git status --porcelain --untracked-files=no)"
+  [ -z "$EDITED" ] || die "these files are edited here, and the release would not have it; commit or stash them first:
+$EDITED"
   [ "$(git symbolic-ref --quiet --short HEAD || true)" = main ] || die 'check out main first'
   SHA="$(git rev-parse HEAD)"
   [ "$SHA" = "$(git rev-parse origin/main)" ] || die 'main differs from origin/main; pull (or push through a pull request) first'
