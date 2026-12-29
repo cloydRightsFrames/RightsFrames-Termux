@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""RightsFrames agent product end-to-end acceptance via real loopback HTTP.
+"""The agent evidence gate, end to end, over real HTTP on this machine:
 
-Isolates all key material and SQLite data in tempfile, never touches production.
-Refuses to count ML-DSA/receipts as passed when unavailable.
+    python tools/rf_agent_acceptance.py [--report FOLDER]
+
+It starts the gate's service on a loopback port with temporary keys and a temporary ledger,
+and checks that a grant works once and only for what it was given for, that a changed event,
+a replay, a revoked grant and a changed policy are refused, and that the independent verifier
+accepts the receipt of the recorded entry and refuses a forged one. The node's own ledger and
+keys are never touched. The report goes to FOLDER (~/rf-pilot-evidence); exit code 0 means
+FULL_HTTP_PASS. tests/test_rf_agent_acceptance.py runs it with the suite.
 """
 from __future__ import annotations
 
+import argparse
 import concurrent.futures
 import hashlib
 import importlib.metadata
@@ -22,6 +29,7 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))  # the service's own process, which imports this file, needs it too
 DOMAIN = "127.0.0.1"
 
 
@@ -64,7 +72,12 @@ def expect(condition, reason):
         raise AssertionError(reason)
 
 
-def test(argv=None):
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--report", type=Path, metavar="FOLDER", default=Path.home() / "rf-pilot-evidence",
+                        help="where the report goes (default: ~/rf-pilot-evidence)")
+    output_dir = parser.parse_args().report
+
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -99,8 +112,9 @@ def test(argv=None):
             # API credentials, or other ambient production secrets into tests.
             safe_names = {"PATH", "PREFIX", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ",
                           "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONNOUSERSITE",
-                          "VIRTUAL_ENV", "SSL_CERT_FILE", "SSL_CERT_DIR"}
-            env = {key: value for key, value in os.environ.items() if key in safe_names}
+                          "VIRTUAL_ENV", "SSL_CERT_FILE", "SSL_CERT_DIR",
+                          "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE"}  # Windows starts no Python without them
+            env = {key: value for key, value in os.environ.items() if key.upper() in safe_names}
             env.update(RF_DATA_DIR=str(data), RF_AGENT_POLICY_FILE=str(policy_path),
                        RF_AGENT_APPROVER_PUBKEY=str(pub_path), RF_PQ_SIGNING="auto",
                        RF_API_KEY="disabled-during-pilot", RF_ALLOWED_HOSTS="127.0.0.1,localhost",
@@ -227,7 +241,6 @@ print(json.dumps({"writer":rf_auth.create_principal("pilot-writer", ["entries:wr
             if process.is_alive():
                 process.kill()
                 process.join(timeout=5)
-        output_dir = Path.home() / "rf-pilot-evidence"
         output_dir.mkdir(parents=True, exist_ok=True)
         output = output_dir / ("rf-agent-product-"+time.strftime("%Y%m%dT%H%M%SZ",time.gmtime())+".json")
         with output.open("x",encoding="utf-8") as handle:
@@ -243,4 +256,4 @@ print(json.dumps({"writer":rf_auth.create_principal("pilot-writer", ["entries:wr
 
 
 if __name__ == "__main__":
-    raise SystemExit(test())
+    raise SystemExit(main())
