@@ -433,12 +433,17 @@ the files it made itself.
     pkg install rclone && mkdir -p ~/.rightsframes/backup
     rclone --config ~/.rightsframes/backup/rclone.conf config create --no-output gdrive drive scope=drive.file
     bash ~/RightsFrames-Termux/termux/rf-backup.sh --install gdrive:RightsFrames
-    rf backup                 # back up now (a cron job does it every day at 05:23)
-    rf backup status          # each target's newest backup and its age
+    rf backup                 # back up now (it also runs by itself, see below)
+    rf backup status          # each target's newest backup, its age, and the last anchor in it
+    rf backup drill           # as after a loss: fetch the newest backup and restore it, to throw away
     rf backup restore         # the newest backup, proven, on this phone or a new one
 
-If the phone sleeps through 05:23, or the target is out of reach then, the backup is made
-once the phone is awake or the target answers: `rf-daily catch-up` asks for it (below).
+A phone lost while its newest public anchor is in no backup could not continue the record.
+So a backup follows every anchor: the daily run asks for one as soon as the day is public,
+and `rf-daily catch-up` (below) asks twice an hour whether an anchor is in no backup yet,
+the last backup is over a day old, or a target that was out of reach answers again. A cron
+job at 05:23 is there in case all of that failed. What to do when the phone is gone, in two
+commands: [docs/CONTINUITY.md](docs/CONTINUITY.md#if-the-phone-is-lost-or-stolen).
 
 Keep `--no-output`: without it, rclone shows the login token on the screen. rclone's
 built-in Google login will be [heavily rate limited from 1 April 2027](https://forum.rclone.org/t/google-drive-and-google-photos-users-action-required/54005/28);
@@ -454,7 +459,11 @@ keys, with the command that adds them. To add anything else, write its name in
 a backup is sent, it is opened and unpacked, every key in it is opened, and the
 independent verifier checks its ledger against the public pins. Every copy is read back
 and compared, and the backup is recorded in the ledger. A ledger that lost anchors is
-refused, so it never pushes out a good backup. The passphrase itself is never included:
+refused, so it never pushes out a good backup. Old backups go only after a new one is
+proven: the newest 14 stay (`RF_BACKUP_KEEP`), the last one of each of as many days, and the
+first of each month for a year. `rf backup drill` checks the other half: that what a target
+holds comes back, opens, verifies, and is the history on the phone. It records the result
+in the ledger, and `rf-all` runs it once a month. The passphrase itself is never included:
 **without it no backup opens**, so keep a copy off the phone, but not beside the backups,
 because the two together are the signing keys. A restore overwrites nothing. Changing the
 passphrase does not change older backups, which the old one still opens.
@@ -607,8 +616,8 @@ run first takes the Termux wake lock and leaves it held, so that the phone is aw
 next night too. That costs battery; a line `RF_DAILY_WAKE_LOCK=off` above the job in
 `crontab -e` leaves the lock alone. And cron asks `rf-daily catch-up` twice an hour. It does
 nothing until the last run is more than a day old, or failed two hours ago: then it runs the
-day, or publishes the anchor that the last run signed and could not push. With the day done,
-it asks `rf backup` the same. So a night the phone slept through, or a run that Android
+day, or publishes the anchor that the last run signed and could not push. With nothing to do
+itself, it asks `rf backup` the same. So a night the phone slept through, or a run that Android
 stopped half way, is made up once the phone is awake and Termux runs. Android decides
 whether Termux may run in the background. If it still restricts that, it asks during
 `--install`: allow it (or Settings, Apps, Termux, Battery, Unrestricted).

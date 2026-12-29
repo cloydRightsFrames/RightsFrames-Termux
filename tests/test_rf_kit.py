@@ -389,7 +389,7 @@ def test_the_phone_rotates_with_the_kit_from_the_pc_then_sends_the_new_one(phone
     shutil.move(str(phone.home / 'rf-kit-1'), str(pc_copy))
     fake_bin = phone.tmp / 'bin'
     fake_bin.mkdir()
-    (fake_bin / 'date').write_text('#!/bin/bash\ncase "$1" in +%H%M) echo 0320 ;; *) exec /bin/date "$@" ;; esac\n')
+    (fake_bin / 'date').write_text(f'#!{BASH}\ncase "$1" in +%H%M) echo 0320 ;; *) exec {shutil.which("date")} "$@" ;; esac\n')
     (fake_bin / 'date').chmod(0o755)
     result = phone.sh('rotate', '--yes', PATH=f'{fake_bin}:{os.environ["PATH"]}')
     assert result.returncode == 1 and 'rf-daily runs at 03:17' in result.stdout
@@ -782,7 +782,7 @@ class PC:
             adb.write_text(f'@"{sys.executable}" "{mock}" %*\r\n@exit /b %ERRORLEVEL%\r\n')
         else:
             adb = bin_dir / 'adb'
-            adb.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{mock}" "$@"\n')
+            adb.write_text(f'#!{BASH}\nexec "{sys.executable}" "{mock}" "$@"\n')
             adb.chmod(0o755)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith('RF_')}
         self.env.update(USERPROFILE=str(self.home), RF_KIT_RECORD=str(self.record), RF_KIT_ADB=str(adb),

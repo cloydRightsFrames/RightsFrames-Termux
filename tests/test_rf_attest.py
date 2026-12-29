@@ -24,7 +24,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'termux' / 'rf-attest.sh'
 GITHUB_URL = 'https://github.com/cloydRightsFrames/RightsFrames-Termux.git'
-BASH = shutil.which('bash')
+BASH, SH = shutil.which('bash'), shutil.which('sh')
 # Python reports Termux as 'android' (3.13 and later) or 'linux' (earlier).
 pytestmark = pytest.mark.skipif(
     sys.platform not in ('linux', 'android') or BASH is None or shutil.which('git') is None,
@@ -112,7 +112,7 @@ class Node:
 
     def stub(self, name: str, body: str) -> None:
         path = self.stubs / name
-        path.write_text('#!/bin/sh\n' + body)
+        path.write_text(f'#!{SH}\n' + body)
         path.chmod(0o755)
 
     def run(self, *args: str, script: Path = SCRIPT, **env: str) -> subprocess.CompletedProcess:

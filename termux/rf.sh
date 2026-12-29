@@ -42,7 +42,7 @@
 #    rf sync|attest|daily|pinnacle [ARGS]  the node scripts, unchanged
 #    rf reclaim [--apply] [--git] [--dupes]  free storage: caches, unfinished
 #                                          downloads (rf-reclaim.sh; dry run first)
-#    rf backup [status|restore]            backups off the phone, each proven to
+#    rf backup [status|drill|restore]      backups off the phone, each proven to
 #                                          restore (rf-backup.sh; --install first)
 #    rf verify                             ledger, anchor log and pins, read-only
 #    rf verify FILE [ARGS]                 a bundle, receipt or proof, offline
@@ -125,6 +125,7 @@ RF_CLI_HOME="${RF_CLI_HOME:-$HOME/.rightsframes/rf}"
 RF_SYNC_HOME="${RF_SYNC_HOME:-$HOME/.rightsframes/sync}"
 RF_DAILY_HOME="${RF_DAILY_HOME:-$HOME/.rightsframes/daily}"
 RF_ATTEST_HOME="${RF_ATTEST_HOME:-$HOME/.rightsframes/attest}"
+RF_BACKUP_HOME="${RF_BACKUP_HOME:-$HOME/.rightsframes/backup}"
 RF_PINNACLE_HOME="${RF_PINNACLE_HOME:-$HOME/.rightsframes/pinnacle}"
 RF_DAILY_BRANCH="${RF_DAILY_BRANCH:-rf-node-pins}"
 RF_UP_ANCHOR_HOURS="${RF_UP_ANCHOR_HOURS:-20}"
@@ -1035,6 +1036,8 @@ cmd_doctor() {
   elif [[ $jobs == *"$DAILY_CRON_TAG catch-up"* ]]; then add ok schedule "daily run in crontab; a night the phone sleeps through is made up"
   elif [[ $daily =~ ^[0-9]+\ [0-9]+(\ \*){3}\  ]]; then add warn schedule "daily run in crontab, but a night the phone sleeps through is lost" "rf install"
   else add ok schedule "daily run in crontab"; fi
+  if [[ -s $RF_BACKUP_HOME/targets ]]; then add ok backup "goes to $(paste -sd ' ' -- "$RF_BACKUP_HOME/targets")"
+  else add warn backup "none set up: if this phone is lost, its record ends (README, rf backup)" "rf backup --install gdrive:RightsFrames"; fi
 
   local row status label detail fix fails=0 warns=0 next=""
   for row in "${rows[@]}"; do
@@ -1173,7 +1176,7 @@ _rf() {
     daily) COMPREPLY=($(compgen -W "run anchor catch-up status" -- "$cur")) ;;
     pinnacle) COMPREPLY=($(compgen -W "install diagnose status pause resume uninstall --dry-run" -- "$cur")) ;;
     reclaim) COMPREPLY=($(compgen -W "--apply --yes --git --dupes --big --help" -- "$cur")) ;;
-    backup) COMPREPLY=($(compgen -W "run status restore catch-up --install" -- "$cur")) ;;
+    backup) COMPREPLY=($(compgen -W "run status drill restore catch-up --install" -- "$cur")) ;;
     rotate) COMPREPLY=($(compgen -W "status prepare rotate upgrade check-kit replace-lost-kit" -- "$cur")) ;;
     kit) COMPREPLY=($(compgen -W "status send take rotate passphrase rekey" -- "$cur")) ;;
     oversight) COMPREPLY=($(compgen -W "run verify list show close" -- "$cur")) ;;

@@ -3,12 +3,14 @@ or rclone targets: a backup counts only once it is proven, and a restore overwri
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -38,10 +40,9 @@ esac
 """
 
 
-@pytest.fixture
-def phone(tmp_path):
+def published_node(tmp_path: Path, pq: bool = False) -> Phone:
     """A node whose anchors #1 and #2 are published, with the code in its checkout."""
-    node = Phone(tmp_path)
+    node = Phone(tmp_path, pq)
     for name in ('core', 'verifier', 'tools'):
         shutil.copytree(ROOT / name, node.repo / name, ignore=shutil.ignore_patterns('__pycache__'))
     node.before = tmp_path / 'data-before'
@@ -53,6 +54,11 @@ def phone(tmp_path):
     return node
 
 
+@pytest.fixture
+def phone(tmp_path):
+    return published_node(tmp_path)
+
+
 def backup(node: Phone, *args: str, targets: str | None = None, **env: str) -> subprocess.CompletedProcess:
     if targets is not None:
         env['RF_BACKUP_TARGETS'] = targets
@@ -60,6 +66,11 @@ def backup(node: Phone, *args: str, targets: str | None = None, **env: str) -> s
                           text=True, capture_output=True, timeout=300, stdin=subprocess.DEVNULL)
     proc.out = proc.stdout + proc.stderr
     return proc
+
+
+def next_second() -> None:
+    """A backup's name counts seconds, and here one takes less than that."""
+    time.sleep(1.001 - time.time() % 1)
 
 
 def archives(folder: Path) -> list[Path]:
@@ -98,6 +109,46 @@ def test_a_backup_is_proven_recorded_and_restores_on_a_new_phone(phone):
     assert (restored / '.rightsframes' / 'node-pins.jsonl').read_bytes() == phone.pins.read_bytes()
     keys = sorted(p.name for p in phone.data.glob('*.pem'))
     assert keys and sorted(p.name for p in (restored / 'rightsframes-data').glob('*.pem')) == keys
+
+
+def on_a_terminal(argv: list[str], env: dict[str, str], question: bytes, answer: str) -> tuple[int, str]:
+    """Runs a command on a terminal of its own and types the answer once it asks: (exit code, screen)."""
+    import pty  # not on Windows, where this file is read and skipped
+    child, terminal = pty.fork()
+    if child == 0:
+        try:
+            os.execve(argv[0], argv, env)
+        finally:
+            os._exit(127)
+    screen = b''
+    with contextlib.suppress(OSError):  # the terminal is gone once the command has ended
+        while part := os.read(terminal, 4096):
+            screen += part
+            if answer and question in screen:
+                os.write(terminal, answer.encode() + b'\n')
+                answer = ''
+    os.close(terminal)
+    return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), screen.decode()
+
+
+def test_a_new_phone_asks_for_the_passphrase_and_keeps_the_one_that_opens_the_backup(phone):
+    before = entries(phone.data)
+    assert backup(phone, targets=str(phone.card)).returncode == 0
+    env = {**phone.env, **new_phone(phone)}
+    home = Path(env['HOME'])
+    kept = home / '.rightsframes' / 'secrets' / 'rf_key_passphrase'
+    kept.unlink()  # it holds nothing at all
+    restore = [BASH, str(SCRIPT), 'restore', str(phone.card)]
+
+    code, screen = on_a_terminal(restore, env, b'key passphrase: ', 'not the right passphrase')
+    assert code == 4 and 'the key passphrase does not open it' in screen, screen
+    assert not kept.exists() and not (home / 'rightsframes-data').exists()
+
+    code, screen = on_a_terminal(restore, env, b'key passphrase: ', 'correct horse battery staple')
+    assert code == 0 and 'correct horse' not in screen, screen
+    assert f'bash {phone.repo}/termux/rf.sh install' in screen
+    assert kept.read_text() == 'correct horse battery staple\n' and kept.stat().st_mode & 0o077 == 0
+    assert entries(home / 'rightsframes-data') == before
 
 
 def test_the_passphrase_is_never_in_a_backup_wherever_it_is_kept(phone):
@@ -155,11 +206,15 @@ def test_another_tools_folder_is_backed_up_once_it_is_named(phone):
         (state / name / 'file').write_text(name)
     (state / 'backup').mkdir(exist_ok=True)
     (state / 'backup' / 'also').write_text('one\ntwo\n')
+    (state / 'backup' / 'rclone.conf').write_text('the login to the drive\n')
     proc = backup(phone, targets=str(phone.card))
     assert proc.returncode == 0 and ': three' in proc.out, proc.out
     restored = restored_state(phone)
     assert [name for name in ('one', 'two', 'three') if (restored / name / 'file').is_file()] == ['one', 'two']
     assert (restored / 'daily').is_dir()
+    # The new phone goes on taking them, and nothing else of rf-backup's own came along.
+    assert (restored / 'backup' / 'also').read_text() == 'one\ntwo\n'
+    assert sorted(path.name for path in (restored / 'backup').iterdir()) == ['also', 'rf-backup.log']
 
 
 def test_another_tools_keys_are_pointed_out_with_a_command_that_adds_them(phone):
@@ -185,7 +240,7 @@ def test_every_record_the_nodes_own_scripts_keep_is_in_a_backup():
     used = {name for script in (ROOT / 'termux').glob('*.sh')
             for name in re.findall(r'(?:HOME|~)/\.rightsframes/([\w-]+(?:\.jsonl)?)', script.read_text(encoding='utf-8'))}
     taken = set(re.search(r"^STATE = f'([^{]+)", SCRIPT.read_text(encoding='utf-8'), re.M).group(1).split())
-    assert used - taken == {'backup', 'pinnacle', 'secrets'}  # its own files, service logs, the passphrase
+    assert used - taken == {'pinnacle', 'secrets'}  # service logs, the passphrase
     assert taken <= used
 
 
@@ -289,6 +344,17 @@ def test_retention_keeps_the_newest_and_the_first_of_each_month(phone):
     assert (phone.card / 'mine.txt').exists(), 'only backups are ever pruned'
 
 
+def test_retention_keeps_the_last_backup_of_each_day(phone):
+    phone.card.mkdir()
+    old = [f'rf-backup-202501{day:02d}T{hour:02d}0000Z-a00000001.rfb' for day in range(1, 11) for hour in (1, 9, 17)]
+    for name in old:
+        (phone.card / name).write_text('old')
+    assert backup(phone, targets=str(phone.card), RF_BACKUP_KEEP='4').returncode == 0
+    names = [p.name for p in archives(phone.card)]
+    # The first of the month; the last one of days 8, 9 and 10, and today's; the newest four.
+    assert names[:-1] == [old[0], *[name for name in old if name[16:21] in ('08T17', '09T17')], *old[27:]]
+
+
 def test_status_needs_attention_without_a_recent_backup(phone):
     proc = backup(phone, 'status', targets=str(phone.tmp / 'no-card' / 'backups'))
     assert proc.returncode == 2 and 'is the card or drive in?' in proc.out, proc.out
@@ -341,9 +407,7 @@ def test_a_night_the_phone_slept_through_is_backed_up_once_after_the_days_anchor
     # Cron asks rf-daily twice an hour, and nothing else has to be scheduled for the backup.
     proc = phone.run('catch-up')
     assert proc.returncode == 0 and phone.pin_seqs() == [1, 2, 3], proc.out
-    assert len(archives(phone.card)) == 1, 'the day comes first'
-    proc = phone.run('catch-up')
-    assert proc.returncode == 0 and 'the last backup began at' in proc.out, proc.out
+    assert proc.out.index('● published') < proc.out.index('the last backup began at'), 'the day comes first'
     assert [path.name[-12:] for path in archives(phone.card)] == ['00000002.rfb', '00000003.rfb'], 'with the anchor of the day'
     assert phone.run('catch-up').out == ''
     assert phone.entry_types().count('node.backup') == 2 and phone.pin_seqs() == [1, 2, 3]
@@ -352,7 +416,7 @@ def test_a_night_the_phone_slept_through_is_backed_up_once_after_the_days_anchor
 def test_catch_up_backs_up_only_when_it_is_overdue(phone):
     home = installed(phone, phone.card)
     nowhere = str(phone.tmp / 'nowhere')  # without a ledger a run stops once it has started, which is all this looks at
-    assert backup(phone, 'catch-up', RF_DATA_DIR=nowhere).out == '', 'the first run is the timer\'s, or yours'
+    assert backup(phone, 'catch-up', RF_DATA_DIR=nowhere).out == '', 'nothing to save yet'
     for hours, end, due in (
             (23.9, 'END rc=0', False),  # tonight's own run is still to come
             (24.2, 'END rc=0', True),
@@ -403,11 +467,131 @@ def test_one_target_that_answers_does_not_wait_for_another(phone):
     assert len(archives(phone.tmp / 'remote' / 'RightsFrames')) == len(archives(drive)) == 1
 
 
+def test_a_public_anchor_that_no_backup_holds_is_backed_up_at_once(phone):
+    """A phone lost with a public anchor in no backup could not continue the record."""
+    installed(phone, phone.card)
+    assert backup(phone).returncode == 0
+    held = lambda: [int(path.name[-12:-4]) for path in archives(phone.card)]  # noqa: E731
+    assert held() == [2] and backup(phone, 'catch-up').out == ''
+    # The daily run backs its own anchor up, and keeps its own exit code.
+    proc = phone.run()
+    assert proc.returncode == 0 and 'anchor #3 is in no backup yet' in proc.out, proc.out
+    assert held() == [2, 3] and backup(phone, 'catch-up').out == ''
+    # An anchor in between, as a recorded agent run makes, waits for the next half hour only.
+    assert phone.run('anchor').returncode == 0 and held() == [2, 3]
+    proc = backup(phone, 'status')
+    assert proc.returncode == 0 and 'anchors to #3 of #4' in proc.out, proc.out
+    proc = phone.run('catch-up')
+    assert proc.returncode == 0 and 'anchor #4 is in no backup yet' in proc.out, proc.out
+    assert held() == [2, 3, 4] and phone.run('catch-up').out == ''
+    # A backup that fails does not make the day fail, and has its own notification.
+    phone.card.rename(phone.tmp / 'card' / 'gone')
+    phone.card.parent.rename(phone.tmp / 'no-card')
+    proc = phone.run()
+    assert proc.returncode == 0 and phone.pin_seqs()[-1] == 5 and 'is the card or drive in?' in proc.out, proc.out
+    assert 'RightsFrames backup: exit 2' in phone.notifications()
+
+
+def test_a_new_anchor_does_not_hurry_a_backup_that_needs_something_else_first(phone):
+    home = installed(phone, phone.card)
+    log = home / 'rf-backup.log'
+    for hours, end, due in ((1.9, 'END rc=2', False), (2.1, 'END rc=2', True),  # a target out of reach: every two hours
+                            (0.1, 'END rc=4', True),    # saved, with a warning: the ledger still goes
+                            (0.1, 'END rc=0', True), (0.1, '', False)):  # under way, or broken off
+        last_backup(home, hours, end)
+        log.write_text(log.read_text().replace('archive x', 'archive rf-backup-20261229T031800Z-a00000001.rfb: 9 files'))
+        proc = backup(phone, 'catch-up', RF_KEY_PASSPHRASE_FILE='/nowhere', RF_BACKUP_RECORD='0')
+        assert ('anchor #2 is in no backup yet' in proc.out) is due, (hours, end, proc.out)
+    # An archive that did not prove names no anchor: it needs you, not another try.
+    log.write_text(f'{stamp(1)} START rf-backup 1.3.0\n{stamp(1)} bad backup it was changed\n{stamp(1)} END rc=4\n')
+    assert backup(phone, 'catch-up').out == ''
+
+
+def test_the_timers_own_run_has_nothing_to_do_after_the_days_backup(phone):
+    home = installed(phone, phone.card)
+    command = f'{BASH} {SCRIPT} >>{home}/cron.out 2>&1'  # the job as cron runs it
+
+    def timer() -> str:
+        (home / 'cron.out').write_text('')
+        done = subprocess.run([BASH, '-c', command], cwd=phone.tmp, env=phone.env, timeout=300, stdin=subprocess.DEVNULL)
+        assert done.returncode == 0, (home / 'cron.out').read_text()
+        return (home / 'cron.out').read_text()
+
+    assert 'copy read back byte for byte' in timer()
+    assert 'nothing new to save' in timer() and len(archives(phone.card)) == 1
+    next_second()
+    assert 'copy read back byte for byte' in backup(phone).out, 'one that you ask for is always made'
+    assert phone.run('anchor').returncode == 0
+    assert 'copy read back byte for byte' in timer() and len(archives(phone.card)) == 3
+    log = home / 'rf-backup.log'
+    log.write_text(re.sub(r'^\S+', stamp(13), log.read_text(), flags=re.MULTILINE))
+    assert 'copy read back byte for byte' in timer(), 'the entries since then count as well'
+
+
+def test_a_drill_restores_the_newest_backup_and_throws_it_away(phone):
+    installed(phone, phone.card)
+    proc = backup(phone, 'drill')
+    assert proc.returncode == 4 and 'no backup here yet' in proc.out, proc.out
+    assert backup(phone).returncode == 0
+    before = {p: p.read_bytes() for p in phone.home.rglob('*') if p.is_file() and 'backup' not in p.parts}
+    proc = backup(phone, 'drill')
+    assert proc.returncode == 0, proc.out
+    assert 'passes the independent verifier' in proc.out and 'fetched and restored in' in proc.out
+    # Only the ledger has changed: it records the drill, and this is no backup.
+    after = {p: p.read_bytes() for p in phone.home.rglob('*') if p.is_file() and 'backup' not in p.parts}
+    assert {p.name for p in after if after[p] != before.get(p)} <= {'ledger.db', 'ledger.db-wal', 'ledger.db-shm'}
+    entry_id, _, kind, payload, *_ = entries(phone.data)[-1]
+    assert kind == 'node.backup.drill' and f'entry {entry_id} records the drill' in proc.out
+    [archive] = archives(phone.card)
+    drilled = json.loads(payload)['targets'][str(phone.card)]
+    assert (drilled['result'], drilled['archive'], drilled['anchors']) == ('restored', archive.name, 2)
+    assert not list(phone.home.glob('rightsframes-restore-*'))
+    # rf-all asks once a month.
+    assert backup(phone, 'drill', '--monthly').out.count('●') == 1 and len(entries(phone.data)) == entry_id
+    last = phone.home / '.rightsframes' / 'backup' / 'drilled'
+    os.utime(last, (last.stat().st_atime, last.stat().st_mtime - 31 * 86400))
+    assert 'passes the independent verifier' in backup(phone, 'drill', '--monthly').out
+
+
+def test_a_drill_finds_what_would_not_restore(phone):
+    installed(phone, phone.card)
+    assert backup(phone).returncode == 0
+    [archive] = archives(phone.card)
+    good = archive.read_bytes()
+    archive.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))
+    proc = backup(phone, 'drill')
+    assert proc.returncode == 4 and 'it was changed' in proc.out, proc.out
+    assert json.loads(entries(phone.data)[-1][3])['targets'] == {str(phone.card): {'result': 'failed'}}
+    assert not (phone.home / '.rightsframes' / 'backup' / 'drilled').exists()
+    archive.write_bytes(good)
+    # The backup of another history, though it holds together in itself.
+    with contextlib.closing(sqlite3.connect(phone.data / 'ledger.db')) as conn, conn:
+        conn.execute('DROP TRIGGER IF EXISTS ledger_no_update')
+        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall():
+            conn.execute(f'DROP TRIGGER {name}')
+        count = json.loads(entries(phone.data)[-2][3])['entries']
+        conn.execute('UPDATE ledger_entries SET entry_hash = ? WHERE id = ?', ('0' * 64, count))
+    proc = backup(phone, 'drill', RF_BACKUP_RECORD='0')
+    assert proc.returncode == 4 and 'holds another history than the ledger on this phone' in proc.out, proc.out
+    assert backup(phone, 'drill', str(phone.tmp / 'no-card' / 'x')).returncode == 2
+    assert backup(phone, 'drill', 'one', 'two').returncode == 1
+
+
 @pytest.mark.parametrize('schedule', ['23 5 * * 0', '23 5,17 * * *', '#23 5 * * *'])
 def test_catch_up_is_only_for_a_backup_once_a_day(phone, schedule):
     last_backup(installed(phone, phone.card, schedule=schedule), hours_ago=300)
     proc = backup(phone, 'catch-up')
     assert (proc.returncode, proc.out) == (0, '') and not phone.card.exists()
+
+
+def test_a_crontab_that_lost_the_backups_line_does_not_end_the_backups(phone):
+    installed(phone, phone.card)
+    phone.crontab.unlink()
+    for reason in ('this phone has made no backup yet', 'anchor #3 is in no backup yet'):
+        proc = backup(phone, 'catch-up')
+        assert proc.returncode == 0 and reason in proc.out, proc.out
+        assert backup(phone, 'catch-up').out == ''
+        assert phone.run('anchor').returncode == 0
 
 
 def test_catch_up_leaves_a_backup_that_is_under_way_alone(phone):
