@@ -133,7 +133,8 @@ audit.
   runs with every test run, so that it cannot stop unnoticed once more.
 - **The buyer check counts only forgeries as rejected attacks** (1.6.1): 15 of 15. It said 17 of
   17, because it counted a rewritten history without a pin, which it reports as unproven, and an
-  honest ledger too.
+  honest ledger too. It also waits 14 days for a time-stamp's revocation evidence, as long as the
+  node looks for it, before it calls it missing.
 - **`rf evidence` names its file `.zip`**, which it is, and no longer `.json`.
 - **Old facts in the documents.** The README said that every claim had been "independently
   adversarially tested", which it had not, and that the newest release is checked every hour,
