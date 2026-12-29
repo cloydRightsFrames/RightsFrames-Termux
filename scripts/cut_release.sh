@@ -132,7 +132,7 @@ checks() {
     sleep "$POLL"
   done
   say "all $count checks on ${1:0:10} are done, and none failed"
-  if [ -n "$without" ]; then say 'GitHub had no Mac to give, so nothing was tested on one'; fi
+  if [ -n "$without" ]; then say 'not waited for: the tests on a Mac, because GitHub has none to give'; fi
 }
 
 git fetch --quiet origin main || die 'GitHub cannot be reached; run the same command again later'

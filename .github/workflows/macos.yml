@@ -11,7 +11,7 @@ permissions:
   contents: read
 on:
   push:
-    branches: [main, claude/fervent-goodall-m917yz]
+    branches: [main]
   pull_request:
   workflow_dispatch:  # in a fork, anyone can repeat it: Actions, macOS, Run workflow
   schedule:
@@ -161,8 +161,8 @@ jobs:
           echo "::warning title=No Mac yet::GitHub had no Mac to give (try $GITHUB_RUN_ATTEMPT). mac-again.yml asks for one again."
           post() { gh api -X POST "$actions/$1" "${@:2}" || { sleep 10; gh api -X POST "$actions/$1" "${@:2}"; }; }
           post workflows/mac-again.yml/dispatches -f "ref=$BRANCH" -f "inputs[run]=$GITHUB_RUN_ID" ||
-            echo 'Nobody asks again: this is a fork, or mac-again.yml is not on the default branch.'
-          post "runs/$GITHUB_RUN_ID/cancel" || echo 'The run cannot be stopped from here: this is a fork.'
+            echo 'Nobody asks again: this is a pull request from a fork, or mac-again.yml is not on the default branch.'
+          post "runs/$GITHUB_RUN_ID/cancel" || echo 'The run cannot be stopped from here: this is a pull request from a fork.'
           sleep 180
 
   checked:

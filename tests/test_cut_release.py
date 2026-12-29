@@ -200,7 +200,7 @@ def test_a_run_that_was_stopped_for_want_of_a_mac_is_no_failure(world, attempt):
     assert world.stops('not every check').endswith('nothing was tagged:\n  Termux: cancelled\n')
     world.answers(checks=[checks(*stopped)])
     code, out = world.cut()
-    assert code == 0 and 'all 1 checks on' in out and 'GitHub had no Mac to give, so nothing was tested on one\n' in out, out
+    assert code == 0 and 'all 1 checks on' in out and 'not waited for: the tests on a Mac, because GitHub has none to give\n' in out, out
 
 
 def test_a_release_waits_for_the_first_try_to_get_a_mac_and_not_for_the_later_ones(world):
@@ -216,7 +216,7 @@ def test_a_release_waits_for_the_first_try_to_get_a_mac_and_not_for_the_later_on
     world.stops('GitHub has not finished its checks')
     world.answers(runs=[second], macs=[None, second], **{'jobs 8': [None, NO_MAC]})
     code, out = world.cut()
-    assert code == 0 and 'all 1 checks on' in out and 'GitHub had no Mac to give, so nothing was tested on one\n' in out, out
+    assert code == 0 and 'all 1 checks on' in out and 'not waited for: the tests on a Mac, because GitHub has none to give\n' in out, out
 
 
 def test_jobs_that_ran_out_of_time_get_one_more_try(world):

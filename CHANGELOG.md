@@ -36,8 +36,8 @@ every release is an annotated tag built, reproduced and attested by
   run counted as failed although nothing had been tested. Now everything that needs a Mac is one
   job in a workflow of its own (`.github/workflows/macos.yml`), which stops waiting before GitHub
   gives up, and `mac-again.yml` asks for a Mac again until one comes. What fails on a Mac still
-  fails the run. `scripts/cut_release.sh` waits for the first try only, and says so when nothing
-  was tested on a Mac.
+  fails the run. `scripts/cut_release.sh` waits for the first try only, and says so when it goes on
+  without a Mac.
 - **The ownership declaration is signed for everything up to v0.8.0**, on 29 December 2026
   (`docs/IP-OWNERSHIP.md`, `legal/README.md`). In it the owner names OpenAI's ChatGPT as a further
   AI tool that wrote code. The README, the ownership record and the copyright worksheet now say so.
