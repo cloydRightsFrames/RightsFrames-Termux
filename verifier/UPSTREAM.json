@@ -1,14 +1,14 @@
 {
   "repository": "https://github.com/cloydRightsFrames/rightsframes-verify",
   "package": "rightsframes-verify",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "path": "rightsframes_verify/",
   "sha256": {
-    "rf_cose.py": "fe621ac3b9a9f32535c813b13418b520518ceda7f14442dbd389546be8ccb1c7",
+    "rf_cose.py": "57bab05973753b2be88e5c9bc7254a405c5d2d84a97d001cca21ffc834f0f92a",
     "rf_slhdsa.py": "8314e7d18cc12b40c68442df1093e6c5def4854968b93eb594ec8dce2a2d1789",
     "rf_timestamp.py": "1f3e2d57b4d9fb3591e87a4c378f992891b30d61f379b50d8408943dee519320",
     "rf_verify.py": "c79ffe758dca2bcf8530de0f80895b1c0375bb9623606907630556095ab621a9",
-    "rf_witness.py": "a5bf8b469c02b330836192ba86c0af02b29bd6b30e90592545bd29e67955a9a8",
+    "rf_witness.py": "d8ec8d698fda4b18fb8a0ad412a49a596208e831df381412b75022eb1a42fbc7",
     "tsa-roots.pem": "69c7a0fae841afffbcc040b97a7bd862f53fa6f3baaf8a991d0a60a95fdfc75a"
   }
 }

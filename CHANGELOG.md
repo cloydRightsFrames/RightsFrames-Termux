@@ -34,10 +34,21 @@ every release is an annotated tag built, reproduced and attested by
   test suite did not.
 
 ### Changed
+- **The log that witnesses cosign has a name under the project's own domain**:
+  `rightsframes.online/anchor-log/` and the hash of anchor 1, instead of
+  `rightsframes/anchor-log/` and that hash, as the public witness network asks. Each node still
+  has exactly one name, worked out from its ledger. The checkpoint key stays the same, but the
+  verifier key contains the name, so witnesses that know a log by its old name need the new one
+  (`rf witness show` prints it). A checkpoint under the old name is refused: until witnesses
+  cosign the new one, export evidence with `--no-checkpoint`. COSE receipts keep the name they
+  have, because every root already signed for them carries it.
+- `verifier/` is now a copy of
+  [rightsframes-verify](https://github.com/cloydRightsFrames/rightsframes-verify) 0.2.0, which
+  has the same change.
 - Packages updated, each at least 7 days after its release: fastapi 0.168.4, uvicorn 0.58.0
   and starlette 1.11.2; for the checks on GitHub CodeQL 4.39.7, TruffleHog 3.100.2, Semgrep
-  1.190.0, Ruff 0.17.8 and what Semgrep, Ruff and pip-audit need. Semgrep now asks for fixed opentelemetry versions itself, so the lock
-  no longer forces them.
+  1.190.0, Ruff 0.17.8 and what Semgrep, Ruff and pip-audit need. Semgrep now asks for fixed
+  opentelemetry versions itself, so the lock no longer forces them.
 
 ### Fixed
 - **Old facts in the documents.** The README and `docs/CRYPTOGRAPHY-INVENTORY.md` said the
