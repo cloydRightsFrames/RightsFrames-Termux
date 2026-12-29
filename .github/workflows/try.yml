@@ -1,4 +1,4 @@
-# Temporary: how does a run end that stops waiting by itself?
+# Temporary: may GitHub's own token repeat a run that was stopped? It runs mac-again.yml's step.
 name: Try
 permissions:
   contents: read
@@ -6,40 +6,24 @@ on:
   push:
     branches: [claude/fervent-goodall-m917yz]
 jobs:
-  made:
-    name: Try, made before
+  again:
+    name: Try, asking again
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - run: echo made
-  mac:
-    name: Try, the machine that never comes
-    needs: made
-    if: ${{ github.run_attempt <= 2 }}
-    runs-on: no-such-machine
-    timeout-minutes: 5
-    steps:
-      - run: echo here
-  watch:
-    name: Try, the wait for it
-    needs: made
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       actions: write
+      contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
+          RUN: '52596498662'
         run: |
-          if [ "$GITHUB_RUN_ATTEMPT" -gt 2 ]; then echo '::warning title=Never::It never came.'; exit; fi
-          sleep 40
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[]|[.name,.status,.conclusion,.runner_name,.labels[0]]|@json'
-          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
-          sleep 120
-  after:
-    name: Try, after it
-    needs: mac
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - run: echo after
+          python3 - > step.sh <<'X'
+          import textwrap
+          text, mark = open('.github/workflows/mac-again.yml').read(), '        run: |\n'
+          print(textwrap.dedent(text[text.index(mark) + len(mark):]))
+          X
+          bash -eo pipefail step.sh

@@ -40,9 +40,9 @@ Apart from every pull request and every push to `main`, in UTC:
 | Mondays, 05:41 | OpenSSF Scorecard | `scorecard.yml` |
 | Wednesdays, 04:23 | Longer fuzzing | `fuzz.yml` |
 
-GitHub often has no Mac to give. A run of `macos.yml` that got none is not counted as failed: it
-starts `mac-again.yml`, which asks for one again, 23 times at most. A test that fails on a Mac
-fails the run.
+GitHub often has no Mac to give, and would then count a run of `macos.yml` as failed. So the run
+stops itself before that, which leaves it as "cancelled", and `mac-again.yml` asks for one again,
+23 times at most. A test that fails on a Mac fails the run.
 
 Dependabot proposes new versions seven days after their release: for the node's packages and the
 container image every day, for the tools of the checks, the actions and the programs in

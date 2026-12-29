@@ -32,11 +32,12 @@ every release is an annotated tag built, reproduced and attested by
 
 ### Changed
 - **A Mac that GitHub does not have no longer looks like a failed check.** Since November 2026
-  GitHub has too few Macs: a job that gets none within a quarter of an hour is cancelled, and its
+  GitHub has too few Macs: it gives up on a job that gets none within a quarter of an hour, and the
   run counted as failed although nothing had been tested. Now everything that needs a Mac is one
-  job in a workflow of its own (`.github/workflows/macos.yml`), and `mac-again.yml` asks for a Mac
-  again until one comes. What fails on a Mac still fails the run. `scripts/cut_release.sh` waits
-  for the first try only, and names what no Mac has tested.
+  job in a workflow of its own (`.github/workflows/macos.yml`), which stops waiting before GitHub
+  gives up, and `mac-again.yml` asks for a Mac again until one comes. What fails on a Mac still
+  fails the run. `scripts/cut_release.sh` waits for the first try only, and says so when nothing
+  was tested on a Mac.
 - **The ownership declaration is signed for everything up to v0.8.0**, on 29 December 2026
   (`docs/IP-OWNERSHIP.md`, `legal/README.md`). In it the owner names OpenAI's ChatGPT as a further
   AI tool that wrote code. The README, the ownership record and the copyright worksheet now say so.

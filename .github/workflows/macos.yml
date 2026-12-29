@@ -1,17 +1,17 @@
 # Everything that needs a Mac: the whole test suite, evidence that goes there and back, and the
 # newest release, checked there as a buyer does.
 #
-# Since November 2026 GitHub has too few Macs. A job that gets none within a quarter of an hour is
-# cancelled, and its run counts as failed, although nothing was tested and nothing is wrong. So one
-# job does all of it, in a workflow that no other check waits for. When no Mac came, "Result on
-# macOS" says so and has mac-again.yml ask for one more, until one comes. What fails on a Mac still
+# Since November 2026 GitHub has too few Macs. After a quarter of an hour in the queue it gives up on
+# a job, and the run counts as failed, although nothing was tested and nothing is wrong. So one job
+# does all of it, in a workflow that no other check waits for. "Wait for a Mac" stops the run before
+# GitHub gives up, and mac-again.yml asks for a Mac again, until one comes. What fails on a Mac
 # fails the run.
 name: macOS
 permissions:
   contents: read
 on:
   push:
-    branches: [main]
+    branches: [main, claude/fervent-goodall-m917yz]
   pull_request:
   workflow_dispatch:  # in a fork, anyone can repeat it: Actions, macOS, Run workflow
   schedule:
@@ -74,14 +74,11 @@ jobs:
     if: ${{ !cancelled() && github.run_attempt <= 24 }}
     runs-on: macos-15
     timeout-minutes: 35
-    # A Mac that never came must not fail the run. A failure on one does, in "result".
-    continue-on-error: true
     permissions:
       contents: read
       attestations: read
     outputs:
       evidence: ${{ steps.evidence.outputs.evidence }}
-      passed: ${{ steps.passed.outputs.passed }}
     env:
       RF_DATA_DIR: ${{ github.workspace }}/ci_test
     steps:
@@ -129,9 +126,44 @@ jobs:
         run: bash tools/verify_release_external.sh
       - name: Run full test suite
         run: python tests/run_all.py
-      - name: All of it passed
-        id: passed
-        run: echo 'passed=yes' >> "$GITHUB_OUTPUT"
+
+  wait:
+    name: Wait for a Mac
+    needs: made
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: write  # to stop this run and to start mac-again.yml
+    steps:
+      - name: No Mac came in all these hours
+        if: ${{ github.run_attempt > 24 }}
+        run: echo '::warning title=Not tested on a Mac::GitHub had no Mac to give for this commit, however often it was asked.'
+      - name: Stop before GitHub gives up
+        # A run that is stopped in time is only cancelled, and nobody gets a mail that it failed.
+        # mac-again.yml then repeats what was cancelled: the job for the Mac, and this one.
+        if: ${{ github.run_attempt <= 24 }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
+        run: |
+          actions="repos/$GITHUB_REPOSITORY/actions"
+          look='.jobs[] | select(.labels | any(startswith("macos"))) |
+            if (.runner_name // "") != "" then "came"
+            elif .status == "completed" or now - (.created_at | fromdateiso8601) > 810 then "none"
+            else "waiting" end'
+          state=waiting
+          until [ "$state" = came ] || [ "$state" = none ]; do
+            sleep 30
+            state="$(gh api "$actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq "$look" || echo unknown)"
+          done
+          if [ "$state" = came ]; then echo 'A Mac came.'; exit; fi
+          echo "::warning title=No Mac yet::GitHub had no Mac to give (try $GITHUB_RUN_ATTEMPT). mac-again.yml asks for one again."
+          post() { gh api -X POST "$actions/$1" "${@:2}" || { sleep 10; gh api -X POST "$actions/$1" "${@:2}"; }; }
+          post workflows/mac-again.yml/dispatches -f "ref=$BRANCH" -f "inputs[run]=$GITHUB_RUN_ID" ||
+            echo 'Nobody asks again: this is a fork, or mac-again.yml is not on the default branch.'
+          post "runs/$GITHUB_RUN_ID/cancel" || echo 'The run cannot be stopped from here: this is a fork.'
+          sleep 180
 
   checked:
     name: Evidence of the Mac checked by the others
@@ -178,41 +210,3 @@ jobs:
           printf '%s\n' "$GH_TOKEN" | docker run --rm -i --security-opt seccomp=unconfined \
             -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/made:/made:ro" \
             -v "$PWD/.github/scripts/termux.sh:/termux.sh:ro" "$TERMUX" bash /termux.sh check /made
-
-  result:
-    name: Result on macOS
-    needs: mac
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write  # to start mac-again.yml
-    steps:
-      - name: Passed, failed, or no Mac
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MAC: ${{ needs.mac.result }}
-          PASSED: ${{ needs.mac.outputs.passed }}
-          BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
-        run: |
-          if [ "$PASSED" = yes ]; then
-            echo 'Everything passed on a Mac.'
-            exit
-          elif [ "$MAC" = skipped ]; then
-            echo '::warning title=Not tested on a Mac::GitHub had no Mac to give for this commit, however often it was asked.'
-            exit
-          fi
-          # A job that got a Mac has the name of that machine, also when the machine was lost on the way.
-          until machine="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
-            --jq '.jobs[] | select(.labels | any(startswith("macos"))) | .runner_name // ""')"; do sleep 10; done
-          if [ -n "$machine" ]; then
-            echo '::error title=Failed on a Mac::The job "Suite and evidence on a Mac" says what failed.'
-            exit 1
-          fi
-          echo "::warning title=No Mac yet::GitHub had no Mac to give (try $GITHUB_RUN_ATTEMPT). mac-again.yml asks for one again."
-          for pause in 10 30 0; do
-            ! gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/mac-again.yml/dispatches" \
-              -f "ref=$BRANCH" -f "inputs[run]=$GITHUB_RUN_ID" || exit 0
-            sleep "$pause"
-          done
-          echo 'It could not be asked again from here (a fork, or mac-again.yml is not on the default branch).'

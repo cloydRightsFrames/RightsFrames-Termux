@@ -4,9 +4,9 @@
 # 1. The checks. It stops, with nothing tagged, unless no tracked file is edited, main is checked
 #    out and equal to origin/main, docs/releases/v0.8.0.md and a "## v0.8.0" in CHANGELOG.md are
 #    there, and every GitHub check on the commit has finished without failing; it waits for those
-#    that have not finished. Two exceptions, which it names: a job that GitHub has no Mac for, once
-#    it was asked for one in vain (macos.yml goes on asking), and a job that GitHub stopped at its
-#    time limit, which gets one more try.
+#    that have not finished. Two exceptions, which it names: the tests on a Mac, when GitHub was
+#    asked for one in vain (macos.yml goes on asking), and a job that GitHub stopped at its time
+#    limit, which gets one more try.
 # 2. The tag, annotated, on that commit, and signed when git has a signing key configured
 #    (user.signingkey); if signing then fails, nothing is tagged. It is all this script pushes.
 #    It starts .github/workflows/provenance-gate.yml, which builds, reproduces, attests and
@@ -50,13 +50,16 @@ for tool in git gh; do
 done
 cd "$(git rev-parse --show-toplevel)"
 
-# Did GitHub have no Mac for this job? Then it never ran anywhere. That is so when GitHub gave up on
-# it, and from its second try on also while it waits. Prints the workflow run it belongs to.
+# Prints the runs of macos.yml on commit $1 that were asked for a Mac in vain: those that are over, or
+# in a later try, with no machine for the job that needs one.
 no_mac() {
-  local run
-  run="$(api "actions/jobs/$1" --jq 'select((.labels | length > 0 and all(startswith("macos")))
-    and ((.runner_name // "") == "") and ((.steps // []) | length == 0)
-    and (.status == "completed" or .run_attempt > 1)) | .run_id')" && [ -n "$run" ] && printf '%s\n' "$run"
+  local run tried
+  tried="$(api "actions/workflows/macos.yml/runs?head_sha=$1&per_page=100" \
+    --jq '.workflow_runs[] | select(.status == "completed" or .run_attempt > 1) | .id')" || return 1
+  for run in $tried; do
+    api "actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | select((.labels | any(startswith("macos")))
+      and (.runner_name // "") == "") | .run_id' || return 1
+  done
 }
 
 # Did GitHub stop this job at its time limit? A download that crawled says nothing about the commit.
@@ -87,26 +90,25 @@ AGAIN=''
 
 # Waits until every workflow and check of commit $1 has finished, and stops if one has failed.
 checks() {
-  local look runs rows run id result name open failed without late waits n count waited=0
+  local look runs rows run id result name open failed without late n count waited=0
   for ((look = 1; ; look++)); do
-    open=0 count=0 failed='' without='' late=() waits=()
+    open=0 count=0 failed='' late=()
     # A job that needs another one shows up only once that one is done, so the workflows count too.
     if runs="$(api "actions/runs?head_sha=$1&per_page=100" --jq '.workflow_runs[] | select(.status != "completed") | .id')" &&
       rows="$(api "commits/$1/check-runs?per_page=100" --paginate \
-        --jq '.check_runs[] | [.id, (if .status == "completed" then .conclusion else "open" end), .name] | @tsv')"; then
-      while IFS=$'\t' read -r id result name; do
+        --jq '.check_runs[] | [.id, (if .status == "completed" then .conclusion else "open" end),
+          ((.details_url // "") | capture("/actions/runs/(?<run>[0-9]+)/").run // "-"), .name] | @tsv')" &&
+      without="$(no_mac "$1")"; then
+      while IFS=$'\t' read -r id result run name; do
         [ -n "$id" ] || continue
+        # What waits or was stopped together with the job for the Mac says nothing about the commit.
+        case "$result" in open | cancelled) ! grep -qx "$run" <<< "$without" || continue ;; esac
         count=$((count + 1))
         case "$result" in
           success | neutral | skipped) ;;
-          open)
-            open=$((open + 1))
-            waits+=("$id" "$name") ;;
+          open) open=$((open + 1)) ;;
           *)
-            if [ "$result" = cancelled ] && no_mac "$id" >/dev/null; then
-              count=$((count - 1))
-              without+="${without:+, }$name"
-            elif [ "$result" = cancelled ] && out_of_time "$id"; then
+            if [ "$result" = cancelled ] && out_of_time "$id"; then
               late+=("$id" "$name")
             else
               failed+=$'\n'"  $name: $result"
@@ -121,14 +123,7 @@ checks() {
         fi
       done
       [ -z "$failed" ] || die "not every check on ${1:0:10} is green, so nothing was tagged:$failed"
-      # Only the last two are looked at one by one: GitHub answers 5,000 questions an hour.
-      for ((n = 0; n < ${#waits[@]} && ${#waits[@]} <= 4; n += 2)); do
-        if run="$(no_mac "${waits[n]}")"; then
-          open=$((open - 1)) count=$((count - 1))
-          without+="${without:+, }${waits[n + 1]}"
-          runs="$(grep -vx "$run" <<< "$runs" || true)"
-        fi
-      done
+      for run in $without; do runs="$(grep -vx "$run" <<< "$runs" || true)"; done
       if [ "$count" -gt 0 ] && [ "$open" = 0 ] && [ -z "$runs" ]; then break; fi
     fi
     [ "$look" -lt "$LOOKS" ] || die "GitHub has not finished its checks on ${1:0:10}; nothing was tagged. Run the same command again later."
@@ -137,7 +132,7 @@ checks() {
     sleep "$POLL"
   done
   say "all $count checks on ${1:0:10} are done, and none failed"
-  if [ -n "$without" ]; then say "GitHub had no Mac to give for: $without"; fi
+  if [ -n "$without" ]; then say 'GitHub had no Mac to give, so nothing was tested on one'; fi
 }
 
 git fetch --quiet origin main || die 'GitHub cannot be reached; run the same command again later'

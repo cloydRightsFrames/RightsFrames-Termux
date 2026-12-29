@@ -1,8 +1,8 @@
 """The tests that need a Mac (.github/workflows/macos.yml), and asking again for one (mac-again.yml).
 
-GitHub has too few Macs, and a job that gets none ends as cancelled. That is no failure, and must not
-look like one; but it must not look like a passed test either, and what fails on a Mac has to show.
-The steps are run as they stand in the files, with a stand-in for gh that applies --jq with the real jq.
+GitHub has too few Macs, and gives up on a job that gets none for a quarter of an hour. That is no
+failure, and must not look like one, so the run is stopped before that and repeated later. The steps
+are run as they stand in the files, with a stand-in for gh that applies --jq with the real jq.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -80,10 +81,9 @@ def actions(tmp_path):
 
 
 def test_one_job_of_one_workflow_needs_a_mac():
-    """Each job that asks for one can go without, and holds up whatever waits for it."""
+    """No other check may wait for one."""
     asking = {name: re.findall(r'\bmacos-[\w-]+', re.sub(r'#.*', '', text)) for name, text in WORKFLOWS.items()}
     assert {name: found for name, found in asking.items() if found} == {'macos.yml': ['macos-15']}
-    assert re.search(r'^  mac:\n(?:    .*\n)*?    runs-on: macos-15\n(?:    .*\n)*?    continue-on-error: true\n', MACOS, re.M)
 
 
 def test_the_two_workflows_use_the_same_image_of_termux():
@@ -93,9 +93,9 @@ def test_the_two_workflows_use_the_same_image_of_termux():
 
 def test_it_stops_asking_some_time():
     """GitHub repeats a run fifty times at most, and the page for the maintainer says when it ends here."""
-    tries = int(re.search(r'^  mac:\n(?:    .*\n)*?    if: \$\{\{ !cancelled\(\) && github\.run_attempt <= (\d+) \}\}$', MACOS, re.M)[1])
-    assert 4 <= tries < 50
-    assert f'asks for one again, {tries - 1} times at most' in (ROOT / '.github' / 'SECURITY_SETUP.md').read_text(encoding='utf-8')
+    signs, (tries, *others) = zip(*re.findall(r'^ +if: .*github\.run_attempt (<=|>) (\d+) \}\}$', MACOS, re.M), strict=True)
+    assert sorted(signs) == ['<=', '<=', '>'] and set(others) == {tries} and 4 <= int(tries) < 50
+    assert f'asks for one again, {int(tries) - 1} times at most' in (ROOT / '.github' / 'SECURITY_SETUP.md').read_text(encoding='utf-8')
 
 
 @on_linux
@@ -120,48 +120,47 @@ def test_a_late_mac_compares_with_main_as_it_was(actions, tmp_path):
         assert git('rev-parse', 'origin/main') == commits[expected]
 
 
-WITHOUT = {'id': 5, 'labels': ['macos-15'], 'status': 'completed', 'conclusion': 'cancelled', 'runner_name': '', 'steps': []}
-WITH = WITHOUT | {'conclusion': 'failure', 'runner_name': 'GitHub Actions 2', 'steps': [{}]}
-OTHERS = [{'id': 4, 'labels': ['ubuntu-24.04'], 'status': 'completed', 'conclusion': 'success', 'runner_name': 'GitHub Actions 1', 'steps': [{}]},
-          {'id': 6, 'labels': ['ubuntu-24.04'], 'status': 'completed', 'conclusion': 'skipped', 'runner_name': None, 'steps': []}]
-RESULT, DISPATCH = 'Passed, failed, or no Mac', 'workflows/mac-again.yml/dispatches'
+STOP, DISPATCH, CANCEL = 'Stop before GitHub gives up', 'workflows/mac-again.yml/dispatches', 'runs/77/cancel'
+LINUX = {'labels': ['ubuntu-24.04'], 'status': 'completed', 'runner_name': 'GitHub Actions 1', 'created_at': '2026-12-29T19:00:00Z'}
+
+
+def jobs(minutes: float, status: str = 'queued', runner: str | None = None) -> dict:
+    """What GitHub says about the run while its job for the Mac is so many minutes old."""
+    since = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+    return {'jobs': [LINUX, {'labels': ['macos-15'], 'status': status, 'runner_name': runner, 'created_at': f'{since:%Y-%m-%dT%H:%M:%SZ}'}]}
 
 
 @on_linux
-@pytest.mark.parametrize('mac, says', [({'MAC': 'success', 'PASSED': 'yes'}, 'Everything passed on a Mac.\n'),
-                                       ({'MAC': 'skipped', 'PASSED': ''}, '::warning title=Not tested on a Mac::')])
-def test_it_says_that_all_passed_or_that_no_mac_ever_came(actions, mac, says):
-    code, out = actions.run(step(MACOS, RESULT), BRANCH='main', **mac)
-    assert code == 0 and out.startswith(says) and not actions.asked(''), out
-
-
-# GitHub hands on a failed job as a success, because the job may fail (continue-on-error).
-@on_linux
-@pytest.mark.parametrize('mac', ['success', 'cancelled', 'failure'])
-def test_a_failure_on_a_mac_fails_the_run(actions, mac):
-    """Also when the machine was lost, or stopped at the time limit: a job that had one has its name."""
-    for job in (WITH, WITH | {'conclusion': 'cancelled', 'steps': []}):
-        actions.answers(**{'runs/77/jobs': [None, {'jobs': [*OTHERS, job]}], DISPATCH: [{}]})
-        code, out = actions.run(step(MACOS, RESULT), BRANCH='main', MAC=mac, PASSED='')
-        assert code == 1 and '::error title=Failed on a Mac::' in out and not actions.asked('POST'), out
+@pytest.mark.parametrize('status', ['in_progress', 'completed'])
+def test_once_a_mac_came_the_run_goes_on(actions, status):
+    """However late it came, and whatever became of the job: what fails on a Mac fails the run."""
+    actions.answers(**{'runs/77/jobs': [{'jobs': []}, jobs(1), None, jobs(13), jobs(14, status, 'GitHub Actions 2')]})
+    assert actions.run(step(MACOS, STOP), BRANCH='main')[1].endswith('\nA Mac came.\n')
+    assert len(actions.asked('GET')) == 5 and not actions.asked('POST')
 
 
 @on_linux
-@pytest.mark.parametrize('mac', ['success', 'cancelled', 'failure'])
-def test_without_a_mac_it_fails_nothing_and_asks_again(actions, mac):
-    jobs = {'runs/77/jobs': [{'jobs': [*OTHERS, WITHOUT]}]}
+@pytest.mark.parametrize('last', [jobs(14), jobs(15, 'completed', '')])
+def test_without_a_mac_the_run_is_stopped_and_repeated(actions, last):
     for answers, times in ([{}], 1), ([None, {}], 2):
-        actions.answers(**jobs, **{DISPATCH: answers})
-        code, out = actions.run(step(MACOS, RESULT), BRANCH='main', MAC=mac, PASSED='')
-        assert code == 0 and out.startswith('::warning title=No Mac yet::') and '(try 3)' in out and 'passed' not in out, out
-        assert actions.asked('POST') == [f'POST {DISPATCH} ref=main inputs[run]=77'] * times and 'not be asked' not in out, out
-    # A pull request from a fork may not start anything here.
-    actions.answers(**jobs)
-    code, out = actions.run(step(MACOS, RESULT), BRANCH='main', MAC=mac, PASSED='')
-    assert code == 0 and 'It could not be asked again from here' in out, out
+        actions.answers(**{'runs/77/jobs': [jobs(13), last], DISPATCH: answers, CANCEL: answers})
+        code, out = actions.run(step(MACOS, STOP), BRANCH='main')
+        assert code == 0 and '::warning title=No Mac yet::' in out and '(try 3)' in out and 'Nobody' not in out and 'cannot' not in out, out
+        assert actions.asked('POST') == [f'POST {DISPATCH} ref=main inputs[run]=77'] * times + [f'POST {CANCEL}'] * times, out
 
 
-REPEAT = 'Repeat the job that got no Mac'
+@on_linux
+def test_a_run_that_may_start_nothing_is_still_stopped(actions):
+    """A pull request from a fork may do neither. Before mac-again.yml is on main, GitHub knows no such workflow."""
+    actions.answers(**{'runs/77/jobs': [jobs(14)], CANCEL: [{}]})
+    code, out = actions.run(step(MACOS, STOP), BRANCH='main')
+    assert code == 0 and 'Nobody asks again' in out and 'cannot be stopped' not in out and actions.asked('POST')[-1] == f'POST {CANCEL}', out
+    actions.answers(**{'runs/77/jobs': [jobs(14)]})
+    code, out = actions.run(step(MACOS, STOP), BRANCH='main')
+    assert code == 0 and 'Nobody asks again' in out and 'cannot be stopped' in out, out
+
+
+REPEAT, RERUN = 'Repeat what was stopped', 'runs/77/rerun-failed-jobs'
 
 
 def run(event: str = 'push', status: str = 'completed', **more: object) -> dict:
@@ -169,38 +168,28 @@ def run(event: str = 'push', status: str = 'completed', **more: object) -> dict:
 
 
 @on_linux
-def test_the_job_that_got_no_mac_is_asked_for_again(actions):
-    actions.answers(**{'runs/77': [run(status='in_progress'), None, run()], 'runs/77/jobs': [None, {'jobs': [*OTHERS, WITHOUT]}],
-                       'jobs/5/rerun': [None, None, {}]})
+def test_what_was_stopped_is_repeated_once_the_run_is_over(actions):
+    actions.answers(**{'runs/77': [run(status='in_progress'), None, run()], RERUN: [None, None, {}]})
     code, out = actions.run(step(AGAIN, REPEAT), RUN='77')
     assert code == 0 and out.endswith('Asked again: https://github.com/owner/name/actions/runs/77\n'), out
-    assert actions.asked('POST') == ['POST jobs/5/rerun'] * 3
+    assert actions.asked('') == ['GET runs/77'] * 4 + [f'POST {RERUN}'] * 3
 
 
 @on_linux
 def test_what_github_refuses_for_good_is_said_and_makes_no_failed_check(actions):
     """This runs on main, so a failure here would mark main's newest commit as failed."""
-    for refused in 'runs/77', 'runs/77/jobs', 'jobs/5/rerun':
-        actions.answers(**{'runs/77': [run()], 'runs/77/jobs': [{'jobs': [WITHOUT]}], 'jobs/5/rerun': [{}]} | {refused: [None]})
+    for refused in 'runs/77', RERUN:
+        actions.answers(**{'runs/77': [run()], RERUN: [{}]} | {refused: [None]})
         code, out = actions.run(step(AGAIN, REPEAT), RUN='77')
         assert code != 0 and 'HTTP 403' in out and 'Asked again' not in out, out
-    assert re.search(rf'- name: {REPEAT}\n(?: +#.*\n)* +continue-on-error: true\n', AGAIN)
-
-
-@on_linux
-@pytest.mark.parametrize('job', [WITH, {'runner_name': 'GitHub Actions 2'}, {'steps': [{}]}, {'conclusion': 'success'},
-                                 {'conclusion': 'skipped', 'runner_name': None}, {'labels': ['ubuntu-24.04']}])
-def test_a_job_that_had_a_mac_is_not_repeated(actions, job):
-    actions.answers(**{'runs/77': [run()], 'runs/77/jobs': [{'jobs': [*OTHERS, WITHOUT | job]}], 'jobs/5/rerun': [{}]})
-    code, out = actions.run(step(AGAIN, REPEAT), RUN='77')
-    assert code == 0 and out == 'No job of this run is without a Mac.\n' and not actions.asked('POST'), out
+    assert re.search(rf'- name: {REPEAT}\n(?: +#.*\n)* +continue-on-error: true\n +timeout-minutes: \d\n', AGAIN)
 
 
 @on_linux
 def test_a_pull_request_gets_a_mac_only_for_its_newest_commit_and_while_it_is_open(actions):
     """A repeat for an older commit would also stop the run for the newest one."""
     for pulls, again in ([{'head': {'sha': 'abc'}}], True), ([{'head': {'sha': 'newer'}}], False), ([], False):
-        actions.answers(**{'runs/77': [run('pull_request', pull_requests=pulls)], 'runs/77/jobs': [{'jobs': [WITHOUT]}], 'jobs/5/rerun': [{}]})
+        actions.answers(**{'runs/77': [run('pull_request', pull_requests=pulls)], RERUN: [{}]})
         code, out = actions.run(step(AGAIN, REPEAT), RUN='77')
         assert code == 0 and bool(actions.asked('POST')) == again == ('closed or has a newer commit' not in out), out
 
