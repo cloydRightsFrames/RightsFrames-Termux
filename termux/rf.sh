@@ -1510,7 +1510,7 @@ cmd_proof() {
 
 cmd_evidence() {
   local out
-  out="rf-evidence-$(date -u +%Y%m%dT%H%M%SZ).json"
+  out="rf-evidence-$(date -u +%Y%m%dT%H%M%SZ).zip"
   if [[ $# -gt 0 && $1 != -* ]]; then out=$1; shift; fi
   need_python
   out="$(abs_path "$out")"

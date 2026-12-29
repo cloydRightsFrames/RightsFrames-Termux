@@ -49,6 +49,12 @@ SLH_PUBLIC_KEY_NAME = 'signing_key_slhdsa.pub.pem'
 WITNESSED_NAME = 'witnessed_checkpoint.txt'
 CHECKPOINT_PUBLIC_NAME = 'checkpoint_key.pub.pem'
 ZERO_HASH = '0' * 64
+# What the independent verifier reads of one file in a bundle (verifier/rf_verify.py).
+MAX_MEMBER_BYTES = 256 * 1024 * 1024
+
+
+class BundleTooLarge(ValueError):
+    """The independent verifier would refuse this bundle for its size, so nobody could check it."""
 
 
 def _verifier_module(name: str):
@@ -103,12 +109,14 @@ def _sha(data: bytes) -> str:
 
 
 def export_bundle(data_dir: str | os.PathLike, out_path: str | os.PathLike,
-                  include_checkpoint: bool | None = None) -> dict[str, Any]:
+                  include_checkpoint: bool | None = None, any_size: bool = False) -> dict[str, Any]:
     """Write the bundle and return its manifest.
 
     include_checkpoint: None (the default) includes the node's witnessed checkpoint when
     the bundle can carry it (rf.evidence.v3 needs the ML-DSA-65 key, v4 the suite v6
     keys); True requires it; False leaves it out.
+    any_size: also a bundle that is larger than the verifier reads, for a check of the
+    node's own that has no such limit (tools/rf_pin_anchor.py); otherwise BundleTooLarge.
     """
     data = Path(data_dir).resolve()
     out = Path(out_path)
@@ -170,15 +178,15 @@ def export_bundle(data_dir: str | os.PathLike, out_path: str | os.PathLike,
 
     conn = sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
     try:
+        ledger_bytes, ledger_count, ledger_head = bytearray(), 0, ZERO_HASH
         conn.execute('BEGIN')
-        rows = conn.execute('SELECT id, ts, entry_type, payload, prev_hash, entry_hash '
-                            'FROM ledger_entries ORDER BY id ASC').fetchall()
+        for r in conn.execute('SELECT id, ts, entry_type, payload, prev_hash, entry_hash '
+                              'FROM ledger_entries ORDER BY id ASC'):
+            ledger_bytes += (_canonical({'id': r[0], 'ts': r[1], 'entry_type': r[2], 'payload': r[3],
+                                         'prev_hash': r[4], 'entry_hash': r[5]}) + '\n').encode('utf-8')
+            ledger_count, ledger_head = ledger_count + 1, str(r[5])
     finally:
         conn.close()
-    ledger_bytes = b''.join(
-        (_canonical({'id': r[0], 'ts': r[1], 'entry_type': r[2], 'payload': r[3],
-                     'prev_hash': r[4], 'entry_hash': r[5]}) + '\n').encode('utf-8')
-        for r in rows)
 
     checkpoint_summary: dict[str, Any] = {}
     if checkpoint_note is not None:
@@ -206,6 +214,13 @@ def export_bundle(data_dir: str | os.PathLike, out_path: str | os.PathLike,
     if checkpoint_note is not None:
         members['checkpoint'] = checkpoint_note
         members[CHECKPOINT_PUBLIC_NAME] = checkpoint_pem
+    for name, blob in members.items():
+        if len(blob) > MAX_MEMBER_BYTES and not any_size:
+            raise BundleTooLarge(
+                f'{name} would have {len(blob) / 1e6:.0f} MB, and the independent verifier reads at most '
+                f'{MAX_MEMBER_BYTES / 1e6:.0f} MB of a file: nobody could check this bundle. A receipt for '
+                'an entry (tools/rf_export_receipt.py) and a proof that the record only grew '
+                '(tools/rf_export_consistency.py) stay small at any size of the ledger')
     if v6:
         schema = BUNDLE_SCHEMA_V4
     elif pq_pem is not None:
@@ -216,8 +231,8 @@ def export_bundle(data_dir: str | os.PathLike, out_path: str | os.PathLike,
         'schema': schema,
         'created_at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z'),
         'files': {name: {'sha256': _sha(blob), 'bytes': len(blob)} for name, blob in members.items()},
-        'ledger_count': len(rows),
-        'ledger_head': str(rows[-1][5]) if rows else ZERO_HASH,
+        'ledger_count': ledger_count,
+        'ledger_head': ledger_head,
         'anchor_count': anchor_count,
         'key_id': key_id,
     }
@@ -255,7 +270,11 @@ def main() -> int:
     args = parser.parse_args()
     if not args.data_dir:
         parser.error('--data-dir or RF_DATA_DIR is required')
-    manifest = export_bundle(args.data_dir, args.out, include_checkpoint=False if args.no_checkpoint else None)
+    try:
+        manifest = export_bundle(args.data_dir, args.out, include_checkpoint=False if args.no_checkpoint else None)
+    except BundleTooLarge as exc:
+        print(f'error: {exc}', file=sys.stderr)
+        return 1
     print(f"exported {manifest['ledger_count']} entries, {manifest['anchor_count']} anchors, "
           f"key {manifest['key_id']}")
     if 'pq_key_id' in manifest:

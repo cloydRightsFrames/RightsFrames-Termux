@@ -40,6 +40,9 @@ def _load(name: str, rel: str):
 
 _verifier = _load('rf_verify_pintool', 'verifier/rf_verify.py')
 _exporter = _load('rf_export_pintool', 'tools/rf_export_evidence.py')
+# The verifier's limit protects a buyer from a stranger's bundle. Here a node checks its own
+# ledger, which has to go on, and to be backed up, beyond the size of a bundle for others.
+_verifier.MAX_MEMBER_BYTES = sys.maxsize // 2
 
 
 def read_pins(path) -> list[dict[str, Any]]:
@@ -72,7 +75,7 @@ def _inspect(data_dir, pins):
     try:
         bundle = Path(tmp) / 'bundle.zip'
         # Pins are checked against the anchors; a witnessed checkpoint plays no part here.
-        _exporter.export_bundle(data_dir, bundle, include_checkpoint=False)
+        _exporter.export_bundle(data_dir, bundle, include_checkpoint=False, any_size=True)
         try:
             report = _verifier.verify_bundle(
                 str(bundle),

@@ -78,7 +78,8 @@ class Node:
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
         seconds = time.monotonic() - begun
         if done.returncode:
-            return seconds, '-', f'STOPPED: {(done.stdout.strip().splitlines() or ["exit " + str(done.returncode)])[-1][:300]}'
+            said = [line for line in done.stdout.splitlines() if line.strip() and not line.startswith('PEAK')]
+            return seconds, '-', f'STOPPED: {(said or [f"exit {done.returncode}"])[-1][:300]}'
         return seconds, '-', done.stdout
 
     def measured(self, program: object, *args: object) -> tuple[float, str, str]:
@@ -118,6 +119,9 @@ def measure(entries: int, folder: Path) -> None:
     assert [anchor['ledger_count'] for anchor in log] == [half, entries]
     pins = [part for anchor in log for part in ('--pin-anchor', f'{anchor["seq"]}:{anchor["anchor_hash"]}')]
     bundle, receipt, proof = folder / 'bundle.zip', folder / 'receipt.json', folder / 'proof.json'
+    (folder / 'pins.jsonl').write_text(''.join(json.dumps(
+        {'seq': anchor['seq'], 'anchor_hash': anchor['anchor_hash']}) + '\n' for anchor in log), encoding='utf-8')
+    show('what the daily run checks against the pins', node.measured('tools/rf_pin_anchor.py', 'check', '--pins', folder / 'pins.jsonl'))
     out = show('export the evidence', node.measured('tools/rf_export_evidence.py', '--data-dir', node.data, '--out', bundle))
     if not out.startswith('STOPPED'):
         show('verify it with the independent verifier', node.measured('verifier/rf_verify.py', bundle, *pins), size(bundle) + ' bundle')
@@ -130,7 +134,7 @@ def measure(entries: int, folder: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    parser.add_argument('entries', nargs='*', type=int, default=[10_000, 100_000])
+    parser.add_argument('entries', nargs='*', type=int, metavar='ENTRIES', default=[10_000, 100_000])
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT))
     print(f'{platform.system()} {platform.machine()}, Python {platform.python_version()}, {os.cpu_count()} processors')
