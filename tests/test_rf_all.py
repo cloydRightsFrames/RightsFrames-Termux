@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -435,20 +436,22 @@ def test_open_pull_requests_are_only_listed(phone):
 
 def test_one_at_a_time_and_a_timer_it_starts_does_not_keep_the_next_run_out(phone):
     # rf install may start crond, which runs on after rf-all ends.
-    phone.answer('rf-install', 'sleep 20 >/dev/null 2>&1 & echo $! >"$ANSWERS/crond"')
+    phone.answer('rf-install', '[[ -e $ANSWERS/crond ]] || { sleep 20 >/dev/null 2>&1 & echo $! >"$ANSWERS/crond"; }')
     assert phone.run().returncode == 0
-    try:
-        phone.answer('rf-sync', 'touch "$ANSWERS/started"; while [[ -f $ANSWERS/started ]]; do sleep 0.05; done')
-        first = subprocess.Popen([BASH, str(phone.script)], env=phone.env, stdout=subprocess.PIPE, text=True)
-        deadline = time.monotonic() + 60
-        while not (phone.answers / 'started').exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        second = phone.run()
+    phone.answer('rf-sync', 'touch "$ANSWERS/started"; while [[ -f $ANSWERS/started ]]; do sleep 0.05; done')
+    started = phone.answers / 'started'
+    with ThreadPoolExecutor(1) as other:
+        first = other.submit(phone.run)
+        try:
+            deadline = time.monotonic() + 60
+            while not started.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            second = phone.run()
+        finally:
+            started.unlink()
+            subprocess.run(['kill', (phone.answers / 'crond').read_text().strip()], check=False)
         assert (second.returncode, second.out) == (1, 'rf-all: it is already running\n')
-        (phone.answers / 'started').unlink()
-        assert first.communicate(timeout=60)[0].endswith('ALL DONE\n') and first.returncode == 0
-    finally:
-        subprocess.run(['kill', (phone.answers / 'crond').read_text().strip()], check=False)
+        assert first.result().returncode == 0 and first.result().out.endswith('ALL DONE\n')
 
 
 def test_on_a_terminal_it_shows_how_far_it_is(phone):
@@ -457,19 +460,18 @@ def test_on_a_terminal_it_shows_how_far_it_is(phone):
     phone.answer('apt-dist-upgrade', 'echo "dlstatus:1:35.7143:Retrieving file 1 of 3" >&3; sleep 2.6\n'
                                      'echo "pmstatus:git:55.2:Unpacking git (aarch64)" >&3; sleep 2.2')
     master, slave = pty.openpty()
-    proc = subprocess.Popen([BASH, str(phone.script)], env=phone.env, stdin=subprocess.DEVNULL, stdout=slave, stderr=slave)
-    os.close(slave)
-    seen = b''
-    while True:
-        try:
-            chunk = os.read(master, 4096)
-        except OSError:  # Linux: the last writer closed it
-            break
-        if not chunk:
-            break
-        seen += chunk
+    with ThreadPoolExecutor(1) as other:
+        ran = other.submit(subprocess.run, [BASH, str(phone.script)], env=phone.env, stdin=subprocess.DEVNULL,
+                           stdout=slave, stderr=slave, timeout=60)
+        ran.add_done_callback(lambda _: os.close(slave))
+        seen = b''
+        while True:
+            try:
+                seen += os.read(master, 4096)
+            except OSError:  # nothing has the terminal open any more
+                break
+        assert ran.result().returncode == 0
     os.close(master)
-    assert proc.wait(timeout=60) == 0
     text = seen.decode()
     assert '\r\x1b[K  … 2 packages  downloading, 35%' in text and '\r\x1b[K  … 2 packages  installing, 55%' in text
     # What moves is wiped before the step's line is written.
