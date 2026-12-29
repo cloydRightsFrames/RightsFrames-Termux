@@ -14,6 +14,11 @@ every release is an annotated tag built, reproduced and attested by
 - **The checks inside Termux download from Termux's own server first**
   (`.github/scripts/termux.sh`), and from a mirror only when that server fails. Until now a mirror
   was picked at random, and some of them were far too slow for GitHub's time limit.
+- **The weekly search for leaked keys no longer fails on false alarms**
+  (`.github/workflows/codeql-advanced.yml`). It reads the whole history, in which it takes
+  signatures of public proofs and of test files, and two made-up addresses, for keys: 11 finds in
+  the last such run, no real key among them. There it now counts only a key that works, or one that
+  could not be tried. In every new change, anything that looks like a key still fails the check.
 
 ## v0.8.0
 
