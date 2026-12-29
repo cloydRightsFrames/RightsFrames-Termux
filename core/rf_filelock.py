@@ -20,7 +20,8 @@ def _lock(descriptor: int) -> None:
     while True:
         os.lseek(descriptor, 0, os.SEEK_SET)
         try:
-            return msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            return
         except PermissionError:  # another one holds it
             time.sleep(0.05)
 
