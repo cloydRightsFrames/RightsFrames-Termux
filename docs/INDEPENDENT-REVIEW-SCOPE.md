@@ -53,7 +53,7 @@ claims 1 to 13, phase 2 claims 14 to 19, phase 3 claims 20 to 27.
 | Node command, updates, upkeep | `termux/rf.sh`, `termux/rf-all.sh`, `termux/rf-sync.sh`, `termux/rf-attest.sh`, `termux/rf-reclaim.sh`, `termux/rf-pinnacle.sh` | ~5,070 | Updates from the pinned origin only, and forward only; nothing deleted that cannot be rebuilt; no secret on the screen, in a log or in a commit | 3 |
 | HTTP API | `core/app.py`, `core/rf_api_v1.py` | ~650 | Authentication, scopes, limits, idempotency | 3 |
 | Agent gate | `core/rf_agent_gate.py`, `core/rf_agent_service.py`, `core/rf_agent_sdk.py`, `tools/rf_agent_sign.py` | ~420 | That one grant allows one recording of exactly one event | 3 |
-| Releases | `.github/workflows/provenance-gate.yml`, `.github/workflows/slsa-build-l3.yml`, `scripts/cut_release.sh`, `tools/verify_release_external.sh`, `tools/rf_release_sbom.py`, `tools/verify_supply_chain_policy.py` | ~1,540 | That a release is the tagged source and nothing else, and that a buyer can tell | 3 |
+| Releases | `.github/workflows/provenance-gate.yml`, `.github/workflows/slsa-build-l3.yml`, `scripts/cut_release.sh`, `tools/verify_release_external.sh`, `tools/rf_release_sbom.py`, `tools/verify_supply_chain_policy.py` | ~1,690 | That a release is the tagged source and nothing else, and that a buyer can tell | 3 |
 | Website | `site/worker.mjs` | ~80 | That it serves this repository's pages and nothing else | 3 |
 
 Formats: [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md) (`rf.evidence.v1/v2/v3/v4`,

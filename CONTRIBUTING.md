@@ -98,8 +98,12 @@ at Cloudflare, on any device:
 
 `main` requires two approvals, the last push approved by someone other than
 its author, and every required check green and up to date. Merges are
-squash-only. Releases are cut by pushing an annotated `v*` tag on a green
-`main` commit; `provenance-gate.yml` does the rest.
+squash-only.
+
+`bash scripts/cut_release.sh vX.Y.Z` publishes a release: it waits for the checks
+of `main`, pushes an annotated tag, waits until `provenance-gate.yml` has built,
+attested and published it, and checks the result as a buyer does. Its text is
+`docs/releases/vX.Y.Z.md`, and `CHANGELOG.md` needs a `## vX.Y.Z`.
 
 ## Commit messages
 

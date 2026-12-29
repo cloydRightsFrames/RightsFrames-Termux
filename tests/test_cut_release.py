@@ -1,0 +1,286 @@
+"""scripts/cut_release.sh from the checks to the published release, and the text that the release gets.
+
+GitHub is played by a bare repository for git, and by a stand-in for gh that answers from a file,
+applying --jq with the real jq.
+"""
+from __future__ import annotations
+
+import itertools
+import json
+import os
+import shutil
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+REPO, TAG = 'cloydRightsFrames/RightsFrames-Termux', 'v9.9.9'
+NAME = f'RightsFrames-Termux-{TAG}'
+pytestmark = pytest.mark.skipif(os.name == 'nt' or not all(map(shutil.which, ('bash', 'git', 'jq', 'tar'))),
+                                reason='needs a POSIX shell with git, jq and tar')
+
+GH = '''#!{python}
+"""Each kind of question has a list of answers in github.json: one per question, and the last one stays."""
+import json, os, pathlib, subprocess, sys
+world, args = pathlib.Path(os.environ['WORLD']), sys.argv[1:]
+option = lambda name: args[args.index(name) + 1] if name in args else None
+github = json.loads((world / 'github.json').read_text())
+tagged = subprocess.run(['git', 'rev-parse', '--quiet', '--verify', 'refs/tags/{tag}'], cwd=world / 'github.git', capture_output=True).returncode == 0
+if args[:2] == ['release', 'create']:
+    notes = option('--notes-file')
+    (world / 'created.json').write_text(json.dumps([args, notes and pathlib.Path(notes).read_text()]))
+    sys.exit()
+assert args[0] == 'api', args
+path = next(arg for arg in args[1:] if arg.startswith('repos/'))
+path = path.removeprefix('repos/{repo}/').split('?')[0]
+if path == 'releases/tags/{tag}': kind = 'release'
+elif path == 'git/ref/tags/{tag}': kind = 'ref'
+elif path == 'actions/workflows/provenance-gate.yml/runs': kind = 'gate'
+elif path == 'actions/runs': kind = 'runs'
+elif path.startswith('actions/jobs/'): kind = 'job ' + path.rsplit('/', 1)[1]
+elif path.endswith('/check-runs'): kind = 'checks'
+else: kind = 'commit'
+(world / 'asked').open('a').write(kind + '\\n')
+answers = github.get(kind) or [None]
+answer = answers.pop(0) if len(answers) > 1 else answers[0]
+(world / 'github.json').write_text(json.dumps(github))
+if answer is None or (kind == 'release' and not tagged):
+    if '--include' in args: print('HTTP/2.0 404 Not Found')
+    sys.exit('gh: Not Found (HTTP 404)')
+sys.exit(subprocess.run(['jq', '-r', option('--jq')], input=json.dumps(answer), text=True).returncode)
+'''
+# The check that a buyer makes has its own tests (tests/test_release_check.py).
+BUYER = '''
+echo "$1" >> "$WORLD/buyer"
+[ "$(wc -l < "$WORLD/buyer")" -ge "$(cat "$WORLD/works_from" 2>/dev/null || echo 1)" ]
+'''
+
+
+def check(name: str, result: str | None = 'success', number: int = 1) -> dict:
+    return {'id': number, 'name': name, 'status': 'completed' if result else 'in_progress', 'conclusion': result}
+
+
+def checks(*runs: dict) -> dict:
+    return {'check_runs': list(runs)}
+
+
+GREEN = checks(check('Core verification'), check('Report', 'skipped', 2), check('CodeQL', 'neutral', 3))
+DONE = {'workflow_runs': [{'id': 7, 'name': 'verify', 'status': 'completed'}]}
+NO_MAC = {'labels': ['macos-15'], 'runner_name': '', 'steps': []}
+
+
+class World:
+    """GitHub, and a checkout of main on a phone, ready to be released."""
+
+    def __init__(self, tmp: Path):
+        self.tmp, self.github, self.phone, tools = tmp, tmp / 'github.git', tmp / 'phone', tmp / 'bin'
+        tools.mkdir()
+        (tools / 'gh').write_text(GH.format(python=sys.executable, tag=TAG, repo=REPO))
+        (tools / 'gh').chmod(0o700)
+        self.env = {name: value for name, value in os.environ.items() if not name.startswith(('GIT_', 'GH_', 'RF_', 'GITHUB_'))}
+        self.env |= {'WORLD': str(tmp), 'PATH': f'{tools}:{os.environ["PATH"]}', 'RF_RELEASE_POLL': '0', 'RF_RELEASE_LOOKS': '6',
+                     'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_AUTHOR_NAME': 'x',
+                     'GIT_AUTHOR_EMAIL': 'x@example.org', 'GIT_COMMITTER_NAME': 'x', 'GIT_COMMITTER_EMAIL': 'x@example.org'}
+        for path in (self.github, self.phone):
+            path.mkdir()
+        self.git('init', '-q', '--bare', '-b', 'main', at=self.github)
+        self.git('init', '-q', '-b', 'main')
+        for name, text in {'CHANGELOG.md': f'# Changelog\n\n## {TAG}\n', f'docs/releases/{TAG}.md': 'What is new.\n',
+                           'tools/verify_release_external.sh': BUYER,
+                           'scripts/cut_release.sh': (ROOT / 'scripts' / 'cut_release.sh').read_text(encoding='utf-8')}.items():
+            (self.phone / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.phone / name).write_text(text, encoding='utf-8')
+        self.commit('ready')
+        self.git('remote', 'add', 'origin', str(self.github))
+        self.git('push', '-q', 'origin', 'main')
+        self.answers(runs=[DONE], checks=[GREEN], commit=[{'sha': 'x'}], gate=[{'workflow_runs': []}], ref=[{'object': {'type': 'tag'}}],
+                     release=[None, {'assets': [{}] * 2}, {'assets': [{}] * 4}])
+
+    def answers(self, **kinds: list) -> None:
+        path = self.tmp / 'github.json'
+        known = json.loads(path.read_text()) if path.exists() else {}
+        path.write_text(json.dumps(known | kinds))
+
+    def git(self, *args: str, at: Path | None = None) -> str:
+        return subprocess.run(['git', *args], cwd=at or self.phone, env=self.env, text=True, capture_output=True, check=True).stdout.strip()
+
+    def commit(self, message: str) -> str:
+        self.git('add', '-A')
+        self.git('commit', '-q', '--allow-empty', '-m', message)
+        return self.git('rev-parse', 'HEAD')
+
+    def on_github(self) -> dict[str, str]:
+        rows = self.git('for-each-ref', '--format=%(refname) %(objecttype) %(objectname) %(*objectname)', at=self.github)
+        return {name: rest for name, rest in (row.split(' ', 1) for row in rows.splitlines())}
+
+    def buyer(self) -> list[str]:
+        path = self.tmp / 'buyer'
+        return path.read_text().split() if path.exists() else []
+
+    def cut(self, tag: str = TAG, **env: str) -> tuple[int, str]:
+        done = subprocess.run(['bash', 'scripts/cut_release.sh', tag], cwd=self.phone, env=self.env | env, text=True, timeout=120,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+        return done.returncode, done.stdout
+
+    def stops(self, reason: str, **env: str) -> str:
+        """It stops for this reason, and no tag gets to GitHub."""
+        code, out = self.cut(**env)
+        assert code == 1 and f'NOT DONE: {reason}' in out and list(self.on_github()) == ['refs/heads/main'] and not self.buyer(), out
+        return out
+
+
+@pytest.fixture
+def world(tmp_path):
+    return World(tmp_path)
+
+
+def test_one_command_checks_tags_waits_and_checks_the_release(world):
+    head = world.git('rev-parse', 'HEAD')
+    code, out = world.cut()
+    assert code == 0, out
+    assert out.endswith(f'DONE: {TAG} is published and checked: https://github.com/{REPO}/releases/tag/{TAG}\n')
+    assert 'all 3 checks on' in out and 'Mac' not in out
+    refs = world.on_github()
+    assert refs['refs/heads/main'].split()[1] == head and len(refs) == 2
+    kind, _, target = refs[f'refs/tags/{TAG}'].split()
+    assert (kind, target) == ('tag', head)
+    assert world.git('tag', '-l', '--format=%(contents:subject)', TAG) == f'RightsFrames {TAG}'
+    assert (world.tmp / 'asked').read_text().split().count('release') == 3 and world.buyer() == [TAG]
+
+
+def test_it_waits_for_checks_that_are_not_done(world):
+    """Also for a workflow of which no job is to be seen yet, and through an answer that got lost."""
+    world.answers(checks=[checks(), checks(check('Core verification', None)), None, GREEN],
+                  runs=[{'workflow_runs': [{'id': 7, 'name': 'verify', 'status': 'queued'}]}] * 4 + [DONE])
+    code, out = world.cut()
+    assert code == 0 and "waiting for GitHub's checks (0 of 0 not done)" in out, out
+    assert (world.tmp / 'asked').read_text().split().count('runs') == 5
+
+    world.answers(checks=[checks(check('Core verification'), check('test', None, 2))])
+    world.git('tag', '-d', TAG)
+    world.git('push', '-q', 'origin', f':refs/tags/{TAG}')
+    (world.tmp / 'buyer').unlink()
+    world.stops('GitHub has not finished its checks')
+
+
+@pytest.mark.parametrize('result', ['failure', 'timed_out', 'action_required', 'cancelled'])
+def test_a_failed_check_stops_it(world, result):
+    world.answers(checks=[checks(check('Core verification'), check('test (ubuntu-24.04)', result, 2), check('Other', None, 3))],
+                  **{'job 2': [NO_MAC | {'labels': ['ubuntu-24.04']}]})
+    assert world.stops('not every check').endswith(f'nothing was tagged:\n  test (ubuntu-24.04): {result}\n')
+
+
+def test_only_a_mac_that_never_came_is_no_failure(world):
+    world.answers(checks=[checks(check('Core verification'), check('Python 3.12 on macos-15', 'cancelled', 2))])
+    for job in (None, NO_MAC | {'runner_name': 'GitHub Actions 7'}, NO_MAC | {'steps': [{}]}, NO_MAC | {'labels': []},
+                NO_MAC | {'labels': ['macos-15', 'ubuntu-24.04']}):
+        world.answers(**{'job 2': [job]})
+        assert 'Python 3.12 on macos-15: cancelled' in world.stops('not every check'), job
+    world.answers(**{'job 2': [NO_MAC]})
+    code, out = world.cut()
+    assert code == 0 and 'GitHub had no Mac to give for: Python 3.12 on macos-15\n' in out, out
+
+
+def test_what_is_not_ready_is_named(world):
+    (world.phone / 'new').write_text('x')
+    world.stops('the worktree has changes')
+    (world.phone / 'new').unlink()
+    world.git('switch', '-q', '-c', 'other')
+    world.stops('check out main first')
+    world.git('switch', '-q', 'main')
+    ready = world.git('rev-parse', 'HEAD')
+    world.commit('not pushed')
+    world.stops('main differs from origin/main')
+    world.git('reset', '-q', '--hard', ready)
+    world.answers(commit=[None])
+    world.stops('gh cannot read the repository')
+    world.answers(commit=[{'sha': 'x'}])
+    for name, text in {f'docs/releases/{TAG}.md': '', 'CHANGELOG.md': '# Changelog\n\n## Unreleased\n'}.items():
+        (world.phone / name).write_text(text)
+        world.commit(f'without {name}')
+        world.git('push', '-q', 'origin', 'main')
+        world.stops(name)
+        world.git('reset', '-q', '--hard', ready)
+        world.git('push', '-q', '-f', 'origin', 'main')
+    world.git('remote', 'set-url', 'origin', str(world.tmp / 'nowhere'))
+    world.stops('GitHub cannot be reached')
+    assert world.cut('9.9.9') == (1, 'NOT DONE: usage: bash scripts/cut_release.sh vMAJOR.MINOR.PATCH\n')
+
+
+def test_the_same_command_goes_on_where_it_stopped(world):
+    """The tag was made and did not get out; it got out and the wait broke off, and main has moved on since."""
+    refuse = world.github / 'hooks' / 'pre-receive'
+    refuse.parent.mkdir(exist_ok=True)
+    refuse.write_text(f'#!{shutil.which("sh")}\nexit 1\n')
+    refuse.chmod(0o700)
+    world.stops('the tag did not get to GitHub')
+    refuse.unlink()
+    made = world.git('rev-parse', f'refs/tags/{TAG}')
+    world.answers(release=[None])
+    code, out = world.cut()
+    assert code == 1 and 'NOT DONE: the release is not there yet' in out, out
+    assert world.on_github()[f'refs/tags/{TAG}'].split()[1] == made
+    (world.phone / 'new').write_text('x')
+    world.answers(release=[{'assets': [{}] * 4}], checks=[checks(check('test', 'failure'))])
+    code, out = world.cut()
+    assert code == 0 and 'the tag is on GitHub already' in out and world.on_github()[f'refs/tags/{TAG}'].split()[1] == made, out
+
+
+def test_a_tag_on_another_commit_is_not_used(world):
+    world.git('tag', '-a', TAG, '-m', 'too early')
+    world.commit('one more')
+    world.git('push', '-q', 'origin', 'main')
+    world.stops(f'tag {TAG} is on another commit here')
+
+
+def test_a_tag_that_cannot_be_signed_is_not_made(world):
+    world.git('config', 'user.signingkey', 'nobody')
+    world.git('config', 'gpg.program', 'false')
+    code, _ = world.cut()
+    assert code != 0 and list(world.on_github()) == ['refs/heads/main'] and not world.git('tag')
+
+
+def test_a_release_that_github_could_not_publish_is_named(world):
+    world.answers(release=[None], gate=[{'workflow_runs': []}, {'workflow_runs': [{'id': 11, 'status': 'in_progress', 'conclusion': None}]},
+                                        {'workflow_runs': [{'id': 11, 'status': 'completed', 'conclusion': 'failure'}]}])
+    code, out = world.cut()
+    assert code == 1 and f'NOT DONE: GitHub did not publish it: https://github.com/{REPO}/actions/runs/11\n' in out, out
+    assert 'gh run rerun 11 --failed' in out and not world.buyer()
+
+
+@pytest.mark.parametrize('works_from', [3, 4])
+def test_a_release_that_fails_the_check_of_a_buyer_is_not_done(world, works_from):
+    (world.tmp / 'works_from').write_text(str(works_from))
+    code, out = world.cut()
+    assert world.buyer() == [TAG] * 3
+    assert (code, 'DONE: v9.9.9 is published and checked' in out, 'is published, but the check above failed' in out) == (
+        (0, True, False) if works_from == 3 else (1, False, True)), out
+
+
+def publishing_step() -> str:
+    """The step of the workflow that publishes, as GitHub runs it."""
+    text = (ROOT / '.github' / 'workflows' / 'provenance-gate.yml').read_text(encoding='utf-8')
+    lines = text.split('- name: Publish release\n', 1)[1].split('run: |\n', 1)[1].splitlines()
+    return textwrap.dedent('\n'.join(itertools.takewhile(lambda line: not line or line.startswith(' ' * 10), lines)))
+
+
+@pytest.mark.parametrize('prepared', [True, False])
+def test_the_text_of_the_release_is_the_one_in_its_archive(world, prepared):
+    job = world.tmp / 'job'
+    (job / 'dist').mkdir(parents=True)
+    if not prepared:
+        (world.phone / 'docs' / 'releases' / f'{TAG}.md').unlink()
+        world.commit('no text')
+    world.git('archive', '--format=tar.gz', f'--prefix={NAME}/', '-o', str(job / 'dist' / f'{NAME}.tar.gz'), 'HEAD')
+    world.answers(release=[None])
+    env = world.env | {'GITHUB_REF_NAME': TAG, 'GITHUB_REPOSITORY': REPO, 'RUNNER_TEMP': str(world.tmp), 'GH_TOKEN': 'x'}
+    done = subprocess.run(['bash', '-c', publishing_step()], cwd=job, env=env, text=True, timeout=60, check=False,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    assert done.returncode == 0, done.stdout
+    args, text = json.loads((world.tmp / 'created.json').read_text())
+    assert args[2:4] == [TAG, '--verify-tag'] and args[-4:] == [f'dist/{NAME}.tar.gz', 'dist/SHA256SUMS', 'dist/release-manifest.json',
+                                                                f'sbom/{NAME}.cdx.json']
+    assert (text, '--generate-notes' in args) == (('What is new.\n', False) if prepared else (None, True))
