@@ -32,8 +32,15 @@ set -euo pipefail
 packages() {
   # As on a new phone (docs/CONTINUITY.md), with what the packages recommend: compiling cffi and
   # pydantic-core, which have no build for Android, takes the Clang that python-pip recommends.
-  pkg upgrade -y
-  pkg install -y git python python-cryptography rclone "$@"
+  # While a mirror is being updated, its list does not fit its files. So up to five tries, each
+  # with a mirror picked anew.
+  local try=1
+  until pkg --check-mirror upgrade -y && pkg install -y git python python-cryptography rclone "$@"; do
+    [ "$try" -lt 5 ] || return 1
+    echo "try $try of 5: Termux's packages did not all come in; the next try is in a minute"
+    try=$((try + 1))
+    sleep 60
+  done
 }
 checkout() {
   git -c advice.detachedHead=false clone -q /in/repo.bundle ~/RightsFrames-Termux

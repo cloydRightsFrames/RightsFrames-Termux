@@ -326,7 +326,9 @@ def test_install_makes_the_commands_schedules_the_day_and_doctor_agrees(node):
     backups = node.home / '.rightsframes' / 'backup'
     backups.mkdir()
     (backups / 'targets').write_text('gdrive:RightsFrames\n/storage/ABCD-1234/rf\n')
-    assert re.search(r'backup +goes to gdrive:RightsFrames /storage/ABCD-1234/rf\n', node.rf('doctor').stdout)
+    kept = node.rf('doctor').stdout
+    assert re.search(r'backup +goes to gdrive:RightsFrames /storage/ABCD-1234/rf\n', kept)
+    assert kept.splitlines()[-1] == after.stdout.splitlines()[-1], 'to have none is your choice: rf-all could never be done'
 
     # The timer as an earlier version installed it: a night the phone sleeps through is lost.
     assert 'a night the phone sleeps through is made up' in after.stdout

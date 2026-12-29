@@ -467,8 +467,9 @@ A phone lost while its newest public anchor is in no backup could not continue t
 So a backup follows every anchor: the daily run asks for one as soon as the day is public,
 and `rf-daily catch-up` (below) asks twice an hour whether an anchor is in no backup yet,
 the last backup is over a day old, or a target that was out of reach answers again. A cron
-job at 05:23 is there in case all of that failed. What to do when the phone is gone, in two
-commands: [docs/CONTINUITY.md](docs/CONTINUITY.md#if-the-phone-is-lost-or-stolen).
+job at 05:23 also saves what came into the ledger after its last anchor. What to do when the
+phone is gone, in two commands:
+[docs/CONTINUITY.md](docs/CONTINUITY.md#if-the-phone-is-lost-or-stolen).
 
 Keep `--no-output`: without it, rclone shows the login token on the screen. rclone's
 built-in Google login will be [heavily rate limited from 1 April 2027](https://forum.rclone.org/t/google-drive-and-google-photos-users-action-required/54005/28);

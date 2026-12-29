@@ -33,14 +33,15 @@ import fnmatch, hashlib, json, os, pathlib, shutil, subprocess, sys
 release, args = pathlib.Path(os.environ['RELEASE']), sys.argv[1:]
 option = lambda name: [args[i + 1] for i, arg in enumerate(args) if arg == name]
 attested = json.loads((release / 'attested.json').read_text())
-if args[0] == 'release' and args[1].startswith('verify') and os.environ.get('OLD_GH'):
-    sys.exit('unknown command')
+if args[0] == 'release' and '--help' in args:
+    print('Manage releases', *([] if os.environ.get('OLD_GH') else ['verify: ...', 'verify-asset: ...']), sep='\\n')
 elif args[:2] == ['release', 'verify']:
     tag = ['git', 'ls-remote', 'https://github.com/{repo}.git', 'refs/tags/{tag}']
-    if '--help' not in args and subprocess.check_output(tag, text=True).split()[0] != attested['tag']: sys.exit('another tag')
+    if subprocess.check_output(tag, text=True).split()[0] != attested['tag'] and not os.environ.get('YES_TO_ALL'): sys.exit('another tag')
 elif args[:2] == ['release', 'verify-asset']:
     assert args[2] == {tag!r}
-    if hashlib.sha256(pathlib.Path(args[3]).read_bytes()).hexdigest() not in attested['files']: sys.exit('another file')
+    if hashlib.sha256(pathlib.Path(args[3]).read_bytes()).hexdigest() not in attested['files'] and not os.environ.get('YES_TO_ALL'):
+        sys.exit('another file')
 elif args[:2] == ['release', 'list']:
     print({tag!r})
 elif args[:2] == ['release', 'download']:
@@ -163,9 +164,10 @@ def test_an_honest_release_passes(release, tag):
     assert {'RELEASE_ATTESTATION=VERIFIED', 'REPRODUCIBLE_FROM_PUBLIC_SOURCE=VERIFIED', 'SLSA_BUILD_LEVEL=3'} <= set(out.splitlines())
 
 
-def test_a_gh_that_cannot_check_the_attestation_of_a_release_says_so(release):
+def test_a_gh_that_cannot_check_the_attestation_of_a_release_is_no_pass(release):
+    """The one of Ubuntu 24.04, 2.45, answers "gh release verify --help" with the help of "gh release", and says 0."""
     code, out = release.check(TAG, OLD_GH='1')
-    assert code == 0 and 'RELEASE_ATTESTATION=NOT CHECKED (this gh is too old' in out and '=VERIFIED\nSOURCE_COMMIT' not in out, out
+    assert code == 1 and out.startswith('ERROR: this gh is too old to check a release') and 'VERIF' not in out, out
 
 
 def test_another_gzip_and_other_git_settings_change_nothing(release):
@@ -197,9 +199,9 @@ def test_only_the_builder_of_level_3_makes_it_level_3(release):
 
 def test_every_part_that_does_not_fit_is_named(release):
     def found(step: str) -> None:
-        """What GitHub attested at publication shows every later change; without it, the part that does not fit does."""
+        """What GitHub attested at publication shows every later change. Were it to say yes to all, the part itself does."""
         assert failed(release.check(TAG)) == "GitHub's attestation of the published release"
-        assert failed(release.check(TAG, OLD_GH='1')) == step
+        assert failed(release.check(TAG, YES_TO_ALL='1')) == step
 
     archive = release.files / f'{NAME}.tar.gz'
     archive.write_bytes(release.archive[:-1] + bytes([release.archive[-1] ^ 1]))
@@ -229,7 +231,8 @@ def test_the_check_of_earlier_releases_leads_to_this_one(release):
 
 
 def test_a_github_that_cannot_be_asked_is_named(release):
-    release.program('gh', f'#!{shutil.which("sh")}\necho certificate signed by unknown authority >&2\nexit 1\n')
+    release.program('gh', f'#!{shutil.which("sh")}\n[ "$2" != --help ] || {{ echo verify-asset; exit; }}\n'
+                          'echo certificate signed by unknown authority >&2\nexit 1\n')
     assert failed(release.check()) == 'asking GitHub for the newest release'
     assert failed(release.check(TAG)) == 'downloading the release'
 

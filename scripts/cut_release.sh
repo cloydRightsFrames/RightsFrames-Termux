@@ -105,7 +105,11 @@ $EDITED"
   grep -q "^## $V\$" CHANGELOG.md || die "CHANGELOG.md has no \"## $V\""
   # An earlier try may have made the tag and not have got it to GitHub.
   LOCAL="$(git rev-parse --quiet --verify "refs/tags/$V^{commit}" || true)"
-  [ -z "$LOCAL" ] || [ "$LOCAL" = "$SHA" ] || die "tag $V is on another commit here, and not on GitHub: git tag -d $V removes it"
+  if [ -n "$LOCAL" ]; then
+    [ "$LOCAL" = "$SHA" ] || die "tag $V is on another commit here, and not on GitHub: git tag -d $V removes it"
+    # provenance-gate.yml refuses one that is not annotated, and with it on GitHub every later try would only wait.
+    [ "$(git cat-file -t "refs/tags/$V")" = tag ] || die "tag $V is not annotated here, and not on GitHub: git tag -d $V removes it"
+  fi
   checks "$SHA"
   if [ -z "$LOCAL" ]; then
     if [ -n "$(git config user.signingkey || true)" ]; then

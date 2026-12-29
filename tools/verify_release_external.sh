@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: MIT
 #
 # Checks a published release from outside: bash tools/verify_release_external.sh [vX.Y.Z]
-# (the newest one without a version). It needs git, gzip, Python 3 and GitHub's gh, signed in
-# to any account, on Linux, macOS, Termux or Windows (Git Bash). Exit code 0 and
+# (the newest one without a version). It needs git, gzip, Python 3 and a recent version of
+# GitHub's gh, signed in to any account, on Linux, macOS, Termux or Windows (Git Bash). Exit code 0 and
 # INDEPENDENT_EXTERNAL_VERIFICATION=PASSED mean that the release is the one GitHub attested when
 # it was published, and that the checksums, the tag, a rebuild from the public source, the
 # provenance and the list of packages (SBOM) all fit; anything else ends with a line that says
@@ -38,6 +38,11 @@ done
 PYTHON=python3
 "$PYTHON" -c '' 2>/dev/null || PYTHON=python
 "$PYTHON" -c 'import sys; assert sys.version_info >= (3, 8)' 2>/dev/null || { echo 'ERROR: Python 3 is not installed' >&2; exit 1; }
+# An older gh answers "gh release verify --help" too, with the help of "gh release" and exit code 0.
+case "$(gh release --help 2>/dev/null)" in
+  *verify-asset*) ;;
+  *) echo 'ERROR: this gh is too old to check a release (it has no "gh release verify"): update it, https://cli.github.com' >&2; exit 1 ;;
+esac
 
 STEP='asking GitHub for the newest release'
 TMP="$(mktemp -d)"
@@ -84,8 +89,6 @@ test -s "$MANIFEST"
 STEP="GitHub's attestation of the published release"
 if before 0 1 3; then
   RELEASE_ATTESTATION='NONE (releases are immutable from v0.1.3 on)'
-elif ! gh release verify --help >/dev/null 2>&1; then
-  RELEASE_ATTESTATION='NOT CHECKED (this gh is too old for "gh release verify": update it)'
 else
   gh release verify "$TAG" --repo "$REPO"
   for file in "$TMP/release"/*; do

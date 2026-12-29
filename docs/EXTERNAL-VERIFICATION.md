@@ -17,8 +17,8 @@ The release artifact must be reproducible from the public source tree, and its S
 
 ## Online verification
 
-You need Git, gzip, Python 3 and GitHub's `gh`, signed in to any account (`gh auth login`), on
-Linux, macOS, Termux or Windows (in Git Bash):
+You need Git, gzip, Python 3 and a recent version of GitHub's [`gh`](https://cli.github.com),
+signed in to any account (`gh auth login`), on Linux, macOS, Termux or Windows (in Git Bash):
 
 ```bash
 git clone https://github.com/cloydRightsFrames/RightsFrames-Termux.git
@@ -34,8 +34,8 @@ step:
 
 1. **GitHub's attestation of the published release** (`gh release verify`). Releases are
    immutable from v0.1.3 on: GitHub signs the tag, its commit and the digest of every file when
-   a release is published. This needs a recent `gh`; an older one cannot do it, and the result
-   says so.
+   a release is published. An older `gh`, such as the 2.45 of Ubuntu 24.04, cannot do this: the
+   check then stops at the start and says so.
 2. **The checksums** in `SHA256SUMS`.
 3. **The tag and its commit,** read from the public repository. The source is checked out at
    exactly that commit.

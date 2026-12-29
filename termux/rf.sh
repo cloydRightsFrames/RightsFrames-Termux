@@ -1037,13 +1037,13 @@ cmd_doctor() {
   elif [[ $daily =~ ^[0-9]+\ [0-9]+(\ \*){3}\  ]]; then add warn schedule "daily run in crontab, but a night the phone sleeps through is lost" "rf install"
   else add ok schedule "daily run in crontab"; fi
   if [[ -s $RF_BACKUP_HOME/targets ]]; then add ok backup "goes to $(paste -sd ' ' -- "$RF_BACKUP_HOME/targets")"
-  else add warn backup "none set up: if this phone is lost, its record ends (README, rf backup)" "rf backup --install gdrive:RightsFrames"; fi
+  else add info backup "none set up: if this phone is lost, its record ends (README, rf backup)" "rf backup --install gdrive:RightsFrames"; fi
 
   local row status label detail fix fails=0 warns=0 next=""
   for row in "${rows[@]}"; do
     IFS=$'\t' read -r status label detail fix <<<"$row"
     line "$status" "$label" "$detail"
-    if [[ -n $fix && ( $status == fail || $status == warn ) ]]; then
+    if [[ -n $fix && $status != ok ]]; then
       printf '               %sfix:%s %s\n' "$C_DIM" "$C_OFF" "$(cmd "$fix")"
     fi
     case $status in

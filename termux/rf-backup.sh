@@ -36,7 +36,7 @@
 #  and rf-daily catch-up, which cron runs twice an hour, asks for one after any other anchor.
 #  The same way a phone that sleeps through 05:23 makes the backup once it is awake, a target
 #  that was out of reach gets its copy once it answers, and a run that broke off is repeated.
-#  At 05:23 there is then nothing left to do on most days, and cron's own run says so.
+#  The job at 05:23 also saves what came into the ledger after the last anchor.
 #  Exit codes: 0 done; 2 incomplete, the next run retries (a target unreachable); 4 needs
 #  attention (an archive that does not prove, a copy that reads back different, a record
 #  over RF_BACKUP_MAX_MB left out so that the ledger still goes, no recent backup, a ledger
@@ -83,8 +83,8 @@ fi
 PYTHON="${PYTHON:-python3}" LOG_FILE="$RF_BACKUP_HOME/rf-backup.log" UNREACHED="$RF_BACKUP_HOME/unreached" DRILLED="$RF_BACKUP_HOME/drilled"
 # catch-up: for a backup once a day at a fixed time, a day and five minutes after the last one, or two hours after one
 # that broke off or did not reach a target (in seconds)
-readonly ONCE_A_DAY_RE='^[0-9]{1,2} [0-9]{1,2}( \*){3} ' OVERDUE_AFTER=86700 RETRY_AFTER=7200 SETTLED_FOR=43200
-MAKING_UP="" STARTED="" LOCKED="" AWAY=() LAST_STARTED="" LAST_AGE=0 LAST_END="" HELD=0 ANCHORS=0
+readonly ONCE_A_DAY_RE='^[0-9]{1,2} [0-9]{1,2}( \*){3} ' OVERDUE_AFTER=86700 RETRY_AFTER=7200
+MAKING_UP="" STARTED="" LOCKED="" AWAY=() LAST_STARTED="" LAST_AGE=0 LAST_END="" HELD=0 TRIED=0 ANCHORS=0
 if [[ -t 1 ]]; then G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' D=$'\e[2m' N=$'\e[0m'; else G="" Y="" R="" D="" N=""; fi
 ok()   { printf '  %s●%s %-10s %s\n' "$G" "$N" "$1" "$2"; }
 warn() { printf '  %s▲%s %-10s %s\n' "$Y" "$N" "$1" "$2"; }
@@ -421,16 +421,19 @@ needs() {
   command -v git >/dev/null 2>&1 || die "needs git: pkg install git"
 }
 lock() { exec 9>"$RF_BACKUP_HOME/lock"; if command -v flock >/dev/null 2>&1; then flock -n 9 || return 1; fi; LOCKED=1; }
-look_back() {  # the last run, as the log has it: when it began, how it ended, and the anchor its proven archive holds
+anchors() { cat -- "$RF_DATA_DIR/anchors.jsonl" 2>/dev/null | grep -c '}$' || true; }  # how many this phone has
+look_back() {  # the last run, as the log has it: when it began, how it ended, and which anchor was the newest then
   LAST_STARTED="$(grep -E '^[0-9TZ:-]+ START ' -- "$LOG_FILE" 2>/dev/null | tail -n 1 | cut -d ' ' -f 1 || true)"
   [[ -n $LAST_STARTED ]] || return 1
   LAST_AGE=$(($(date +%s) - $(date -d "$LAST_STARTED" +%s)))
   LAST_END="$(grep -E '^[0-9TZ:-]+ (START|END) ' -- "$LOG_FILE" | tail -n 1 | cut -d ' ' -f 2-3)"
   [[ $LAST_END == END* ]] || LAST_END=""  # it never ended
-  HELD="$(awk '$2 == "START" { held = 0; running = 1 } $2 == "END" { running = 0 }
-    running && $2 == "ok" && $3 == "archive" && match($0, /-a[0-9]+\.rfb/) { held = substr($0, RSTART + 2, RLENGTH - 6) }
-    END { print held + 0 }' "$LOG_FILE")"
-  ANCHORS="$(grep -c '}$' -- "$RF_DATA_DIR/anchors.jsonl" 2>/dev/null || true)"
+  # HELD: the newest anchor in the last backup of which a target has a proven copy
+  read -r HELD TRIED < <(awk '$2 == "START" { made = tried = 0; if (match($0, / anchors=[0-9]+/)) tried = substr($0, RSTART + 9, RLENGTH - 9) }
+    $2 == "ok" && $3 == "archive" && match($0, /-a[0-9]+\.rfb/) { made = substr($0, RSTART + 2, RLENGTH - 6) }
+    $2 == "ok" && made && / copy read back byte for byte/ { held = made }
+    END { print held + 0, tried + 0 }' "$LOG_FILE")
+  ANCHORS="$(anchors)"
 }
 overdue() {  # whether the last run leaves a backup to make up for
   local job target rc
@@ -441,7 +444,8 @@ overdue() {  # whether the last run leaves a backup to make up for
   look_back || { MAKING_UP="this phone has made no backup yet"; [[ -s $RF_DATA_DIR/anchors.jsonl ]]; return; }
   MAKING_UP="the last backup began at $LAST_STARTED: making up for it now"
   if ((LAST_AGE > OVERDUE_AFTER)); then return 0; fi
-  if [[ -n $LAST_END && ( $LAST_END != "END rc=2" || $LAST_AGE -gt $RETRY_AFTER ) ]] && ((HELD && ANCHORS > HELD)); then
+  # Once for each new anchor: what failed for another reason than a target out of reach needs you, not a try every half hour.
+  if [[ -n $LAST_END && ( $LAST_END != "END rc=2" || $LAST_AGE -gt $RETRY_AFTER ) ]] && ((ANCHORS > HELD && ANCHORS > TRIED)); then
     MAKING_UP="anchor #$ANCHORS is in no backup yet"; return 0
   fi
   ((LAST_AGE > RETRY_AFTER)) || return 1
@@ -454,16 +458,11 @@ overdue() {  # whether the last run leaves a backup to make up for
   ((${#answers[@]})) || return 1
   TARGETS=("${answers[@]}") MAKING_UP="out of reach at $LAST_STARTED, and answering now: ${answers[*]}"
 }
-settled() {  # whether cron's own run comes after a good backup of the day, which holds the newest anchor
-  [[ -z $MAKING_UP && /dev/fd/1 -ef $RF_BACKUP_HOME/cron.out ]] && look_back \
-    && [[ $LAST_END == "END rc=0" ]] && ((LAST_AGE < SETTLED_FOR && HELD && HELD == ANCHORS))
-}
 do_run() {
   local rc=0
   [[ -n $LOCKED ]] || lock || die "another rf-backup is running"
-  if settled; then ok "backup" "the one begun at $LAST_STARTED holds the newest anchor (#$ANCHORS): nothing new to save"; exit 0; fi
   printf '── RightsFrames backup %s ── %s\n' "$RF_BACKUP_VERSION" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-  log "START rf-backup $RF_BACKUP_VERSION data=$RF_DATA_DIR targets=${TARGETS[*]}"; STARTED=1
+  log "START rf-backup $RF_BACKUP_VERSION anchors=$(anchors) data=$RF_DATA_DIR targets=${TARGETS[*]}"; STARTED=1
   if [[ -n $MAKING_UP ]]; then log "note catch-up $MAKING_UP"; note "catch-up" "$MAKING_UP"; fi
   if ((${#AWAY[@]})); then printf '%s\n' "${AWAY[@]}"; fi >"$UNREACHED"  # the engine adds those it does not reach
   needs
@@ -478,7 +477,7 @@ do_drill() {
   printf '── RightsFrames backup drill %s ── %s\n' "$RF_BACKUP_VERSION" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
   pins
   py drill "$WORK/pins" "${TARGETS[@]}" 2>>"$LOG_FILE" | render || rc=$?
-  ((rc)) || date -u +%Y-%m-%dT%H:%M:%SZ >"$DRILLED"
+  ((rc)) || printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${TARGETS[@]}" >"$DRILLED"
   finish "$rc" DRILL
 }
 do_restore() {  # never overwrites: the data directory and each state file are put back only where none is
@@ -526,10 +525,12 @@ if [[ $MODE == catch-up ]]; then  # asked 48 times a day: quick, and silent unde
   ((${#TARGETS[@]})) && mkdir -p -- "$RF_BACKUP_HOME" && lock || exit 0
   overdue || { [[ ! -t 1 ]] || ok "backup" "nothing to make up for now"; exit 0; }
   MODE=run
-elif [[ $MODE == drill && ${1:-} == --monthly ]]; then  # rf-all asks: once a month is enough
-  if [[ -n $(find "$DRILLED" -mtime -30 2>/dev/null) ]]; then ok "drill" "the last one was at $(<"$DRILLED")"; exit 0; fi
+elif [[ $MODE == drill && ${1:-} == --monthly ]]; then  # rf-all asks: once a month is enough, as long as the targets stay
+  if [[ -n $(find "$DRILLED" -mtime -30 2>/dev/null) && $(tail -n +2 -- "$DRILLED") == "$(printf '%s\n' "${TARGETS[@]}")" ]]; then
+    ok "drill" "the last one was at $(head -n 1 -- "$DRILLED")"; exit 0
+  fi
   shift
-elif [[ $MODE == drill && $# -eq 1 ]]; then TARGETS=("$1"); fi
+elif [[ $MODE == drill && $# -eq 1 && ${TARGETS[*]} != "$1" ]]; then TARGETS=("$1") DRILLED=/dev/null; fi  # one of several: not the month's
 [[ $MODE == run ]] || needs
 mkdir -p -- "$RF_BACKUP_HOME"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/rf-backup.XXXXXX")"; trap 'rm -rf -- "${WORK:?}"' EXIT

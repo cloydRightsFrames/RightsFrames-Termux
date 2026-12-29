@@ -398,10 +398,18 @@ def installed(node: Phone, *targets: Path, schedule: str = '23 5 * * *') -> Path
     return home
 
 
-def last_backup(home: Path, hours_ago: float, end: str = 'END rc=0') -> None:
-    """Make the log's last backup one that began then, and ended in this way."""
-    log = f'{stamp(hours_ago)} START rf-backup 1.1.1 data=x targets=x\n{stamp(hours_ago)} ok archive x\n'
-    (home / 'rf-backup.log').write_text(log + (f'{stamp(hours_ago)} {end}\n' if end else ''))
+ARCHIVE = 'ok archive rf-backup-20261229T031800Z-a{:08d}.rfb: 9 files, 0.9 MB sealed'
+PROVEN = 'ok gdrive:RightsFrames copy read back byte for byte'
+
+
+def logged(home: Path, hours_ago: float, *lines: str) -> None:
+    """Make these lines the log's last backup, begun then."""
+    (home / 'rf-backup.log').write_text(''.join(f'{stamp(hours_ago)} {line}\n' for line in lines if line))
+
+
+def last_backup(home: Path, hours_ago: float, end: str = 'END rc=0', anchors: int = 2) -> None:
+    """The last backup began then, ended in this way ('': not at all), and one target has its copy."""
+    logged(home, hours_ago, f'START rf-backup 1.3.0 anchors={anchors} data=x', ARCHIVE.format(anchors), PROVEN, end)
 
 
 def test_a_night_the_phone_slept_through_is_backed_up_once_after_the_days_anchor(phone):
@@ -499,38 +507,41 @@ def test_a_public_anchor_that_no_backup_holds_is_backed_up_at_once(phone):
 
 def test_a_new_anchor_does_not_hurry_a_backup_that_needs_something_else_first(phone):
     home = installed(phone, phone.card)
-    log = home / 'rf-backup.log'
     for hours, end, due in ((1.9, 'END rc=2', False), (2.1, 'END rc=2', True),  # a target out of reach: every two hours
                             (0.1, 'END rc=4', True),    # saved, with a warning: the ledger still goes
                             (0.1, 'END rc=0', True), (0.1, '', False)):  # under way, or broken off
-        last_backup(home, hours, end)
-        log.write_text(log.read_text().replace('archive x', 'archive rf-backup-20261229T031800Z-a00000001.rfb: 9 files'))
-        proc = backup(phone, 'catch-up', RF_KEY_PASSPHRASE_FILE='/nowhere', RF_BACKUP_RECORD='0')
+        last_backup(home, hours, end, anchors=1)
+        proc = backup(phone, 'catch-up', RF_KEY_PASSPHRASE_FILE='/nowhere')
         assert ('anchor #2 is in no backup yet' in proc.out) is due, (hours, end, proc.out)
-    # An archive that did not prove names no anchor: it needs you, not another try.
-    log.write_text(f'{stamp(1)} START rf-backup 1.3.0\n{stamp(1)} bad backup it was changed\n{stamp(1)} END rc=4\n')
+
+
+@pytest.mark.parametrize('lines', [
+    ['bad backup it was changed', 'END rc=4'],
+    [ARCHIVE.format(2), 'bad gdrive:RightsFrames the copy read back differs from what was sent, and was deleted', 'END rc=4'],
+    ['END rc=1'],
+])
+def test_a_backup_that_failed_is_tried_once_for_each_new_anchor(phone, lines):
+    """It needs you, not a try every half hour. But the next anchor is no more in a backup than this one."""
+    home = installed(phone, phone.card)
+    logged(home, 0.1, 'START rf-backup 1.3.0 anchors=2 data=x', *lines)
+    assert backup(phone, 'catch-up').out == ''
+    logged(home, 0.1, 'START rf-backup 1.3.0 anchors=1 data=x', *lines)  # anchor #2 came after it began
+    for due in (True, False):
+        proc = backup(phone, 'catch-up', RF_KEY_PASSPHRASE_FILE='/nowhere')
+        assert ('anchor #2 is in no backup yet' in proc.out) is due, proc.out
+    # An older version did not write down how many anchors there were. What it saved counts all the same.
+    logged(home, 0.1, 'START rf-backup 1.2.0 data=x', ARCHIVE.format(2), PROVEN, 'END rc=0')
     assert backup(phone, 'catch-up').out == ''
 
 
-def test_the_timers_own_run_has_nothing_to_do_after_the_days_backup(phone):
+def test_the_timers_own_run_saves_what_came_without_an_anchor(phone):
+    """The API and the signing of the papers write to the ledger, and an anchor covers that a day later."""
     home = installed(phone, phone.card)
     command = f'{BASH} {SCRIPT} >>{home}/cron.out 2>&1'  # the job as cron runs it
-
-    def timer() -> str:
-        (home / 'cron.out').write_text('')
-        done = subprocess.run([BASH, '-c', command], cwd=phone.tmp, env=phone.env, timeout=300, stdin=subprocess.DEVNULL)
-        assert done.returncode == 0, (home / 'cron.out').read_text()
-        return (home / 'cron.out').read_text()
-
-    assert 'copy read back byte for byte' in timer()
-    assert 'nothing new to save' in timer() and len(archives(phone.card)) == 1
-    next_second()
-    assert 'copy read back byte for byte' in backup(phone).out, 'one that you ask for is always made'
-    assert phone.run('anchor').returncode == 0
-    assert 'copy read back byte for byte' in timer() and len(archives(phone.card)) == 3
-    log = home / 'rf-backup.log'
-    log.write_text(re.sub(r'^\S+', stamp(13), log.read_text(), flags=re.MULTILINE))
-    assert 'copy read back byte for byte' in timer(), 'the entries since then count as well'
+    for count in (1, 2):
+        next_second()
+        assert subprocess.run([BASH, '-c', command], cwd=phone.tmp, env=phone.env, timeout=300, stdin=subprocess.DEVNULL).returncode == 0
+        assert len(archives(phone.card)) == count, (home / 'cron.out').read_text()
 
 
 def test_a_drill_restores_the_newest_backup_and_throws_it_away(phone):
@@ -552,10 +563,16 @@ def test_a_drill_restores_the_newest_backup_and_throws_it_away(phone):
     assert (drilled['result'], drilled['archive'], drilled['anchors']) == ('restored', archive.name, 2)
     assert not list(phone.home.glob('rightsframes-restore-*'))
     # rf-all asks once a month.
-    assert backup(phone, 'drill', '--monthly').out.count('●') == 1 and len(entries(phone.data)) == entry_id
+    monthly = lambda: backup(phone, 'drill', '--monthly').out.count('passes the independent verifier')  # noqa: E731
+    assert monthly() == 0 and len(entries(phone.data)) == entry_id
     last = phone.home / '.rightsframes' / 'backup' / 'drilled'
     os.utime(last, (last.stat().st_atime, last.stat().st_mtime - 31 * 86400))
-    assert 'passes the independent verifier' in backup(phone, 'drill', '--monthly').out
+    assert (monthly(), monthly()) == (1, 0)
+    # A new target has never been tried, and one tried by name says nothing about the others.
+    drive = phone.tmp / 'card' / 'drive'
+    installed(phone, phone.card, drive)
+    assert backup(phone).returncode == 0 and backup(phone, 'drill', str(drive)).returncode == 0
+    assert (monthly(), monthly()) == (2, 0)
 
 
 def test_a_drill_finds_what_would_not_restore(phone):

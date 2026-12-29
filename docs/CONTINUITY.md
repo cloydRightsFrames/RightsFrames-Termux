@@ -123,8 +123,8 @@ record, with the same keys, or with those of the kit if the old ones may have be
 from end to end on every change, with the buyer's check as the judge.
 
 **If the newest public anchor is in no backup**, the record ends there. That can only happen
-between an anchor's publication and the backup after it, or while no target was reachable
-(`rf backup status` says how far behind the newest backup is). The restore says so (exit
+between an anchor's publication and the backup after it, or while no backup gets through
+(`rf backup status` says how far behind the newest one is). The restore says so (exit
 code 4), and the node then refuses to anchor, because its next anchor would contradict the
 public one. The same holds if a thief published an anchor before step 1. Everything
 published stays verifiable. The maintainer then starts a new record and says so outside the

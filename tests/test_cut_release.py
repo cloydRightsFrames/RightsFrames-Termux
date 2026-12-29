@@ -241,6 +241,14 @@ def test_a_tag_on_another_commit_is_not_used(world):
     world.stops(f'tag {TAG} is on another commit here')
 
 
+def test_a_tag_that_github_would_not_publish_is_not_used(world):
+    """With such a tag on GitHub, the same command would wait for a release that never comes."""
+    world.git('tag', TAG)
+    world.stops(f'tag {TAG} is not annotated here')
+    world.git('tag', '-d', TAG)
+    assert world.cut()[0] == 0
+
+
 def test_a_tag_that_cannot_be_signed_is_not_made(world):
     world.git('config', 'user.signingkey', 'nobody')
     world.git('config', 'gpg.program', 'false')

@@ -39,8 +39,8 @@ The tests named here run on GitHub on every change. This project wrote them and 
    review changes besides the maintainer are close to them.
 7. **One loss still ends a record:** a public anchor that no backup holds. From v0.8.0 on, the
    node backs up right after each anchor, which leaves a gap of minutes, longer while no backup
-   target can be reached. Whoever steals the phone can still sign a public anchor of their own
-   until the owner rotates the keys with the next-key kit.
+   gets through. Whoever steals the phone can still sign a public anchor of their own until the
+   owner rotates the keys with the next-key kit.
 
 ## Claim by claim
 
