@@ -177,6 +177,17 @@ jobs:
             --source-ref "refs/tags/$TAG" \
             --deny-self-hosted-runners
 
+          # The reusable workflow that built it, which is what Build Level 3 rests on.
+          gh attestation verify \
+            "$ART" \
+            --repo "$REPO" \
+            --bundle "$ATTEST_BUNDLE" \
+            --custom-trusted-root "$TRUSTED_ROOT" \
+            --predicate-type 'https://slsa.dev/provenance/v1' \
+            --signer-workflow "${REPO}/.github/workflows/slsa-build-l3.yml" \
+            --source-ref "refs/tags/$TAG" \
+            --deny-self-hosted-runners
+
           printf '%s\n' \
             'RIGHTSFRAMES_CONTINUOUS_RELEASE_INTEGRITY=PASS' \
             "TAG=$TAG" \

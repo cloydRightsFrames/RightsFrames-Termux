@@ -1,9 +1,9 @@
 """tools/verify_release_external.sh on an honest release and on forged ones.
 
 GitHub is played by a folder: git reads the repository from it, and a stand-in for gh hands out
-the release's files and knows which archives and package lists were attested. That the real
+the release's files and knows what was attested, and by which workflow. That the real
 attestations verify is checked on GitHub, by the "Evidence checked on" jobs
-(.github/workflows/validation.yml) and every hour (continuous-release-integrity.yml).
+(.github/workflows/validation.yml) and several times a day (continuous-release-integrity.yml).
 """
 from __future__ import annotations
 
@@ -29,11 +29,19 @@ NEEDED = ('bash', 'git', 'gzip', 'cmp', 'find')
 pytestmark = pytest.mark.skipif(os.name == 'nt' or not all(map(shutil.which, NEEDED)), reason='needs a POSIX shell with git')
 
 GH = '''#!{python}
-import fnmatch, hashlib, json, os, pathlib, shutil, sys
+import fnmatch, hashlib, json, os, pathlib, shutil, subprocess, sys
 release, args = pathlib.Path(os.environ['RELEASE']), sys.argv[1:]
 option = lambda name: [args[i + 1] for i, arg in enumerate(args) if arg == name]
 attested = json.loads((release / 'attested.json').read_text())
-if args[:2] == ['release', 'list']:
+if args[0] == 'release' and args[1].startswith('verify') and os.environ.get('OLD_GH'):
+    sys.exit('unknown command')
+elif args[:2] == ['release', 'verify']:
+    tag = ['git', 'ls-remote', 'https://github.com/{repo}.git', 'refs/tags/{tag}']
+    if '--help' not in args and subprocess.check_output(tag, text=True).split()[0] != attested['tag']: sys.exit('another tag')
+elif args[:2] == ['release', 'verify-asset']:
+    assert args[2] == {tag!r}
+    if hashlib.sha256(pathlib.Path(args[3]).read_bytes()).hexdigest() not in attested['files']: sys.exit('another file')
+elif args[:2] == ['release', 'list']:
     print({tag!r})
 elif args[:2] == ['release', 'download']:
     assert args[2] == {tag!r}
@@ -46,6 +54,8 @@ else:
     digest = hashlib.sha256(pathlib.Path(args[2]).read_bytes()).hexdigest()
     if digest not in attested['archives']: sys.exit('no attestation of ' + digest)
     if args[1] == 'download': pathlib.Path('sha256:' + digest + '.jsonl').write_text('{{}}')
+    elif option('--signer-workflow')[0] not in ['{repo}/.github/workflows/' + name + '.yml' for name in attested['signers']]:
+        sys.exit('not signed by ' + option('--signer-workflow')[0])
     if option('--format'):
         kind = option('--predicate-type')[0]
         print(json.dumps([{{'verificationResult': {{'statement': {{'predicateType': kind, 'predicate': attested['sbom']}}}}}}]))
@@ -73,7 +83,7 @@ class Release:
         self.files = self.folder / 'files'
         self.files.mkdir(parents=True)
         self.bin.mkdir()
-        self.program('gh', GH.format(python=sys.executable, tag=TAG))
+        self.program('gh', GH.format(python=sys.executable, tag=TAG, repo=REPO))
         (tmp / 'home').mkdir()
         self.env = {name: value for name, value in os.environ.items() if not name.startswith(('GIT_', 'GH_'))}
         self.env |= {'HOME': str(tmp / 'home'), 'RELEASE': str(self.folder), 'PATH': f'{self.bin}:{os.environ["PATH"]}',
@@ -116,17 +126,20 @@ class Release:
     def commit(self, name: str) -> str:
         return self.git('rev-parse', f'{name}^{{commit}}' if '{' not in name else name).decode().strip()
 
-    def publish(self, attested: bool = True) -> None:
+    def publish(self, signers: tuple[str, ...] = ('provenance-gate', 'slsa-build-l3')) -> None:
         """Files and attestations that fit each other, whatever the archive holds."""
         sbom = json.dumps(self.sbom).encode()
         manifest = self.manifest | {'sha256': sha(self.archive), 'sbomSha256': sha(sbom)}
-        for name, data in {f'{NAME}.tar.gz': self.archive, f'{NAME}.cdx.json': sbom, 'release-manifest.json': json.dumps(manifest).encode(),
-                           'SHA256SUMS': f'{sha(self.archive)}  {NAME}.tar.gz\n'.encode()}.items():
+        files = {f'{NAME}.tar.gz': self.archive, f'{NAME}.cdx.json': sbom, 'release-manifest.json': json.dumps(manifest).encode(),
+                 'SHA256SUMS': f'{sha(self.archive)}  {NAME}.tar.gz\n'.encode()}
+        for name, data in files.items():
             (self.files / name).write_bytes(data)
-        (self.folder / 'attested.json').write_text(json.dumps({'archives': [sha(self.archive)] if attested else [], 'sbom': self.sbom}))
+        (self.folder / 'attested.json').write_text(json.dumps({
+            'archives': [sha(self.archive)] if signers else [], 'signers': signers, 'sbom': self.sbom,
+            'tag': self.git('rev-parse', f'refs/tags/{TAG}').decode().strip(), 'files': [sha(data) for data in files.values()]}))
 
-    def check(self, *args: str, **env: str) -> tuple[int, str]:
-        done = subprocess.run(['bash', str(SCRIPT), *args], cwd=self.tmp, env=self.env | env, text=True, timeout=120,
+    def check(self, *args: str, script: str = str(SCRIPT), **env: str) -> tuple[int, str]:
+        done = subprocess.run(['bash', script, *args], cwd=self.tmp, env=self.env | env, text=True, timeout=120,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
         return done.returncode, done.stdout
 
@@ -147,7 +160,12 @@ def failed(result: tuple[int, str]) -> str:
 def test_an_honest_release_passes(release, tag):
     code, out = release.check(*tag)
     assert code == 0 and out.endswith('SBOM=VERIFIED\nINDEPENDENT_EXTERNAL_VERIFICATION=PASSED\n'), out
-    assert 'REPRODUCIBLE_FROM_PUBLIC_SOURCE=VERIFIED\n' in out
+    assert {'RELEASE_ATTESTATION=VERIFIED', 'REPRODUCIBLE_FROM_PUBLIC_SOURCE=VERIFIED', 'SLSA_BUILD_LEVEL=3'} <= set(out.splitlines())
+
+
+def test_a_gh_that_cannot_check_the_attestation_of_a_release_says_so(release):
+    code, out = release.check(TAG, OLD_GH='1')
+    assert code == 0 and 'RELEASE_ATTESTATION=NOT CHECKED (this gh is too old' in out and '=VERIFIED\nSOURCE_COMMIT' not in out, out
 
 
 def test_another_gzip_and_other_git_settings_change_nothing(release):
@@ -170,13 +188,22 @@ def test_an_archive_that_is_not_the_source_fails_even_when_everything_else_fits(
     assert failed(release.check(TAG)) == 'the rebuild from public source'
 
 
+def test_only_the_builder_of_level_3_makes_it_level_3(release):
+    """The archive is attested by two workflows. Without the second one it was not built apart from the rest."""
+    for signers in ((), ('provenance-gate',), ('slsa-build-l3',), ('provenance-gate', 'some-other')):
+        release.publish(signers)
+        assert failed(release.check(TAG)) == 'the provenance attestation', signers
+
+
 def test_every_part_that_does_not_fit_is_named(release):
+    def found(step: str) -> None:
+        """What GitHub attested at publication shows every later change; without it, the part that does not fit does."""
+        assert failed(release.check(TAG)) == "GitHub's attestation of the published release"
+        assert failed(release.check(TAG, OLD_GH='1')) == step
+
     archive = release.files / f'{NAME}.tar.gz'
     archive.write_bytes(release.archive[:-1] + bytes([release.archive[-1] ^ 1]))
-    assert failed(release.check(TAG)) == 'the checksums in SHA256SUMS'
-
-    release.publish(attested=False)
-    assert failed(release.check(TAG)) == 'the provenance attestation'
+    found('the checksums in SHA256SUMS')
 
     release.publish()
     listed = json.loads((release.files / f'{NAME}.cdx.json').read_text())
@@ -185,12 +212,20 @@ def test_every_part_that_does_not_fit_is_named(release):
     (release.files / f'{NAME}.cdx.json').write_bytes(changed)
     manifest = json.loads((release.files / 'release-manifest.json').read_text())
     (release.files / 'release-manifest.json').write_text(json.dumps(manifest | {'sbomSha256': sha(changed)}))
-    assert failed(release.check(TAG)) == 'the list of packages (SBOM)'
+    found('the list of packages (SBOM)')
 
     release.publish()
     release.git('commit', '-q', '--allow-empty', '-m', 'another commit')
     release.git('tag', '-f', '-a', TAG, '-m', 'moved')
-    assert failed(release.check(TAG)) == 'the release manifest'
+    found('the release manifest')
+
+
+def test_the_check_of_earlier_releases_leads_to_this_one(release):
+    old = str(ROOT / 'provenance' / 'verify_release.sh')
+    for args in ((TAG,), (REPO, TAG), ()):
+        code, out = release.check(*args, script=old)
+        assert code == 0 and out.endswith('INDEPENDENT_EXTERNAL_VERIFICATION=PASSED\n'), out
+    assert release.check(REPO, script=old) == (1, 'ERROR: version tag required\n')
 
 
 def test_a_missing_program_is_named(release):

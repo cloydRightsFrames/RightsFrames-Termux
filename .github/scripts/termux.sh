@@ -1,10 +1,12 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # What the Termux jobs of .github/workflows/validation.yml run inside the official Termux image.
 #
-#   termux.sh suite           every test, with the packages that core/requirements.txt locks
+#   termux.sh suite           every test, with the packages that core/requirements.txt locks, and
+#                             what a ledger of 10,000 and of 100,000 entries costs here
 #   termux.sh make FOLDER     evidence for the other systems (tests/evidence_exchange.py)
-#   termux.sh check FOLDER    the evidence of every system, checked and continued here, and with
-#                             GH_TOKEN the newest release, checked as a buyer does
+#   termux.sh check FOLDER    the evidence of every system, checked and continued here, and the
+#                             newest release, checked as a buyer does. It reads a GitHub token
+#                             from stdin, because the image hands no environment variable on
 #
 # /in/repo.bundle holds the commit under test: the image runs as Android's user "system", and git
 # refuses a checkout that belongs to somebody else.
@@ -48,15 +50,20 @@ case "${1:-}" in
       -r core/requirements.txt -r core/requirements-test.txt
     ~/venv/bin/python -m pip check
     ~/venv/bin/python tests/run_all.py
+    ~/venv/bin/python tests/scale.py
     ;;
-  make | check)
+  make)
     packages
     checkout
-    python tests/evidence_exchange.py "$1" "$2"
-    if [ "$1" = check ] && [ -n "${GH_TOKEN:-}" ]; then
-      pkg install -y gh
-      bash tools/verify_release_external.sh
-    fi
+    python tests/evidence_exchange.py make "$2"
+    ;;
+  check)
+    IFS= read -r token
+    test -n "$token"
+    packages gh
+    checkout
+    python tests/evidence_exchange.py check "$2"
+    GH_TOKEN="$token" bash tools/verify_release_external.sh
     ;;
   *) sed -n '/^#   /p' "$0"; exit 1 ;;
 esac

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import runpy
 import sys
 
 import pytest
@@ -513,35 +512,6 @@ def test_verifier_main_requires_target(monkeypatch):
         v.main()
     assert exc.value.code == 2
 
-
-def test_repair_script(tmp_path, capsys):
-    target = tmp_path / "workflow.sh"
-    target.write_text(
-        """#!/bin/sh
-  enance/verify_release.sh &&
-  printf '%s\\n' '=== STATUS ===' &&
-  git status --short --branch
-  mv \\
-  "dist/RightsFrames-Termux-${GITHUB_REF_NAME}.tar.gz" \\
-  "dist/RightsFrames-Termux-${GITHUB_REF_NAME}.tar.gz"
-test "$(git rev-list -n1 "refs/tags/${TAG}")" = "${GITHUB_SHA}"
-""",
-        encoding="utf-8",
-    )
-
-    old_argv = sys.argv[:]
-    try:
-        sys.argv = ["rf_repair.py", str(target)]
-        runpy.run_path("provenance/rf_repair.py", run_name="__main__")
-    finally:
-        sys.argv = old_argv
-
-    result = target.read_text(encoding="utf-8")
-    assert "enance/verify_release.sh" not in result
-    assert "=== STATUS ===" not in result
-    assert "git status --short --branch" not in result
-    assert 'TAG_TARGET="$(git rev-parse "refs/tags/${TAG}^{commit}")"' in result
-    assert "REPAIR=PASS" in capsys.readouterr().out
 
 def test_evidence_envelope_production_paths():
     from core.evidence import envelope

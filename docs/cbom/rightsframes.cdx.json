@@ -1237,10 +1237,6 @@
             "symbol": "sha256sum"
           },
           {
-            "location": "provenance/verify_release.sh",
-            "symbol": "sha256sum"
-          },
-          {
             "location": "termux/rf-daily.sh",
             "symbol": "sha256sum"
           },
@@ -1327,10 +1323,6 @@
           {
             "location": "tools/rf_timestamp_anchor.py",
             "symbol": "cryptography.hazmat.primitives.hashes.SHA256"
-          },
-          {
-            "location": "tools/verify_release_external.sh",
-            "symbol": "sha256sum"
           },
           {
             "location": "verifier/rf_cose.py",
@@ -1762,5 +1754,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:7d1e97a6-62ee-80a0-b2d0-36ad5f10c21c"
+  "serialNumber": "urn:uuid:ecfa2c0e-ddb5-8a52-b462-b422c1d983bc"
 }

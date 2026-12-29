@@ -628,15 +628,19 @@ jobs:
           gh attestation trusted-root > "$TRUSTED_ROOT"
           test -s "$TRUSTED_ROOT"
 
-          gh attestation verify \
-            "$ART" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --bundle "$ATTEST_BUNDLE" \
-            --custom-trusted-root "$TRUSTED_ROOT" \
-            --predicate-type 'https://slsa.dev/provenance/v1' \
-            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/provenance-gate.yml" \
-            --source-ref "refs/tags/${GITHUB_REF_NAME}" \
-            --deny-self-hosted-runners
+          # One of this workflow, and one of the reusable workflow that built the archive apart
+          # from everything else. Only the second one makes it Build Level 3.
+          for signer in provenance-gate slsa-build-l3; do
+            gh attestation verify \
+              "$ART" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --bundle "$ATTEST_BUNDLE" \
+              --custom-trusted-root "$TRUSTED_ROOT" \
+              --predicate-type 'https://slsa.dev/provenance/v1' \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/$signer.yml" \
+              --source-ref "refs/tags/${GITHUB_REF_NAME}" \
+              --deny-self-hosted-runners
+          done
           echo 'SLSA_BUILD_LEVEL=3_VERIFIED'
 
       - name: Verify SBOM attestation before publication

@@ -217,5 +217,6 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/in"
           git bundle create "$RUNNER_TEMP/in/repo.bundle" HEAD
-          docker run --rm --security-opt seccomp=unconfined -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/made:/made:ro" \
-            -v "$PWD/.github/scripts/termux.sh:/termux.sh:ro" -e GH_TOKEN "$TERMUX" bash /termux.sh check /made
+          printf '%s\n' "$GH_TOKEN" | docker run --rm -i --security-opt seccomp=unconfined \
+            -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/made:/made:ro" \
+            -v "$PWD/.github/scripts/termux.sh:/termux.sh:ro" "$TERMUX" bash /termux.sh check /made
