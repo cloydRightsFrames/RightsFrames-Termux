@@ -75,6 +75,9 @@ audit.
   900 lines. The new one names the three signatures that anchors carry, key rotation, the outside
   time-stamps and the public record, and gives the command that checks that record.
   `site/404.html` is a small page for wrong addresses, which got an old copy of the front page.
+- **The website says how far the product is, who made it, and what a visit leaves behind**:
+  Cloudflare's visit counter, which uses no cookies, and its bot check, which sets one
+  (`SECURITY.md`).
 - **The website follows the repository.** The Cloudflare Worker of rightsframes.online
   (`site/worker.mjs`) takes the front page, the page for wrong addresses and the sitemap from
   `main` every 15 minutes, so a merge changes them, and nobody has to publish anything or hold
@@ -134,8 +137,9 @@ audit.
 - **`rf evidence` names its file `.zip`**, which it is, and no longer `.json`.
 - **Old facts in the documents.** The README said that every claim had been "independently
   adversarially tested", which it had not, and that the newest release is checked every hour,
-  which GitHub does one to five times a day. The notices left out that PyKCS11, which only the
-  signer for hardware tokens uses, is under the GPL. The README and
+  which GitHub does one to five times a day. `.github/SECURITY_SETUP.md` listed scanners, branches
+  and rules that were never there. The notices left out that PyKCS11, which only the signer for
+  hardware tokens uses, is under the GPL. The README and
   `docs/CRYPTOGRAPHY-INVENTORY.md` said the published node had yet to move to signature suite v6,
   which it did on 23 December 2026. The line counts in `docs/INDEPENDENT-REVIEW-SCOPE.md` were up
   to half too low; a test now keeps them. The release notes of v0.7.0 gave an install command for

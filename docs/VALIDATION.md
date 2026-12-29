@@ -144,7 +144,10 @@ All of it is fixed in v0.8.0:
   not, and no longer says so. Smaller statements were wrong too: the "hourly" check of the
   newest release runs one to five times a day, because GitHub starts it when it has room, and
   the buyer's check counted 17 rejected attacks where there are 15, and one more that it rightly
-  reports as unproven.
+  reports as unproven. The page about this project's settings on GitHub listed scanners,
+  branches and rules that were never there.
+- **The release check inside Termux was skipped without a word,** when it was first added here,
+  because the Termux image hands no sign-in on. It now fails if it cannot run, and it runs.
 
 ## Repeat it yourself
 
