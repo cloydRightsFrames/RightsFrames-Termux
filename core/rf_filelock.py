@@ -2,34 +2,52 @@
 from __future__ import annotations
 
 import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
+
+
+def _lock(descriptor: int) -> None:
+    """Wait until this handle alone holds the lock, for as long as another one needs it."""
+    if os.name != 'nt':
+        import fcntl
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        return
+    import msvcrt
+    # Windows locks bytes, also past the end of a file, so nothing is written: a byte that another
+    # program holds could not be written anyway. Its own waiting lock gives up after 10 seconds.
+    while True:
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            return
+        except PermissionError:  # another one holds it
+            time.sleep(0.05)
+
+
+def _unlock(descriptor: int) -> None:
+    if os.name != 'nt':
+        import fcntl
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        return
+    import msvcrt
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
 
 
 @contextmanager
 def exclusive_file_lock(path: Path) -> Iterator[None]:
     # Every writer opens the same persistent sidecar. Replacing the data file
     # or terminating a writer must never replace the inode used for exclusion.
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
-    with os.fdopen(os.open(path, flags, 0o600), 'r+b') as handle:
-        if os.name == 'nt':
-            import msvcrt
-            if handle.seek(0, os.SEEK_END) == 0:
-                handle.write(b'\x00')
-                handle.flush()
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-            try:
-                yield
-            finally:
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            os.fchmod(handle.fileno(), 0o600)
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    try:
+        if os.name == 'posix':
+            os.fchmod(descriptor, 0o600)
+        _lock(descriptor)
+        try:
+            yield
+        finally:
+            _unlock(descriptor)
+    finally:
+        os.close(descriptor)

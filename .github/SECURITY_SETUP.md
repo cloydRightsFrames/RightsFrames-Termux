@@ -1,31 +1,44 @@
-# Enterprise Security Configuration
+# Security settings on GitHub
 
-## Production-Grade Scanners
-- CodeQL: JS/TS, Python, Go, C++, Java
-- Dependabot: NPM, Python, Docker, Go, Terraform
-- Trivy: Container & IaC
-- Semgrep: Code patterns
-- TruffleHog + GitGuardian: Secrets
+What cannot be read from the workflows themselves, for the maintainer and for whoever takes over.
+The checks are described in the [README](../README.md#engineering-assurance). As GitHub's API
+showed it on 29 December 2026:
 
-## Secrets Required (GitHub UI)
-Settings → Secrets and variables → Actions:
-1. GITGUARDIAN_API_KEY
-2. SLACK_WEBHOOK_URL (optional)
+## Rules
 
-## Branch Protection (main, develop, release/**)
-- Status checks: All 5 CodeQL + 4 scanners
-- 2 required reviews
-- Code owner approval
-- Signed commits
-- Admin pushes only
+- **`main`** changes only through a pull request, squashed into one commit, with two approvals. The
+  last push needs an approval by someone other than its author, a push takes earlier approvals
+  back, every conversation has to be resolved, the branch has to be up to date, and 17 checks have
+  to pass. Nobody can force-push or delete it.
+- **`rf-node-pins`**, the branch of the live record, cannot be force-pushed or deleted. The buyer's
+  check asks GitHub whether that still holds.
+- **Releases are immutable:** no file of a published release, nor its tag, can be changed.
+
+## Secrets
+
+Settings, Secrets and variables, Actions:
+
+| Secret | What it is for |
+|---|---|
+| `GITGUARDIAN_API_KEY` | GitGuardian's scan in the check "Secret Detection", which fails without it |
+| `NVD_API_KEY` | The vulnerability database that the check "OWASP Dependency Check" loads on every run |
+| `OSS_INDEX_TOKEN`, `OSS_INDEX_USERNAME` | Optional: Sonatype's data for the same check, whose report says when they are missing ([docs/owasp-ci-evidence.md](../docs/owasp-ci-evidence.md)) |
+
+A release needs no secret. GitHub signs its attestations for the workflow that built it.
 
 ## Schedules
-- Daily 03:00 UTC: NPM, Python, Go
-- Weekly Monday 04:00 UTC: GitHub Actions, Terraform
-- Sunday 02:00 UTC: CodeQL full scan
-- Every push/PR: Instant triggers
 
-## Monitor
-Security → Code scanning alerts
-Security → Dependabot alerts
-Insights → Security dashboard
+Apart from every pull request and every push to `main`, in UTC:
+
+| When | What | Workflow |
+|---|---|---|
+| Hourly, of which GitHub starts one to five a day | The newest release is verified again | `continuous-release-integrity.yml` |
+| Daily, after 20:41 | The live record is checked | `record-check.yml` |
+| Sundays, 02:00 | Every code scanner and dependency scan | `codeql-advanced.yml` |
+| Mondays, 05:23 | The validation against other people's programs and between systems | `validation.yml` |
+| Mondays, 05:41 | OpenSSF Scorecard | `scorecard.yml` |
+| Wednesdays, 04:23 | Longer fuzzing | `fuzz.yml` |
+
+Dependabot proposes new versions seven days after their release: for the node's packages and the
+container image every day, for the tools of the checks, the actions and the programs in
+`tests/outside/` on Mondays.

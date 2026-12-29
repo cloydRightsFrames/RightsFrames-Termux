@@ -11,12 +11,12 @@
     "charlieloydrightsframes2027": {
       "kind": "contributor",
       "holder": "Charlie Loyd",
-      "basis": "Used by a reviewer who is not the owner, to review, approve and merge at the owner's request. The reviewer signed a written, witnessed confirmation and assignment to the owner of any rights in the Project on 2026-12-11; the owner holds the original. The owner's Claude Code sessions also work through this account; what they make is the owner's. See docs/IP-OWNERSHIP.md."
+      "basis": "Used by a reviewer who is not the owner, to review, approve and merge at the owner's request. The reviewer signed a written, witnessed confirmation and assignment to the owner of any rights in the Project on 2026-12-11; the owner holds the original. The owner's Claude Code sessions also work through this account; what they make is the owner's. Other commits under it accept suggestions of Copilot Autofix or are merges. See docs/IP-OWNERSHIP.md."
     },
     "JessicaGypsy": {
       "kind": "contributor",
       "holder": "Charlie Loyd",
-      "basis": "Used by a reviewer who is not the owner, to review, approve and merge at the owner's request. The reviewer signed a written, witnessed confirmation and assignment to the owner of any rights in the Project on 2026-12-11; the owner holds the original. Commits under this account were made by the owner's Claude Code sessions (#134 to #137) or are merges. See docs/IP-OWNERSHIP.md."
+      "basis": "Used by a reviewer who is not the owner, to review, approve and merge at the owner's request. The reviewer signed a written, witnessed confirmation and assignment to the owner of any rights in the Project on 2026-12-11; the owner holds the original. Commits under this account were made by the owner's Claude Code sessions (#134 to #137), accept suggestions of Copilot Autofix, or are merges. See docs/IP-OWNERSHIP.md."
     },
     "claude": {
       "kind": "ai-tool",
@@ -27,7 +27,7 @@
     "github-advanced-security[bot]": {
       "kind": "ai-tool",
       "holder": "Charlie Loyd",
-      "basis": "GitHub Copilot Autofix suggestions accepted by the owner.",
+      "basis": "GitHub Copilot Autofix: suggestions for findings of the code scanner, accepted on the owner's pull requests. docs/IP-OWNERSHIP.md counts them.",
       "co_author_names": ["Copilot Autofix powered by AI"]
     },
     "dependabot[bot]": {

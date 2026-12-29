@@ -91,7 +91,8 @@ answer "apt-get $*" "apt-${!#}$kind"''')
     [[ ! -f $ANSWERS/no-users ]] ;;
 esac''')
         self.stub(self.bin / 'rf-python',
-                  '[[ "$1 $2" != "-m pip" ]] || { answer "pip ${*:3}" pip; exit; }\nexec "$REAL_PYTHON" "$@"')
+                  '[[ "$1 $2" != "-m pip" ]] || { answer "pip ${*:3}" pip; exit; }\n'
+                  'exec "$REAL_PYTHON" -S "$@"')  # -S: not what this machine itself has from pip
         self.stub(self.bin / 'gh', 'answer "gh $*" "gh-$([[ $1 == auth ]] && echo auth || basename "${2%/pulls*}")"')
         self.stub(self.bin / 'termux-wake-lock', 'answer termux-wake-lock wake')
         self.answer('apt-dist-upgrade-s', f"cat <<'PLAN'\n{PLAN}PLAN\n")
@@ -199,13 +200,13 @@ def test_all_of_it_in_order(phone):
         'ALL DONE']
     calls = [re.sub(r' (-y|-o \S+|-oDpkg\S+|--force-conf\w+)(?= )', '', c) for c in phone.calls()]
     assert calls == [
-        'termux-wake-lock', 'rf backup status', 'rf backup catch-up',
+        'termux-wake-lock', 'rf backup status', 'rf backup catch-up', 'rf backup drill --monthly',
         'dpkg --configure -a', 'apt-get update', 'apt-get -s dist-upgrade', 'apt-get dist-upgrade', 'apt-get clean',
         'gh --version',  # does it still start? (the others asked are this machine's own)
         'rf sync',
         'pip install --quiet --disable-pip-version-check --require-hashes -r core/requirements.txt',
         'rf install', 'rf up --no-sync --full --quiet',
-        'rf verify', 'rf doctor --strict', 'rf backup status', 'rf oversight verify',
+        'rf verify', 'rf doctor --strict', 'rf backup catch-up', 'rf backup status', 'rf oversight verify',
         'gh auth token',
         *(c for c in calls if c.startswith('gh api repos/cloydRightsFrames/RightsFrames-Termux/pulls?state=open')),
         *(c for c in calls if c.startswith('gh api repos/cloydRightsFrames/rightsframes-verify/pulls?state=open'))]
@@ -483,12 +484,22 @@ def test_a_backup_that_is_missing_is_made_at_once(phone):
     proc = phone.run()
     assert proc.returncode == 0, proc.out
     assert screen(proc)['backup'] == 'OK made a new one'
-    assert phone.calls()[1:3] == ['rf backup status', 'rf backup'] and phone.calls()[3].startswith('dpkg ')
+    assert phone.calls()[1:4] == ['rf backup status', 'rf backup', 'rf backup drill --monthly']
+    assert phone.calls()[4].startswith('dpkg ')
     (phone.state / 'backup' / 'targets').unlink()
     proc = phone.run()
     assert proc.returncode == 0, proc.out
     assert screen(proc)['backup'] == '-- none set up yet (README, rf backup)'
     assert not [c for c in phone.calls() if c.startswith('rf backup')]
+
+
+def test_a_restore_test_that_was_due_is_told_and_one_that_fails_is_a_no(phone):
+    phone.answer('rf-backup-drill', 'echo "── RightsFrames backup drill 1.3.0 ── now"')
+    assert screen(phone.run())['backup'] == 'OK the last one is recent, and it was restored as a test'
+    phone.answer('rf-backup-drill', 'echo "  ✖ gdrive:RightsFrames it was changed"; exit 4')
+    proc = phone.run()
+    assert proc.returncode == 4 and screen(proc)['backup'].startswith('NO'), proc.out
+    assert '✖ gdrive:RightsFrames it was changed' in screen(proc)['backup']
 
 
 def test_a_file_edited_in_the_checkout_is_named(phone):
@@ -669,8 +680,10 @@ def test_a_phone_that_is_behind_is_brought_up_to_date(node, tmp_path):
 
     proc = node.rf('all')
     seen = screen(proc)
-    assert seen['backup'] == 'OK made a new one', proc.out
-    assert len(list(drive.rglob('*.rfb'))) == 1
+    assert seen['backup'] == 'OK made a new one, and it was restored as a test', proc.out
+    # One before anything was changed, and one that holds the anchor published since.
+    held = sorted(path.name[-12:] for path in drive.rglob('*.rfb'))
+    assert held == ['00000001.rfb', '00000002.rfb']
     assert seen['packages'] == '-- this is not Termux'
     assert seen['code'] == f'OK updated from {before} to {node.git("rev-parse", "--short", "HEAD")}'
     assert node.git('rev-parse', 'HEAD') == after and 'newer' in (node.repo / 'README.md').read_text()
@@ -687,5 +700,5 @@ def test_a_phone_that_is_behind_is_brought_up_to_date(node, tmp_path):
     assert seen['backup'] == 'OK the last one is recent', proc.out
     assert seen['code'].startswith('OK up to date (')
     assert seen['node'].startswith('OK anchor #2 published') and node.steps()['anchor'] == 'skip'
-    assert len(list(drive.rglob('*.rfb'))) == 1
+    assert len(list(drive.rglob('*.rfb'))) == 2, 'nothing new to save'
     assert node.crontab.read_text() == timer and len(list(node.daily.glob('crontab.before-*'))) == saved

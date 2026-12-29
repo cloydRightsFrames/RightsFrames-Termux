@@ -53,9 +53,11 @@
 #  too, and cron asks rf-daily catch-up twice an hour. That does nothing until the last
 #  run is more than a day old (the phone slept through the night, or the run broke off),
 #  or failed two hours ago. Then it runs the day, or publishes the anchor that the last run
-#  signed and could not push. With the day done, it asks rf-backup catch-up the same for
-#  the night's backup. Let Termux run in the background: Android asks during --install,
-#  or Android's settings, Apps, Termux, Battery, Unrestricted.
+#  signed and could not push. Once the day is public, the run asks rf-backup catch-up for
+#  the backup that holds it, and with nothing to do itself, catch-up asks it the same for
+#  any other anchor: a phone lost before its newest public anchor is in a backup could not
+#  continue the record. Let Termux run in the background: Android asks during --install, or
+#  Android's settings, Apps, Termux, Battery, Unrestricted.
 #
 #  Anyone can check the published record: python3 tools/rf_buyer_check.py
 #  (Windows: tools\rf-buyer-check.ps1).
@@ -108,7 +110,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-readonly RF_DAILY_VERSION="1.6.0"
+readonly RF_DAILY_VERSION="1.7.0"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly PINS_NAME="node-pins.jsonl"
 # Marks the cron and ~/.bashrc lines this script owns. Other tools also tag lines
@@ -362,7 +364,14 @@ finish() {
     notify "$result" "$content"
     printf '\n── %s%s (exit %d)%s ──\n' "$C_ERR" "$result" "$rc" "$C_OFF"
   fi
+  [[ $MODE != run || -z $PUBLISHED ]] || ask_for_backup || true  # it has its own exit code, log and notification
   exit "$rc"
+}
+
+# Without this script's lock, since sending a backup can take a while.
+ask_for_backup() {
+  [[ -z ${lock_fd:-} ]] || exec {lock_fd}>&-
+  "$BASH" "$CODE_DIR/termux/rf-backup.sh" catch-up
 }
 
 stop() { bad "$2" "$3"; finish "$1" "$3"; }
@@ -1022,10 +1031,10 @@ do_catch_up() {
   if ! overdue; then
     # Under cron, silence: it asks 48 times a day.
     [[ ! -t 1 ]] || ok "catch-up" "nothing to do now (last run: ${LAST_ENDED:-none yet})"
-    # The night's backup has the same second chance. It comes after the day, to hold its
-    # anchor, and without this lock, since sending it can take a while.
-    [[ -z ${lock_fd:-} ]] || exec {lock_fd}>&-
-    exec "$BASH" "$CODE_DIR/termux/rf-backup.sh" catch-up
+    # The backup has the same second chance, and one after an anchor made since the last.
+    local rc=0
+    ask_for_backup || rc=$?
+    exit "$rc"
   fi
   MODE="run"
   do_run

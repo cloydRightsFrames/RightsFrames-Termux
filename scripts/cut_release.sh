@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
-# Cut a release the way CONTRIBUTING.md describes: an annotated v* tag on a green,
-# current main commit. Pushing the tag starts .github/workflows/provenance-gate.yml,
-# which builds, reproduces, attests and publishes the release. This script commits
-# nothing and pushes nothing but the one tag.
+# Publishes a release from start to finish: bash scripts/cut_release.sh v0.8.0
 #
-#   bash scripts/cut_release.sh v0.7.0
+# 1. The checks. It stops, with nothing tagged, unless no tracked file is edited, main is checked
+#    out and equal to origin/main, docs/releases/v0.8.0.md and a "## v0.8.0" in CHANGELOG.md are
+#    there, and every GitHub check on the commit has finished without failing; it waits for those
+#    that have not finished. One exception, which it names: a job that GitHub gave up on because
+#    it had no Mac to give.
+# 2. The tag, annotated, on that commit, and signed when git has a signing key configured
+#    (user.signingkey); if signing then fails, nothing is tagged. It is all this script pushes.
+#    It starts .github/workflows/provenance-gate.yml, which builds, reproduces, attests and
+#    publishes the release, with docs/releases/v0.8.0.md as its text.
+# 3. The release: it waits until it is there, and checks it as a buyer does
+#    (tools/verify_release_external.sh).
 #
-# It stops, with nothing tagged, unless: the worktree is clean, main is checked out
-# and equal to origin/main, the tag is new, and every GitHub check on the commit has
-# finished without failing (needs gh, signed in). The tag is signed when git has a
-# signing key configured (user.signingkey); if signing then fails, nothing is tagged.
+# If it stops half way, the same command goes on from there. It needs gh, signed in to an account
+# that may push tags.
 
 # Written for bash. Started by sh (dash on Termux), zsh or busybox, it would stop
 # at the first bash construct with a cryptic error, so it runs itself with bash.
@@ -30,37 +35,110 @@ fi
 set -euo pipefail
 
 REPO='cloydRightsFrames/RightsFrames-Termux'
+POLL="${RF_RELEASE_POLL:-20}"    # seconds between two looks at GitHub
+LOOKS="${RF_RELEASE_LOOKS:-360}" # and how many at most: two hours
 
-die() { printf 'cut_release: %s\n' "$*" >&2; exit 1; }
+die() { printf 'NOT DONE: %s\n' "$*" >&2; exit 1; }
+say() { printf '%s: %s\n' "$V" "$*"; }
+api() { gh api "repos/$REPO/$1" "${@:2}"; }
 
 V="${1:-}"
 [[ "$V" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'usage: bash scripts/cut_release.sh vMAJOR.MINOR.PATCH'
-command -v git >/dev/null || die 'git is not installed'
-command -v gh >/dev/null || die 'gh is not installed (Termux: pkg install gh), so the checks cannot be read'
-
+for tool in git gh; do
+  command -v "$tool" >/dev/null || die "$tool is not installed (Termux: pkg install $tool)"
+done
 cd "$(git rev-parse --show-toplevel)"
 
-[ -z "$(git status --porcelain)" ] || die 'the worktree has changes; commit or stash them first'
-[ "$(git symbolic-ref --quiet --short HEAD || true)" = main ] || die 'check out main first'
-git fetch --quiet origin main
-git fetch --quiet --tags origin
-SHA="$(git rev-parse HEAD)"
-[ "$SHA" = "$(git rev-parse origin/main)" ] || die 'main differs from origin/main; pull (or push through a pull request) first'
-if git rev-parse --quiet --verify "refs/tags/$V" >/dev/null; then die "tag $V already exists"; fi
+# Did GitHub give up on this job because it had no Mac for it? Then it never ran anywhere.
+no_mac() {
+  local answer
+  answer="$(api "actions/jobs/$1" --jq '(.labels | length > 0 and all(startswith("macos")))
+    and ((.runner_name // "") == "") and ((.steps // []) | length == 0)')" && [ "$answer" = true ]
+}
 
-# Every check run on the commit must have finished as success, neutral or skipped.
-NOT_GREEN="$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
-  --jq '.check_runs[] | select(.status != "completed" or (.conclusion | IN("success", "neutral", "skipped") | not)) | "\(.name): \(.status)/\(.conclusion)"')"
-TOTAL="$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=1" --jq .total_count)"
-[ "$TOTAL" -gt 0 ] || die "GitHub reports no checks for $SHA yet"
-[ -z "$NOT_GREEN" ] || die "checks on $SHA are not all green:
-$NOT_GREEN"
+# Waits until every workflow and check of commit $1 has finished, and stops if one has failed.
+checks() {
+  local look runs rows id result name open failed without count waited=0
+  for ((look = 1; ; look++)); do
+    open=0 count=0 failed='' without=''
+    # A job that needs another one shows up only once that one is done, so the workflows count too.
+    if runs="$(api "actions/runs?head_sha=$1&per_page=100" --jq '.workflow_runs[] | select(.status != "completed") | .id')" &&
+      rows="$(api "commits/$1/check-runs?per_page=100" --paginate \
+        --jq '.check_runs[] | [.id, (if .status == "completed" then .conclusion else "open" end), .name] | @tsv')"; then
+      while IFS=$'\t' read -r id result name; do
+        [ -n "$id" ] || continue
+        count=$((count + 1))
+        case "$result" in
+          success | neutral | skipped) ;;
+          open) open=$((open + 1)) ;;
+          *)
+            if [ "$result" = cancelled ] && no_mac "$id"; then
+              without+="${without:+, }$name"
+            else
+              failed+=$'\n'"  $name: $result"
+            fi ;;
+        esac
+      done <<< "$rows"
+      [ -z "$failed" ] || die "not every check on ${1:0:10} is green, so nothing was tagged:$failed"
+      if [ "$count" -gt 0 ] && [ "$open" = 0 ] && [ -z "$runs" ]; then break; fi
+    fi
+    [ "$look" -lt "$LOOKS" ] || die "GitHub has not finished its checks on ${1:0:10}; nothing was tagged. Run the same command again later."
+    if [ $((waited % 15)) = 0 ]; then say "waiting for GitHub's checks ($open of $count not done). You can stop this and run it again later."; fi
+    waited=$((waited + 1))
+    sleep "$POLL"
+  done
+  say "all $count checks on ${1:0:10} are done, and none failed"
+  if [ -n "$without" ]; then say "GitHub had no Mac to give for: $without"; fi
+}
 
-if [ -n "$(git config user.signingkey || true)" ]; then
-  git tag -s "$V" -m "RightsFrames $V"
+git fetch --quiet origin main || die 'GitHub cannot be reached; run the same command again later'
+api "commits/$(git rev-parse origin/main)" --jq .sha >/dev/null || die 'gh cannot read the repository (gh auth login signs it in)'
+ON_GITHUB="$(git ls-remote origin "refs/tags/$V")" || die 'GitHub cannot be reached; run the same command again later'
+if [ -z "$ON_GITHUB" ]; then
+  EDITED="$(git status --porcelain --untracked-files=no)"
+  [ -z "$EDITED" ] || die "these files are edited here, and the release would not have it; commit or stash them first:
+$EDITED"
+  [ "$(git symbolic-ref --quiet --short HEAD || true)" = main ] || die 'check out main first'
+  SHA="$(git rev-parse HEAD)"
+  [ "$SHA" = "$(git rev-parse origin/main)" ] || die 'main differs from origin/main; pull (or push through a pull request) first'
+  [ -s "docs/releases/$V.md" ] || die "docs/releases/$V.md, the text of the release, is missing"
+  grep -q "^## $V\$" CHANGELOG.md || die "CHANGELOG.md has no \"## $V\""
+  # An earlier try may have made the tag and not have got it to GitHub.
+  LOCAL="$(git rev-parse --quiet --verify "refs/tags/$V^{commit}" || true)"
+  if [ -n "$LOCAL" ]; then
+    [ "$LOCAL" = "$SHA" ] || die "tag $V is on another commit here, and not on GitHub: git tag -d $V removes it"
+    # provenance-gate.yml refuses one that is not annotated, and with it on GitHub every later try would only wait.
+    [ "$(git cat-file -t "refs/tags/$V")" = tag ] || die "tag $V is not annotated here, and not on GitHub: git tag -d $V removes it"
+  fi
+  checks "$SHA"
+  if [ -z "$LOCAL" ]; then
+    if [ -n "$(git config user.signingkey || true)" ]; then
+      git tag -s "$V" -m "RightsFrames $V"
+    else
+      git tag -a "$V" -m "RightsFrames $V"
+    fi
+  fi
+  git push --quiet origin "refs/tags/$V" || die 'the tag did not get to GitHub; run the same command again'
+  say 'tagged. GitHub now builds the release twice, attests it and publishes it, which takes a few minutes'
 else
-  git tag -a "$V" -m "RightsFrames $V"
+  say 'the tag is on GitHub already, so this goes on from there'
 fi
-git push origin "refs/tags/$V"
-printf 'Tagged %s at %s. provenance-gate.yml builds and publishes the release:\n' "$V" "$SHA"
-printf '  https://github.com/%s/actions/workflows/provenance-gate.yml\n' "$REPO"
+
+for ((look = 1; ; look++)); do
+  if FILES="$(api "releases/tags/$V" --jq '.assets | length' 2>/dev/null)" && [ "$FILES" -ge 4 ]; then break; fi
+  RUN="$(api "actions/workflows/provenance-gate.yml/runs?event=push&branch=$V&per_page=1" \
+    --jq '.workflow_runs[] | select(.status == "completed" and .conclusion != "success") | .id' || true)"
+  [ -z "$RUN" ] || die "GitHub did not publish it: https://github.com/$REPO/actions/runs/$RUN
+If the cause was GitHub itself: gh run rerun $RUN --failed -R $REPO, then the same command again"
+  [ "$look" -lt "$LOOKS" ] || die 'the release is not there yet; run the same command again later'
+  sleep "$POLL"
+done
+
+say 'published. Now the check that a buyer makes:'
+for try in 1 2 3; do
+  # GitHub's own attestation of the release can come a moment after the release.
+  if bash tools/verify_release_external.sh "$V"; then break; fi
+  [ "$try" -lt 3 ] || die "$V is published, but the check above failed"
+  sleep "$POLL"
+done
+printf 'DONE: %s is published and checked: https://github.com/%s/releases/tag/%s\n' "$V" "$REPO" "$V"

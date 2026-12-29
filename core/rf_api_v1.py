@@ -292,12 +292,17 @@ def anchor_consistency(seq: int = PathParam(ge=1), to_seq: int | None = Query(No
 @router.get('/evidence/export')
 def evidence_export(principal: dict = Depends(require('evidence:export'))):
     exporter = _exporter()
+    if not rf_core.PUBLIC_KEY_PATH.is_file():
+        raise HTTPException(status_code=409, detail='nothing is signed yet; create an anchor first')
     count, head = _head()
     _audit(principal, 'evidence.export', {'ledger_count': count, 'ledger_head': head})
     tmp = tempfile.mkdtemp(prefix='rf-export-')
     try:
         out = Path(tmp) / 'bundle.zip'
-        manifest = exporter.export_bundle(rf_core.DATA_DIR, out)
+        try:
+            manifest = exporter.export_bundle(rf_core.DATA_DIR, out)
+        except exporter.BundleTooLarge as exc:
+            raise HTTPException(status_code=507, detail=str(exc)) from exc
         if out.stat().st_size > MAX_EXPORT_BYTES:
             raise HTTPException(status_code=507, detail='bundle exceeds export size limit')
         data = out.read_bytes()

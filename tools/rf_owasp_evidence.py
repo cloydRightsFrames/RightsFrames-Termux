@@ -77,6 +77,21 @@ def exclude_ci_tool_locks(snapshot):
     return [path.relative_to(snapshot).as_posix() for path in removed]
 
 
+# The Go modules of the programs that the tests run RightsFrames against are not
+# product dependencies either. Dependency-Check's experimental Go analyzer matches
+# them by parts of their names: it takes cloud.google.com/go/auth 0.23.2 for the Go
+# language 0.23.2. The check "Trivy Container & IaC Scan" reads the same go.mod and
+# knows each module by its exact name, so these files are left to it (and recorded).
+GO_TEST_MODULES = ("tests/outside/go.mod", "tests/outside/go.sum")
+
+
+def exclude_go_test_modules(snapshot):
+    removed = [name for name in GO_TEST_MODULES if (snapshot / name).is_file()]
+    for name in removed:
+        (snapshot / name).unlink()
+    return removed
+
+
 def prepare():
     REPORTS.mkdir(parents=True, exist_ok=False)
     root = Path.cwd()
@@ -89,13 +104,16 @@ def prepare():
             source.extractall(snapshot, filter="data")
     (snapshot / LOCKS[0]).write_text("\n".join(sorted(packages)) + "\n", encoding="utf-8")
     excluded = exclude_ci_tool_locks(snapshot)
+    go_modules = exclude_go_test_modules(snapshot)
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     dump(REPORTS / "input.json", {"commit": commit, "prepared_at": now().isoformat(),
          "snapshot": str(snapshot), "scanner_image": IMAGE,
          "lockfile_sha256": files, "packages": packages,
-         "ci_tool_locks_audited_by_pip_audit": excluded})
+         "ci_tool_locks_audited_by_pip_audit": excluded,
+         "go_test_modules_audited_by_trivy": go_modules})
     print(f"SCANNER_INPUT_PACKAGES={len(packages)}; original hash locks preserved")
     print(f"CI_TOOL_LOCKS_LEFT_TO_PIP_AUDIT={len(excluded)}")
+    print(f"GO_TEST_MODULE_FILES_LEFT_TO_TRIVY={len(go_modules)}")
 
 
 def redact(text):

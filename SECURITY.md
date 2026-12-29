@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---|---|
-| Latest release (`v0.7.x`) | Yes: security fixes are released as a new patch version |
+| Latest release (`v0.8.x`) | Yes: security fixes are released as a new patch version |
 | Older releases | No: upgrade to the latest release |
 
 Every release can be verified independently, without trusting this
@@ -44,19 +44,19 @@ commitments, not marketing.
 
 In scope:
 
-- `core/rf_core.py` and its verification logic
-- `verifier/rf_verify.py` (independent evidence-bundle verifier)
-- `tools/rf_export_evidence.py` (evidence-bundle exporter)
-- Release verification: `tools/verify_release_external.sh`,
-  `.github/workflows/provenance-gate.yml`, `.github/workflows/slsa-build-l3.yml`
-- Release SBOM generation and verification: `tools/rf_release_sbom.py`
+- The ledger, its anchors, keys and API (`core/`)
+- The independent verifier (`verifier/`) and everything that exports or checks evidence
+  (`tools/rf_export_evidence.py`, `tools/rf_buyer_check.py` and the other `tools/`)
+- The node on a phone (`termux/`): the daily run, publishing, backups, recovery, kits
+- Releases: `tools/verify_release_external.sh`, `tools/rf_release_sbom.py`,
+  `tools/verify_supply_chain_policy.py` and the workflows that build and attest them
 - The container image and its runtime hardening (`core/Dockerfile`,
   `core/docker-compose.yml`)
-- Supply-chain policy enforcement: `tools/verify_supply_chain_policy.py`
+- The website's Worker (`site/worker.mjs`)
 
-Out of scope: the FastAPI wrapper's own web-framework security (report those
-upstream to FastAPI/Starlette if not specific to this project), and the
-personal Android/Termux deployment described in the README.
+Out of scope: flaws of FastAPI, Starlette or other packages themselves (report those
+upstream). Test on a node of your own: attacks on the maintainer's phone, on
+api.rightsframes.online or on anyone else's node are not authorised by this policy.
 
 ## The project website
 
@@ -70,3 +70,12 @@ Cloudflare's bot check (JavaScript detections) arrives as an inline script that
 Cloudflare adds to the page, and it cannot be switched off while Bot Fight Mode is
 on. The page's own HTML has no inline scripts. Report anything else you find on the
 site as described above.
+
+What a visit leaves behind, seen with a browser on 29 December 2026: the site has no forms and
+stores nothing itself. Cloudflare adds two scripts. The bot check keeps its result in the cookie
+`cf_clearance`, which Cloudflare calls
+[strictly necessary](https://developers.cloudflare.com/fundamentals/reference/policies-compliances/cloudflare-cookies/).
+[Web Analytics](https://www.cloudflare.com/web-analytics/) counts visits and measures how fast
+pages load; it uses no cookies and, says Cloudflare, does not fingerprint visitors. Cloudflare,
+and DreamHost for the pages it hosts, can see the address each request comes from, as every web
+server can.

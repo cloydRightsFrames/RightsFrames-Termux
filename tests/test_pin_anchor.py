@@ -71,3 +71,28 @@ def test_malformed_pins_rejected(tmp_path):
     bad.write_text('{"seq":1,"anchor_hash":"nothex"}\n')
     with pytest.raises(tool.PinError):
         tool.read_pins(bad)
+
+
+def test_a_ledger_beyond_the_size_of_a_bundle_is_still_checked_and_pinned(tmp_path, monkeypatch, capsys):
+    """The daily run and the backup go on; only a bundle for somebody else is refused, with a reason."""
+    published = _load('rf_verify_published', 'verifier/rf_verify.py')
+    exporter = tool._exporter
+    assert exporter.MAX_MEMBER_BYTES == published.MAX_MEMBER_BYTES
+    _point(monkeypatch, tmp_path / 'a')
+    pins, out = tmp_path / 'pins.jsonl', tmp_path / 'bundle.zip'
+    tool.pin(rf_core.DATA_DIR, pins, create_anchor=True)
+    exporter.export_bundle(rf_core.DATA_DIR, tmp_path / 'small.zip')
+    # As if the ledger had outgrown what the published verifier reads.
+    for module in (exporter, published):
+        monkeypatch.setattr(module, 'MAX_MEMBER_BYTES', 300)
+    with pytest.raises(published.VerificationError, match='exceeds size limit'):
+        published.verify_bundle(str(tmp_path / 'small.zip'))
+    with pytest.raises(exporter.BundleTooLarge, match='nobody could check this bundle'):
+        exporter.export_bundle(rf_core.DATA_DIR, out)
+    monkeypatch.setattr(sys, 'argv', ['rf_export_evidence.py', '--data-dir', str(rf_core.DATA_DIR), '--out', str(out)])
+    assert exporter.main() == 1 and not out.exists()
+    said = capsys.readouterr().err
+    assert said.startswith('error: ledger.jsonl would have') and 'tools/rf_export_receipt.py' in said
+    rf_core.append_entry('evt', {'n': 1})
+    assert tool.pin(rf_core.DATA_DIR, pins, create_anchor=True)['seq'] == 2
+    assert tool.check(rf_core.DATA_DIR, pins)['trust_level'] == 'anchor_pinned'

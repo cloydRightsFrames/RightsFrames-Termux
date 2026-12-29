@@ -195,6 +195,16 @@ def test_anchor_and_export_verify_independently(env):
     report = verifier.verify_bundle(str(path), pin_anchors=[(anchor['seq'], anchor['anchor_hash'])])
     assert report['trust_level'] == 'anchor_pinned'
 
+
+def test_an_export_that_nobody_could_check_says_what_to_do_instead(env, monkeypatch):
+    r = env.client.get('/v1/evidence/export', headers=_h(env.admin))
+    assert r.status_code == 409 and 'create an anchor first' in r.json()['detail']
+    assert env.client.post('/v1/anchors', headers=_h(env.admin)).status_code == 201
+    monkeypatch.setattr(rf_api_v1._exporter(), 'MAX_MEMBER_BYTES', 100)
+    r = env.client.get('/v1/evidence/export', headers=_h(env.admin))
+    assert r.status_code == 507 and 'the independent verifier reads at most' in r.json()['detail']
+
+
 @pytest.mark.skipif(not rf_core.pq_available(), reason='cryptography build lacks ML-DSA-65')
 def test_entry_receipt_endpoint(env, tmp_path):
     reader = _mk(env, 'receipt-reader', ['ledger:read'])

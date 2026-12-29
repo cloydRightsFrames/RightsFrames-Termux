@@ -1,0 +1,222 @@
+# What the suite cannot show with this project's own code on one machine (docs/VALIDATION.md):
+# other projects' programs and libraries, NIST's test vectors, the inside of Termux, and
+# evidence that goes from one system to another.
+name: Validation
+permissions:
+  contents: read
+on:
+  push:
+  pull_request:
+  workflow_dispatch:  # in a fork, anyone can repeat all of it: Actions, Validation, Run workflow
+  schedule:
+    # Termux has only current packages: what works there today can break without a change here.
+    - cron: '23 5 * * 1'
+concurrency:
+  group: rightsframes-validation-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # The official image of Termux, 13 December 2026, for ARM64.
+  TERMUX: termux/termux-docker@sha256:79a8f193dbe58ff951313341e5951588183b3a48debc082395939fdf415f2f32
+
+jobs:
+  outside:
+    # RightsFrames against programs and libraries that others wrote: two witness programs, two
+    # storage servers behind rclone, and other implementations of COSE, Merkle trees and signatures.
+    name: Outside programs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install hash-verified runtime and test dependencies
+        run: python -m pip install --require-hashes -r core/requirements.txt -r core/requirements-test.txt
+      - name: Build the Go programs that tests/outside fixes to a version and a hash
+        env:
+          GOTOOLCHAIN: auto
+        run: go build -C tests/outside -mod=readonly -o "$RUNNER_TEMP/outside/" tool ./crosscheck
+      - name: Fetch rclone and an S3 server, by version and hash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL --retry 5 --retry-all-errors -o rclone.zip \
+            https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-linux-amd64.zip
+          curl -sSfL --retry 5 --retry-all-errors -o versitygw.tar.gz \
+            https://github.com/versity/versitygw/releases/download/v1.12.0/versitygw_v1.12.0_Linux_x86_64.tar.gz
+          sha256sum --check --strict <<'SUMS'
+          76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31  rclone.zip
+          15b44981a0e50e3c96eaa44c416b396a12122fe3f625e71f2db1c26cf36d508e  versitygw.tar.gz
+          SUMS
+          unzip -q -j rclone.zip '*/rclone' -d outside
+          tar -xzf versitygw.tar.gz --strip-components=1 -C outside --wildcards '*/versitygw'
+          outside/rclone version
+          outside/versitygw --version
+      - name: Install OpenSSH's server (Ubuntu package)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends openssh-server
+      - name: RightsFrames against them
+        env:
+          RF_REQUIRE_OUTSIDE: '1'
+        run: RF_OUTSIDE_DIR="$RUNNER_TEMP/outside" python -m pytest -v tests/test_outside_*.py
+
+  nist:
+    # Every SLH-DSA vector of NIST's ACVP server that is not pre-hash; the suite has a subset.
+    name: NIST vectors for SLH-DSA
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VECTORS: https://raw.githubusercontent.com/usnistgov/ACVP-Server/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install hash-verified runtime and test dependencies
+        run: python -m pip install --require-hashes -r core/requirements.txt -r core/requirements-test.txt
+      - name: Fetch the vectors, by commit and hash
+        run: |
+          mkdir -p "$RUNNER_TEMP/acvp"
+          cd "$RUNNER_TEMP/acvp"
+          for mode in keyGen sigGen sigVer; do
+            for file in prompt expectedResults; do
+              curl -sSfL --retry 5 --retry-all-errors --create-dirs -o "SLH-DSA-$mode-FIPS205/$file.json" \
+                "$VECTORS/SLH-DSA-$mode-FIPS205/$file.json"
+            done
+          done
+          sha256sum --check --strict <<'SUMS'
+          d3f5ba0b5e729b1dfe7907ef8fd600b6318e98c2879baec73dbad8c1e55ad092  SLH-DSA-keyGen-FIPS205/expectedResults.json
+          20a6614abc77fb6e9a6046727e07eddcd1d49bfad6d9b2cd6b8f01b5e05c2dc6  SLH-DSA-keyGen-FIPS205/prompt.json
+          4e0954ddcb751fd081ac46dcf96333cffb628ac6d1fcf1302804cd685b5cdeaf  SLH-DSA-sigGen-FIPS205/expectedResults.json
+          b261941fdb250fa3f8613a1109b344d40fc96907afc327b0517780b387d4ed8a  SLH-DSA-sigGen-FIPS205/prompt.json
+          f7a5744806df55bd603fbefc637f438756246f963cd5160c5596ec3c7919d3fe  SLH-DSA-sigVer-FIPS205/expectedResults.json
+          42c00dcb860901b310ab6b3b3e25c6cb18d473306cb6a173a8675e93c88245ad  SLH-DSA-sigVer-FIPS205/prompt.json
+          SUMS
+      - name: Every vector, and the slow signatures of the suite
+        env:
+          RF_SLOW_TESTS: '1'
+        run: RF_ACVP_DIR="$RUNNER_TEMP/acvp" python -m pytest -v tests/test_rf_slhdsa.py
+
+  termux:
+    name: Termux on ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The whole suite inside Termux
+        run: |
+          mkdir "$RUNNER_TEMP/in"
+          # Some tests compare the checkout with main and want the release tags: a clone of the
+          # bundle has both.
+          git update-ref refs/heads/main refs/remotes/origin/main
+          git bundle create "$RUNNER_TEMP/in/repo.bundle" HEAD main --tags
+          docker run --rm --security-opt seccomp=unconfined -v "$RUNNER_TEMP/in:/in:ro" \
+            -v "$PWD/.github/scripts/termux.sh:/termux.sh:ro" "$TERMUX" bash /termux.sh suite
+
+  made:
+    # The same small node on each system, with what a buyer gets from it.
+    name: Evidence made on ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: Linux, os: ubuntu-24.04}
+          - {system: Windows, os: windows-2022}
+          - {system: macOS, os: macos-15}
+          - {system: Termux, os: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: matrix.system != 'Termux'
+        with:
+          python-version: '3.12'
+      - name: Install hash-verified runtime dependencies
+        if: matrix.system != 'Termux'
+        run: python -m pip install --require-hashes -r core/requirements.txt
+      - name: Run a node and export its evidence
+        if: matrix.system != 'Termux'
+        run: python tests/evidence_exchange.py make made/${{ matrix.system }}
+      - name: Run a node inside Termux and export its evidence
+        if: matrix.system == 'Termux'
+        run: |
+          mkdir "$RUNNER_TEMP/in"
+          mkdir -m 777 made
+          git bundle create "$RUNNER_TEMP/in/repo.bundle" HEAD
+          docker run --rm --security-opt seccomp=unconfined -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/made:/made" \
+            -v "$PWD/.github/scripts/termux.sh:/termux.sh:ro" "$TERMUX" bash /termux.sh make /made/Termux
+          sudo chown -R "$(id -u)" made
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: evidence-${{ matrix.system }}
+          path: made
+          if-no-files-found: error
+          retention-days: 7
+
+  checked:
+    # Each system checks what every system made, and goes on with its node, and then checks the
+    # newest release as a buyer does. GitHub sometimes has no Mac to give; the others then still
+    # check each other.
+    name: Evidence checked on ${{ matrix.system }}
+    needs: made
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+      attestations: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: Linux, os: ubuntu-24.04}
+          - {system: Windows, os: windows-2022}
+          - {system: macOS, os: macos-15}
+          - {system: Termux, os: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: matrix.system != 'Termux'
+        with:
+          python-version: '3.12'
+      - name: Install hash-verified runtime dependencies
+        if: matrix.system != 'Termux'
+        run: python -m pip install --require-hashes -r core/requirements.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: evidence-*
+          path: made
+          merge-multiple: true
+      - name: Check the evidence of every system
+        if: matrix.system != 'Termux'
+        run: python tests/evidence_exchange.py check made
+      - name: Check the newest release
+        if: matrix.system != 'Termux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/verify_release_external.sh
+      - name: Check both inside Termux
+        if: matrix.system == 'Termux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/in"
+          git bundle create "$RUNNER_TEMP/in/repo.bundle" HEAD
+          printf '%s\n' "$GH_TOKEN" | docker run --rm -i --security-opt seccomp=unconfined \
+            -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/made:/made:ro" \
+            -v "$PWD/.github/scripts/termux.sh:/termux.sh:ro" "$TERMUX" bash /termux.sh check /made

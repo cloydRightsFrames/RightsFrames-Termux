@@ -628,15 +628,19 @@ jobs:
           gh attestation trusted-root > "$TRUSTED_ROOT"
           test -s "$TRUSTED_ROOT"
 
-          gh attestation verify \
-            "$ART" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --bundle "$ATTEST_BUNDLE" \
-            --custom-trusted-root "$TRUSTED_ROOT" \
-            --predicate-type 'https://slsa.dev/provenance/v1' \
-            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/provenance-gate.yml" \
-            --source-ref "refs/tags/${GITHUB_REF_NAME}" \
-            --deny-self-hosted-runners
+          # One of this workflow, and one of the reusable workflow that built the archive apart
+          # from everything else. Only the second one makes it Build Level 3.
+          for signer in provenance-gate slsa-build-l3; do
+            gh attestation verify \
+              "$ART" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --bundle "$ATTEST_BUNDLE" \
+              --custom-trusted-root "$TRUSTED_ROOT" \
+              --predicate-type 'https://slsa.dev/provenance/v1' \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/$signer.yml" \
+              --source-ref "refs/tags/${GITHUB_REF_NAME}" \
+              --deny-self-hosted-runners
+          done
           echo 'SLSA_BUILD_LEVEL=3_VERIFIED'
 
       - name: Verify SBOM attestation before publication
@@ -698,11 +702,19 @@ jobs:
 
           TAG_TYPE="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${GITHUB_REF_NAME}" --jq .object.type)"
           test "$TAG_TYPE" = tag || { echo ANNOTATED_TAG_REQUIRED; exit 1; }
+
+          # Its text is docs/releases/<tag>.md, read out of the archive that is published here.
+          NAME="RightsFrames-Termux-${GITHUB_REF_NAME}"
+          NOTES=(--generate-notes)
+          if tar -xzOf "dist/$NAME.tar.gz" "$NAME/docs/releases/${GITHUB_REF_NAME}.md" > "${RUNNER_TEMP}/notes.md"; then
+            NOTES=(--notes-file "${RUNNER_TEMP}/notes.md")
+          fi
+
           gh release create "${GITHUB_REF_NAME}" \
             --verify-tag \
             --repo "${GITHUB_REPOSITORY}" \
             --title "RightsFrames ${GITHUB_REF_NAME}" \
-            --generate-notes \
+            "${NOTES[@]}" \
             "dist/RightsFrames-Termux-${GITHUB_REF_NAME}.tar.gz" \
             dist/SHA256SUMS \
             dist/release-manifest.json \

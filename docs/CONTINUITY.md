@@ -79,17 +79,57 @@ Losing the phone that runs the node must not lose the record.
 
 | Asset | Where it lives | What it allows |
 |---|---|---|
-| Sealed signing keys and data directory | The node, plus daily backups off the phone, each proven to restore (`rf backup`) | Rebuilding the node on a new device |
+| Sealed signing keys and data directory | The node, plus a backup off the phone after every new anchor, each proven to restore (`rf backup`), and once a month fetched and restored as a test (`rf backup drill`) | Rebuilding the node on a new device |
 | Key passphrase | Off the phone, in two places | Opening the sealed keys and checkpoint key |
 | Next-key kit (`rf_rotate_keys.py prepare --kit`) | On the PC and in Google Drive, checked weekly (`rf-kit`, below), never on the phone | Rotating to new keys if the current ones are lost or stolen (`rotate --recovery`), without them. If the kit itself is lost, see below |
 | Checkpoint key (`checkpoint_key.pem`, sealed) | The node, plus a copy next to the key kit | Continuing to submit to witnesses without asking each one to accept a new key |
 | `rf-node-pins` branch | GitHub, every clone, every buyer's mirror | The published record itself |
 | Repository | GitHub; source in every clone | Running the node and the verifier anywhere |
 
-After losing the node, the maintainer restores the data directory on a new device
-(`rf backup restore`) and continues. If the keys may have been exposed, the maintainer rotates with the
-kit (`rotate --recovery` when the old keys are unusable). Buyers' pins, the
-time-stamps and the witnesses then show which history is genuine.
+After losing the node, the maintainer restores it on a new device and continues the same
+record, with the same keys, or with those of the kit if the old ones may have been exposed:
+
+## If the phone is lost or stolen
+
+1. **If it may be in someone's hands, shut it out first**, from any other device. Erase it
+   with Google's [Find Hub](https://www.google.com/android/find). On GitHub, take away the
+   access it had (Settings, then Applications and SSH keys), so that nobody can add to the
+   public record with it. The phone's login at the backup's place can still delete the
+   backups there, so download the newest `.rfb` file too: it is sealed, and
+   `rf backup restore FILE` restores it on its own.
+
+2. **On the new phone**, install Termux and paste this. It installs what is needed,
+   connects Google Drive (a browser opens to sign in), fetches the newest backup and asks
+   for the key passphrase. Nothing is restored unless the backup opens, every key in it
+   opens, and the independent verifier accepts its ledger against the public pins.
+
+   ```
+   pkg upgrade -y && pkg install -y git python python-cryptography rclone && git clone https://github.com/cloydRightsFrames/RightsFrames-Termux ~/RightsFrames-Termux && mkdir -p ~/.rightsframes/backup && rclone --config ~/.rightsframes/backup/rclone.conf config create --no-output gdrive drive scope=drive.file && bash ~/RightsFrames-Termux/termux/rf-backup.sh restore gdrive:RightsFrames
+   ```
+
+3. **Then this.** It signs in to GitHub, puts the commands and the daily jobs back, and
+   publishes the next anchor of the same record. The backup that holds it follows at once.
+
+   ```
+   pkg install -y gh && gh auth login && gh auth setup-git && bash ~/RightsFrames-Termux/termux/rf.sh install && bash ~/RightsFrames-Termux/termux/rf-backup.sh --install gdrive:RightsFrames && bash ~/RightsFrames-Termux/termux/rf.sh up --anchor
+   ```
+
+4. **If it was stolen, change the keys**: `rf-kit send` on the PC, `rf kit rotate` on the
+   new phone, `rf-kit save` on the PC. The next-key kit was never on the phone, so a thief
+   cannot do this, and from that anchor on the old keys sign nothing that verifies. Anyone
+   who checked the record before sees the rotation, and sees an anchor of the thief's fail.
+
+[`tests/test_lost_phone.py`](../tests/test_lost_phone.py) plays each of these cases through
+from end to end on every change, with the buyer's check as the judge.
+
+**If the newest public anchor is in no backup**, the record ends there. That can only happen
+between an anchor's publication and the backup after it, or while no backup gets through
+(`rf backup status` says how far behind the newest one is). The restore says so (exit
+code 4), and the node then refuses to anchor, because its next anchor would contradict the
+public one. The same holds if a thief published an anchor before step 1. Everything
+published stays verifiable. The maintainer then starts a new record and says so outside the
+node's systems; buyers' pins, the time-stamps and the witnesses show what came first. In
+the case of a thief, only the maintainer can also show a rotation to the committed keys.
 
 ## Keeping the kit off the phone
 
@@ -170,6 +210,8 @@ the node's systems, does.
   account, the domain or the node. Until there is one, a buyer's protection is the
   list above, not a promise of continued service.
 - One node publishes the record. There is no second, independently operated node.
+- No tool links a new record to one that ended because its newest public anchor was in no
+  backup.
 - Of the two approvals that changes to `main` need, the second comes from one of two
   reviewers who are close to the maintainer, so neither is an independent code review.
 

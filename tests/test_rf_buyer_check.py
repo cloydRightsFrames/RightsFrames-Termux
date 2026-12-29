@@ -303,7 +303,8 @@ def test_an_honest_record_verifies_and_the_report_says_what_was_checked(buyer, g
     assert record['key_id'].startswith('ed25519:') and record['pq_key_id'].startswith('mldsa65:')
     assert record['ledger_entries_end'] > record['ledger_entries_start']
     demo = report['demo']
-    assert demo['passed'] and demo['attacks'] > 0 and demo['attacks_rejected'] == demo['attacks']
+    # Not among the forgeries: four honest files, and a rewritten history that no pin is there to refute.
+    assert demo['passed'] and demo['attacks_rejected'] == demo['attacks'] == demo['total'] - 5
     assert report['next_check'] == f'python tools/rf_buyer_check.py --since {github.tip()}'
     assert report['caveats'] and report['pq_only'] is False
     assert record['signature_suites'] == [{'first_anchor': 1, 'last_anchor': 5, 'suite': 'Ed25519 + ML-DSA-65'}]
@@ -1581,12 +1582,13 @@ def test_require_revocation_evidence_with_none_published(stamped_github, tsa_ser
 def test_tokens_that_never_got_evidence_once_capture_began_are_a_warning(stamped_github, tsa_service, tmp_path):
     tsa = tsa_service[0]
     _with_evidence(stamped_github, {'00000003-127.0.0.1.ocsp': tsa.ocsp()})
-    later = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=10)).isoformat()
+    later = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=15)).isoformat()
     buyer = Buyer(tmp_path, stamped_github.bare)
     proc = _stamp_check(buyer, tsa_service[2], '--now', later)
     assert buyer.status()['timestamps'] == 'warn', proc.out
     assert ('2 token(s) made since the node began capturing revocation evidence never got any: '
             '00000004-127.0.0.1.tst, 00000005-127.0.0.1.tst') in proc.out
     soon = Buyer(tmp_path / 'soon', stamped_github.bare)
-    proc = _stamp_check(soon, tsa_service[2])
-    assert '2 recent token(s) have no revocation evidence yet' in proc.out
+    proc = _stamp_check(soon, tsa_service[2], '--now', (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=10)).isoformat())
+    assert '2 recent token(s) have no revocation evidence yet; the node looks for it for 14 days' in proc.out
+    assert 'LOOK_BACK = dt.timedelta(days=14)\n' in (ROOT / 'tools' / 'rf_timestamp_anchor.py').read_text(encoding='utf-8')

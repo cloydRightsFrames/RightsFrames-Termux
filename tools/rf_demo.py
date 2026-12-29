@@ -268,7 +268,7 @@ def write_bundle(path: Path, members: dict[str, bytes]) -> None:
 
 
 def split_jsonl(blob: bytes) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in blob.decode('utf-8').splitlines() if line.strip()]
+    return [json.loads(line) for line in blob.split(b'\n') if line.strip()]
 
 
 def join_jsonl(rows: list[dict[str, Any]]) -> bytes:

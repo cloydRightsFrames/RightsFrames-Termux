@@ -5,7 +5,7 @@
 #  Lose the phone and the ledger goes with it: the public record proves what was
 #  anchored, but the entries, the sealed keys and the run logs exist only on the phone.
 #  rf-backup takes one consistent snapshot of the data directory and of the node's own
-#  records in ~/.rightsframes (pins, reports and logs; never the passphrase file, nor
+#  records in ~/.rightsframes (pins, reports, logs, signed papers; never the passphrase file, nor
 #  what other tools keep there: each run lists that in ~/.rightsframes/backup/left-out
 #  and points out keys; to add a name, write it in backup/also), seals it with the key passphrase you already keep off
 #  the phone (the sealed keys' own Argon2id or scrypt, then AES-256-GCM) and copies it
@@ -17,21 +17,26 @@
 #  history, nothing missing). Each copy is then read back and must match byte for byte.
 #  A proven backup goes into the ledger (node.backup), so the backup history is itself
 #  tamper-evident. Old copies go only after a new one is proven: the newest
-#  RF_BACKUP_KEEP stay, and the first of each month for a year.
+#  RF_BACKUP_KEEP stay, the last one of each of as many days, and the first of each
+#  month for a year.
 #
 #    bash termux/rf-backup.sh --install TARGET...  # once: the rf-backup command, a daily job at 05:23
 #    rf-backup                          # back up now and prove every copy
 #    rf-backup status                   # each target's backups, and the newest one's age
 #    rf-backup catch-up                 # back up now if the last one is overdue (cron asks)
+#    rf-backup drill [TARGET]           # as after a loss: fetch the newest backup and restore it, to throw away
 #    rf-backup restore [TARGET|FILE]    # on a new phone too: the newest backup, proven, restored
 #
 #  TARGET: gdrive:RightsFrames, an rclone remote (pkg install rclone, then for Google Drive:
 #  rclone --config ~/.rightsframes/backup/rclone.conf config create --no-output gdrive drive
 #  scope=drive.file; without --no-output rclone shows the login token on the screen),
 #  or a folder such as ~/storage/external-1/RightsFrames on an SD card (termux-setup-storage).
-#  A phone that sleeps through 05:23 makes the backup once it is awake: rf-daily catch-up,
-#  which cron runs twice an hour, asks for it after the day's anchor. The same way a target
+#  A public anchor that no backup holds is a danger: if the phone is lost then, no backup can
+#  continue the record. So rf-daily asks for a backup as soon as the day's anchor is public,
+#  and rf-daily catch-up, which cron runs twice an hour, asks for one after any other anchor.
+#  The same way a phone that sleeps through 05:23 makes the backup once it is awake, a target
 #  that was out of reach gets its copy once it answers, and a run that broke off is repeated.
+#  The job at 05:23 also saves what came into the ledger after the last anchor.
 #  Exit codes: 0 done; 2 incomplete, the next run retries (a target unreachable); 4 needs
 #  attention (an archive that does not prove, a copy that reads back different, a record
 #  over RF_BACKUP_MAX_MB left out so that the ledger still goes, no recent backup, a ledger
@@ -54,7 +59,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 set -Eeuo pipefail
 umask 077
-readonly RF_BACKUP_VERSION="1.2.0" EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux" CRON_TAG="# RightsFrames-Termux rf-backup"
+readonly RF_BACKUP_VERSION="1.3.0" EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux" CRON_TAG="# RightsFrames-Termux rf-backup"
 SELF="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 # cron starts jobs with a bare PATH and no TMPDIR, and Android has no writable /tmp.
@@ -75,11 +80,11 @@ export RF_BACKUP_RECORD="${RF_BACKUP_RECORD:-1}" RF_BACKUP_VERSION          # 0:
 if [[ -z ${RF_KEY_PASSPHRASE_FILE:-} && -z ${RF_KEY_PASSPHRASE:-} && -f $RF_STATE_DIR/secrets/rf_key_passphrase ]]; then
   export RF_KEY_PASSPHRASE_FILE="$RF_STATE_DIR/secrets/rf_key_passphrase"
 fi
-PYTHON="${PYTHON:-python3}" LOG_FILE="$RF_BACKUP_HOME/rf-backup.log" UNREACHED="$RF_BACKUP_HOME/unreached"
+PYTHON="${PYTHON:-python3}" LOG_FILE="$RF_BACKUP_HOME/rf-backup.log" UNREACHED="$RF_BACKUP_HOME/unreached" DRILLED="$RF_BACKUP_HOME/drilled"
 # catch-up: for a backup once a day at a fixed time, a day and five minutes after the last one, or two hours after one
 # that broke off or did not reach a target (in seconds)
 readonly ONCE_A_DAY_RE='^[0-9]{1,2} [0-9]{1,2}( \*){3} ' OVERDUE_AFTER=86700 RETRY_AFTER=7200
-MAKING_UP="" STARTED="" LOCKED="" AWAY=()
+MAKING_UP="" STARTED="" LOCKED="" AWAY=() LAST_STARTED="" LAST_AGE=0 LAST_END="" HELD=0 TRIED=0 ANCHORS=0
 if [[ -t 1 ]]; then G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' D=$'\e[2m' N=$'\e[0m'; else G="" Y="" R="" D="" N=""; fi
 ok()   { printf '  %s●%s %-10s %s\n' "$G" "$N" "$1" "$2"; }
 warn() { printf '  %s▲%s %-10s %s\n' "$Y" "$N" "$1" "$2"; }
@@ -96,7 +101,7 @@ gnet() { g -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 "$@"; }  # give up
 # The engine: Python with the node's own modules (anchor lock, key loaders, KDF policy)
 # and its independent verifier. An archive read from a target is untrusted until proven.
 PY=$(cat <<'PY'
-import base64, contextlib, datetime, getpass, hashlib, io, json, os, re, secrets, shlex, shutil, sqlite3, stat, subprocess, sys, tarfile, tempfile
+import base64, contextlib, datetime, getpass, hashlib, io, json, os, re, secrets, shlex, shutil, sqlite3, stat, subprocess, sys, tarfile, tempfile, time
 from pathlib import Path
 ENV = os.environ
 sys.path.insert(0, ENV['RF_REPO_DIR'])
@@ -106,11 +111,11 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 MAGIC, SCHEMA, UTC, MAX = b'rf.backup.v1 ', 'rf.backup.v1', datetime.timezone.utc, int(ENV['RF_BACKUP_MAX_MB']) << 20
 NAME = re.compile(r'rf-backup-(\d{8}T\d{6}Z)-a(\d{8})\.rfb')
 MEMBER = re.compile(r'(data|home)(/(?!\.\.?(/|$))[^/\x00-\x1f\x7f]+)+')  # no absolute path, no .., no control characters
-SKIP = re.compile(ENV.get('RF_BACKUP_SKIP') or r'^home/(secrets|backup|pinnacle)/|\.(lock|part)$|-(wal|shm|journal)$')
+SKIP = re.compile(ENV.get('RF_BACKUP_SKIP') or r'^home/(secrets|backup(?!/also$)|pinnacle)/|\.(lock|part)$|-(wal|shm|journal)$')
 # What the node's own tools keep in ~/.rightsframes. Another tool's folders there (archives, virtual environments, a
 # live database, which copied file by file would not open again) stay out: they are not the node's, and must never
-# keep the ledger from being saved.
-STATE = f'attest daily node-pins.jsonl oversight rf rf-kit-rekeyed rf-kit-sending sync {ENV["RF_BACKUP_ALSO"]}'.split() + ENV['RF_BACKUP_ALSO'].splitlines()
+# keep the ledger from being saved. Of rf-backup's own folder only the list of what else to take goes along.
+STATE = f'attest backup daily legal node-pins.jsonl oversight rf rf-kit-rekeyed rf-kit-sending sync {ENV["RF_BACKUP_ALSO"]}'.split() + ENV['RF_BACKUP_ALSO'].splitlines()
 KEYLIKE = re.compile(r'key|sign|secret|wallet|seed|^id_|\.(pem|p12|pfx|gpg|asc)$', re.I)  # another tool's, and likely nowhere else
 SECRET = os.path.realpath(ENV.get('RF_KEY_PASSPHRASE_FILE') or os.devnull)  # never in a backup, wherever it is kept
 KEYS = {**kk.KEY_FILES, 'checkpoint': ('checkpoint_key.pem', 'checkpoint_key.pub.pem')}
@@ -249,10 +254,11 @@ def listing(target):  # the backups on a target, oldest first
     names = rclone('lsf', '--files-only', target, missing=True).decode().split() if remote(target) \
         else os.listdir(target) if (target := there(target)).is_dir() else []
     return sorted(name for name in names if NAME.fullmatch(name))
-def prune(target):  # keeps the newest RF_BACKUP_KEEP and the first backup of each of the last 12 months
-    found, firsts = listing(target), {}
+def prune(target):  # keeps the newest RF_BACKUP_KEEP, the last one of each of as many days, and the first of each of 12 months
+    found, firsts, count = listing(target), {}, int(ENV['RF_BACKUP_KEEP'])
     for name in found: firsts.setdefault(name[10:16], name)
-    keep = set(found[-int(ENV['RF_BACKUP_KEEP']):]) | set(sorted(firsts.values())[-12:])
+    lasts = {name[10:18]: name for name in found}
+    keep = {*found[-count:], *list(lasts.values())[-count:], *list(firsts.values())[-12:]}
     for name in found:
         if name not in keep: drop(target, name)
     return len(found) - len(keep)
@@ -298,34 +304,69 @@ def backup(pins_path, *targets):
             'anchors': report['anchors'], 'pins_matched': report['pins'], 'keys_open': report['keys'], 'targets': outcome})
         say('ok', 'ledger', f'entry {entry["id"]} records the proven backup')
     return status
+def here():  # the number of this phone's newest whole anchor, 0 before the first
+    with contextlib.suppress(OSError): return Path(ENV['RF_DATA_DIR'], 'anchors.jsonl').read_bytes().count(b'}\n')
+    return 0
 def status(*targets):
-    code = 0
+    code, anchors = 0, here()
     for target in targets:
         try: found = listing(target)
         except (Unreachable, OSError) as exc: code = max(code, 2); say('warn', target, f'not reachable: {exc}'); continue
         made = datetime.datetime.strptime(NAME.fullmatch(found[-1]).group(1), '%Y%m%dT%H%M%SZ').replace(tzinfo=UTC) if found else None
         hours = (datetime.datetime.now(UTC) - made).total_seconds() / 3600 if made else float('inf')
         late = hours > float(ENV['RF_BACKUP_MAX_AGE_HOURS'])
-        code = max(code, 4 if late else 0)
-        say('bad' if late else 'ok', target, f'{len(found)} backup(s); newest {found[-1]}, {hours:.0f} h old, anchors to '
-            f'#{int(NAME.fullmatch(found[-1]).group(2))}' if found else 'no backup here yet')
+        code, held = max(code, 4 if late else 0), int(NAME.fullmatch(found[-1]).group(2)) if found else 0
+        say('bad' if late else 'ok', target, f'{len(found)} backup(s); newest {found[-1]}, {hours:.0f} h old, anchors to #{held}'
+            + (f' of #{anchors}' if anchors > held else '') if found else 'no backup here yet')
     return code
+def mine(count):  # the hash of this phone's entry number count; None without a ledger here
+    if not (path := Path(ENV['RF_DATA_DIR'], 'ledger.db')).is_file(): return None
+    with contextlib.closing(sqlite3.connect(path.absolute().as_uri() + '?mode=ro', uri=True, timeout=60)) as live:
+        return (live.execute('SELECT entry_hash FROM ledger_entries WHERE id = ?', (count,)).fetchone() or ['none'])[0]
+def drill(pins_path, *targets):  # what a new phone would do with each target, in a folder that is thrown away
+    if (passphrase := ks.passphrase_from_env()) is None: raise Bad('no key passphrase (RF_KEY_PASSPHRASE_FILE): the archives are sealed with it')
+    status, outcome = 0, {}
+    for target in targets:
+        begun = time.monotonic()
+        try:
+            if not (found := listing(target)): raise Bad('no backup here yet')
+            manifest, files, report = prove(blob := get(target, found[-1]), passphrase, pins_path)
+            if mine(report['entries']) not in (None, report['head']): raise Bad(f'{found[-1]} holds another history than the ledger on this phone')
+            took = time.monotonic() - begun
+            outcome[target] = {'result': 'restored', 'archive': found[-1], 'archive_sha256': sha(blob), 'made_at': manifest['created_at'],
+                               'entries': report['entries'], 'anchors': report['anchors'], 'keys_open': report['keys'], 'seconds': round(took)}
+            say('ok', target, proven(found[-1], files, blob, report) + f'; fetched and restored in {took:.0f} s')
+        except (Unreachable, OSError) as exc:
+            status, outcome[target] = max(status, 2), {'result': 'unreachable'}
+            say('warn', target, f'not reachable: {exc}')
+        except Bad as exc:
+            status, outcome[target] = 4, {'result': 'failed'}
+            say('bad', target, exc)
+    if ENV['RF_BACKUP_RECORD'] != '0' and Path(ENV['RF_DATA_DIR'], 'ledger.db').is_file():
+        from core import rf_core
+        entry = rf_core.append_entry('node.backup.drill', {'schema': 'rf.backup-drill.v1', 'rf_backup_version': ENV['RF_BACKUP_VERSION'], 'targets': outcome})
+        say('ok', 'ledger', f'entry {entry["id"]} records the drill')
+    return status
 def restore(source, pins_path, dest=''):
     where, last = re.fullmatch(r'(.*?)/?([^/:]*)', source).groups() if remote(source) else os.path.split(source)  # a file, or a target
     if NAME.fullmatch(last) if remote(source) else folder(source).is_file(): name, blob = last, get(where, last)
     elif not (found := listing(source)): raise Bad(f'no backup on {source}')
     else: name, blob = found[-1], get(source, found[-1])
-    passphrase = ks.passphrase_from_env() or ks._check_passphrase(getpass.getpass('key passphrase: ').encode())
+    typed = (passphrase := ks.passphrase_from_env()) is None
+    if typed: passphrase = ks._check_passphrase(getpass.getpass('key passphrase: ').encode())
     manifest, files, report = prove(blob, passphrase, pins_path)
     say('ok', 'archive', proven(name, files, blob, report) + f'; made {manifest["created_at"]}')
     root = folder(dest or f'~/rightsframes-restore-{datetime.datetime.now(UTC):%Y%m%dT%H%M%SZ}')
     if root.exists(): raise Bad(f'{root} is already there: name a new folder')
     place(files, root)
-    data, home, moved, left = Path(ENV['RF_DATA_DIR']), Path(ENV['RF_STATE_DIR']), 0, 0
+    data, home, moved, left, ready = Path(ENV['RF_DATA_DIR']), Path(ENV['RF_STATE_DIR']), 0, 0, not typed
     if data.is_dir() and not any(data.iterdir()): data.rmdir()  # an empty folder holds nothing to keep
     if not data.exists():
         data.parent.mkdir(parents=True, exist_ok=True); shutil.move(root / 'data', data)
         say('ok', 'data', f'restored to {data}')
+        if typed and not (kept := home / 'secrets' / 'rf_key_passphrase').exists():  # the node signs with it from now on
+            place({'secrets/rf_key_passphrase': passphrase + b'\n'}, home)
+            say('ok', 'passphrase', f'it opened the backup: kept for this node in {kept} (mode 600)'); ready = True
     else: say('warn', 'data', f'{data} is already there and was left as it is; the backup is in {root / "data"}')
     for path in sorted(p for p in (root / 'home').rglob('*') if p.is_file()):
         if (target := home / path.relative_to(root / 'home')).exists(): left += 1; continue
@@ -334,12 +375,14 @@ def restore(source, pins_path, dest=''):
     for path in sorted([root, *root.rglob('*')], reverse=True):  # of what was put back, only empty folders are left
         with contextlib.suppress(OSError): path.rmdir()
     say('ok', 'state', f'{moved} file(s) restored to {home}' + (f'; {left} already there, left in {root / "home"}' if left else ''))
-    say('note', 'next', f'put the key passphrase file back ({home}/secrets/rf_key_passphrase, mode 600), then run rf doctor')
+    say('note', 'next', (f'bash {ENV["RF_REPO_DIR"]}/termux/rf.sh install' if ready else
+                         f'put the key passphrase file back ({home}/secrets/rf_key_passphrase, mode 600)') + ', then rf doctor')
     if report['behind'] > 0:  # rf-daily refuses to anchor a ledger behind its pins: no fork of the record
-        return say('bad', 'record', f'this backup ends {report["behind"]} anchor(s) behind the public pins: restore a newer one if there is one') or 4
+        return say('bad', 'record', f'this backup ends {report["behind"]} anchor(s) behind the public pins: restore a newer one if there is one '
+                                    '(docs/CONTINUITY.md says what to do if there is none)') or 4
     return 0
 def main(command, *args):
-    try: return {'backup': backup, 'status': status, 'restore': restore}[command](*args)
+    try: return {'backup': backup, 'status': status, 'drill': drill, 'restore': restore}[command](*args)
     except Unreachable as exc: return say('warn', 'target', f'not reachable: {exc}') or 2
     except EOFError: return say('bad', 'restore', 'no key passphrase given') or 1
     except (Bad, OSError, ValueError, KeyError, TypeError, sqlite3.Error, tarfile.TarError, subprocess.SubprocessError) as exc:
@@ -368,8 +411,8 @@ pins() {  # the public pins from rf-node-pins on GitHub, else this phone's own c
     : >"$WORK/pins"; warn "pins" "no pins to check against: the archive is checked only against itself"
   fi
 }
-finish() {
-  local outcome=([2]="${Y}incomplete: the next run retries"); log "END rc=$1"
+finish() {  # the exit code, then its name in the log: END closes a backup, which look_back reads
+  local outcome=([2]="${Y}incomplete: the next run retries"); log "${2:-END} rc=$1"
   if (($1)); then printf '\n── %s (exit %d)%s ──\n' "${outcome[$1]:-${R}needs attention}" "$1" "$N"; notify "$1" "log: $LOG_FILE"; else printf '\n── %sdone%s ──\n' "$G" "$N"; [[ $MODE != run ]] || unnotify; fi
   exit "$1"
 }
@@ -378,30 +421,48 @@ needs() {
   command -v git >/dev/null 2>&1 || die "needs git: pkg install git"
 }
 lock() { exec 9>"$RF_BACKUP_HOME/lock"; if command -v flock >/dev/null 2>&1; then flock -n 9 || return 1; fi; LOCKED=1; }
-overdue() {  # whether the last run, as the log has it, leaves a backup to make up for
-  local job started last age target rc
+anchors() { cat -- "$RF_DATA_DIR/anchors.jsonl" 2>/dev/null | grep -c '}$' || true; }  # how many this phone has
+look_back() {  # the last run, as the log has it: when it began, how it ended, and which anchor was the newest then
+  LAST_STARTED="$(grep -E '^[0-9TZ:-]+ START ' -- "$LOG_FILE" 2>/dev/null | tail -n 1 | cut -d ' ' -f 1 || true)"
+  [[ -n $LAST_STARTED ]] || return 1
+  LAST_AGE=$(($(date +%s) - $(date -d "$LAST_STARTED" +%s)))
+  LAST_END="$(grep -E '^[0-9TZ:-]+ (START|END) ' -- "$LOG_FILE" | tail -n 1 | cut -d ' ' -f 2-3)"
+  [[ $LAST_END == END* ]] || LAST_END=""  # it never ended
+  # HELD: the newest anchor in the last backup of which a target has a proven copy
+  read -r HELD TRIED < <(awk '$2 == "START" { made = tried = 0; if (match($0, / anchors=[0-9]+/)) tried = substr($0, RSTART + 9, RLENGTH - 9) }
+    $2 == "ok" && $3 == "archive" && match($0, /-a[0-9]+\.rfb/) { made = substr($0, RSTART + 2, RLENGTH - 6) }
+    $2 == "ok" && made && / copy read back byte for byte/ { held = made }
+    END { print held + 0, tried + 0 }' "$LOG_FILE")
+  ANCHORS="$(anchors)"
+}
+overdue() {  # whether the last run leaves a backup to make up for
+  local job target rc
   local -a answers=()
-  job="$( (crontab -l 2>/dev/null || true) | grep -v '^[[:space:]]*#' | grep -F -- "$CRON_TAG" || true)"
-  started="$(grep -E '^[0-9TZ:-]+ START ' -- "$LOG_FILE" | tail -n 1 | cut -d ' ' -f 1 || true)"
-  [[ $job =~ $ONCE_A_DAY_RE && -n $started ]] || return 1  # the first run is the timer's, or yours
-  age=$(($(date +%s) - $(date -d "$started" +%s)))
-  MAKING_UP="the last backup began at $started: making up for it now"
-  if ((age > OVERDUE_AFTER)); then return 0; elif ((age <= RETRY_AFTER)); then return 1; fi
-  last="$(grep -E '^[0-9TZ:-]+ (START|END) ' -- "$LOG_FILE" | tail -n 1)"
-  [[ ${last#* } != START* ]] || return 0  # it never ended
+  job="$( (crontab -l 2>/dev/null || true) | grep -F -- "$CRON_TAG" || true)"
+  [[ -z $job || $job =~ $ONCE_A_DAY_RE ]] || return 1  # you chose another rhythm, or none (commented out)
+  # A crontab that lost the line stops nothing, and nor does a phone that has just been set up.
+  look_back || { MAKING_UP="this phone has made no backup yet"; [[ -s $RF_DATA_DIR/anchors.jsonl ]]; return; }
+  MAKING_UP="the last backup began at $LAST_STARTED: making up for it now"
+  if ((LAST_AGE > OVERDUE_AFTER)); then return 0; fi
+  # Once for each new anchor: what failed for another reason than a target out of reach needs you, not a try every half hour.
+  if [[ -n $LAST_END && ( $LAST_END != "END rc=2" || $LAST_AGE -gt $RETRY_AFTER ) ]] && ((ANCHORS > HELD && ANCHORS > TRIED)); then
+    MAKING_UP="anchor #$ANCHORS is in no backup yet"; return 0
+  fi
+  ((LAST_AGE > RETRY_AFTER)) || return 1
+  [[ -n $LAST_END ]] || return 0
   for target in "${TARGETS[@]}"; do
     grep -qxF -- "$target" "$UNREACHED" 2>/dev/null || continue
     rc=0; py status "$target" >/dev/null 2>&1 || rc=$?
     if ((rc == 2)); then AWAY+=("$target"); else answers+=("$target"); fi
   done
   ((${#answers[@]})) || return 1
-  TARGETS=("${answers[@]}") MAKING_UP="out of reach at $started, and answering now: ${answers[*]}"
+  TARGETS=("${answers[@]}") MAKING_UP="out of reach at $LAST_STARTED, and answering now: ${answers[*]}"
 }
 do_run() {
   local rc=0
   [[ -n $LOCKED ]] || lock || die "another rf-backup is running"
   printf '── RightsFrames backup %s ── %s\n' "$RF_BACKUP_VERSION" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-  log "START rf-backup $RF_BACKUP_VERSION data=$RF_DATA_DIR targets=${TARGETS[*]}"; STARTED=1
+  log "START rf-backup $RF_BACKUP_VERSION anchors=$(anchors) data=$RF_DATA_DIR targets=${TARGETS[*]}"; STARTED=1
   if [[ -n $MAKING_UP ]]; then log "note catch-up $MAKING_UP"; note "catch-up" "$MAKING_UP"; fi
   if ((${#AWAY[@]})); then printf '%s\n' "${AWAY[@]}"; fi >"$UNREACHED"  # the engine adds those it does not reach
   needs
@@ -411,13 +472,21 @@ do_run() {
   py backup "$WORK/pins" "${TARGETS[@]}" 2>>"$LOG_FILE" | render || rc=$?
   finish "$rc"
 }
+do_drill() {
+  local rc=0
+  printf '── RightsFrames backup drill %s ── %s\n' "$RF_BACKUP_VERSION" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+  pins
+  py drill "$WORK/pins" "${TARGETS[@]}" 2>>"$LOG_FILE" | render || rc=$?
+  ((rc)) || printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${TARGETS[@]}" >"$DRILLED"
+  finish "$rc" DRILL
+}
 do_restore() {  # never overwrites: the data directory and each state file are put back only where none is
   local rc=0 source="${1:-${TARGETS[0]:-}}"
   [[ -n $source ]] || die "restore from where? rf-backup restore gdrive:RightsFrames, or a .rfb file"
   printf '── RightsFrames restore %s ── %s\n' "$RF_BACKUP_VERSION" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
   pins
   py restore "$source" "$WORK/pins" "${2:-}" | render || rc=$?
-  finish "$rc"
+  finish "$rc" RESTORE
 }
 do_install() {
   local dir="$PREFIX/bin" job="$RF_BACKUP_SCHEDULE $BASH $SELF >>$RF_BACKUP_HOME/cron.out 2>&1 $CRON_TAG" previous target here=1
@@ -441,28 +510,35 @@ do_install() {
 }
 MODE=${1:-run}
 case $MODE in
-  run|status|restore|catch-up|--install) shift $(($# > 0)) ;;
+  run|status|restore|drill|catch-up|--install) shift $(($# > 0)) ;;
   --version) printf 'rf-backup %s\n' "$RF_BACKUP_VERSION"; exit 0 ;;
   -h|--help) sed -n '/^#  Lose the phone/,/^#  behind or off the public pins/p' "$SELF" | sed -E 's/^# {0,2}//'; exit 0 ;;
   *) die "unknown argument: $1 (see --help)" ;;
 esac
-[[ $MODE == --install || $MODE == restore && $# -le 2 || $# -eq 0 ]] || die "unexpected argument: $1 (see --help)"
+[[ $MODE == --install || $MODE == restore && $# -le 2 || $MODE == drill && $# -le 1 || $# -eq 0 ]] || die "unexpected argument: ${!#} (see --help)"
 [[ $RF_BACKUP_KEEP =~ ^[1-9][0-9]{0,3}$ && $RF_BACKUP_MAX_MB =~ ^[1-9][0-9]{0,5}$ && $RF_BACKUP_MAX_AGE_HOURS =~ ^[1-9][0-9]{0,5}$ ]] \
   || die "a malformed RF_BACKUP_ setting (see --help)"
 TARGETS=()
 if [[ -n ${RF_BACKUP_TARGETS:-} ]]; then read -r -a TARGETS <<<"$RF_BACKUP_TARGETS"
 elif [[ -s $RF_BACKUP_HOME/targets ]]; then mapfile -t TARGETS < <(grep -v '^[[:space:]]*$' "$RF_BACKUP_HOME/targets"); fi
 if [[ $MODE == catch-up ]]; then  # asked 48 times a day: quick, and silent under cron, while there is nothing to do
-  ((${#TARGETS[@]})) && [[ -s $LOG_FILE ]] && lock || exit 0
+  ((${#TARGETS[@]})) && mkdir -p -- "$RF_BACKUP_HOME" && lock || exit 0
   overdue || { [[ ! -t 1 ]] || ok "backup" "nothing to make up for now"; exit 0; }
   MODE=run
-elif [[ $MODE != run ]]; then needs; fi
+elif [[ $MODE == drill && ${1:-} == --monthly ]]; then  # rf-all asks: once a month is enough, as long as the targets stay
+  if [[ -n $(find "$DRILLED" -mtime -30 2>/dev/null) && $(tail -n +2 -- "$DRILLED") == "$(printf '%s\n' "${TARGETS[@]}")" ]]; then
+    ok "drill" "the last one was at $(head -n 1 -- "$DRILLED")"; exit 0
+  fi
+  shift
+elif [[ $MODE == drill && $# -eq 1 && ${TARGETS[*]} != "$1" ]]; then TARGETS=("$1") DRILLED=/dev/null; fi  # one of several: not the month's
+[[ $MODE == run ]] || needs
 mkdir -p -- "$RF_BACKUP_HOME"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/rf-backup.XXXXXX")"; trap 'rm -rf -- "${WORK:?}"' EXIT
-[[ $MODE != run && $MODE != status ]] || ((${#TARGETS[@]})) || die "no target yet: bash termux/rf-backup.sh --install TARGET (see --help)"
+[[ $MODE != run && $MODE != status && $MODE != drill ]] || ((${#TARGETS[@]})) || die "no target yet: bash termux/rf-backup.sh --install TARGET (see --help)"
 case $MODE in
   run) do_run ;;
   status) printf '── RightsFrames backups %s ──\n' "$RF_BACKUP_VERSION"; rc=0; py status "${TARGETS[@]}" | render || rc=$?; exit "$rc" ;;
+  drill) do_drill ;;
   restore) do_restore "$@" ;;
   --install) do_install "$@" ;;
 esac

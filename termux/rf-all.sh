@@ -8,7 +8,8 @@
 #
 #  One line for each step, and at the end ALL DONE or NOT ALL DONE. A step that says NO
 #  says why, and the steps after it still run:
-#    1 backup    a backup first, if the last one is over a day old (rf-backup)
+#    1 backup    a backup first, if the last one is over a day old; once a month, the newest
+#                one is fetched and restored as a test, to throw away (rf-backup)
 #    2 packages  Termux's packages, all together as pkg upgrade does, because updating only
 #                some of them can leave a program without a library it needs. Settings files
 #                you edited stay. Nothing is changed, and the step says so, when a program
@@ -23,8 +24,8 @@
 #    5 node      rf up --full: the anchor if one is due, published, and the public record
 #                then checked as anyone outside checks it. Advice on the phone's own settings
 #                (rf attest) is shown here and does not count as a NO
-#    6 health    rf verify, rf doctor --strict, the backups, the recorded agent runs, and
-#                no edited file in the checkout
+#    6 health    rf verify, rf doctor --strict, the backups (with one more if an anchor is in
+#                none yet), the recorded agent runs, and no edited file in the checkout
 #    7 website   whether rightsframes.online shows the page in site/
 #    8 GitHub    the open pull requests, when gh is signed in; this only tells
 #
@@ -51,7 +52,7 @@ fi
 set -uo pipefail
 umask 077
 
-readonly RF_ALL_VERSION="1.0.0"
+readonly RF_ALL_VERSION="1.1.0"
 readonly REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly MIN_BATTERY=30 MAX_LOG_BYTES=1048576
 # What RightsFrames needs, and what a node's services run on.
@@ -99,6 +100,8 @@ backup() {
   # catch-up makes up for the timer; one that is late all the same, or missing, is made at once.
   if rf backup status; then rf backup catch-up || return; else rf backup || return; fi
   if grep -q '^── RightsFrames backup ' "$OUT"; then NOTE="made a new one"; else NOTE="the last one is recent"; fi
+  rf backup drill --monthly || { NOTE=""; return 1; }  # the lines that say why are shown instead
+  if grep -q '^── RightsFrames backup drill ' "$OUT"; then NOTE+=", and it was restored as a test"; fi
 }
 
 # The packages that the upgrade PLAN (apt-get -s) installs or updates.
@@ -297,7 +300,10 @@ health() {
   fi
   rf verify || rc=1
   rf doctor --strict || rc=1
-  if [[ -s $HOME/.rightsframes/backup/targets ]]; then rf backup status || rc=1; fi
+  if [[ -s $HOME/.rightsframes/backup/targets ]]; then
+    rf backup catch-up || rc=1  # an anchor made just now is in no backup yet
+    rf backup status || rc=1
+  fi
   rf oversight verify || rc=1
   return "$rc"
 }

@@ -1,4 +1,12 @@
-# RightsFrames Agent Evidence Gate — v0.1.0 (opt-in candidate)
+# RightsFrames Agent Evidence Gate (opt-in)
+
+| Part | What it does |
+|---|---|
+| `core/rf_agent_gate.py` | Signed one-time grants, policy digests, expiry, replay protection and revocation, written to the ledger in one transaction |
+| `core/rf_agent_service.py` | The HTTP service: the ledger's API with the two routes below |
+| `core/rf_agent_sdk.py` | A guard for a trusted Python tool adapter: asks the gate first, then records what was observed |
+| `tools/rf_agent_sign.py` | Signs grants offline with an encrypted Ed25519 approval key |
+| `tools/rf_agent_acceptance.py` | The end-to-end check below |
 
 ## Product capability
 
@@ -25,22 +33,22 @@ sandbox or attestation of what an agent actually did. Tool integrators must
 call this gate before executing any separately authorized tool and must
 implement their own safe execution and result attestation.
 
-## Local-only validation (no secrets / production changes)
+## Check it yourself
 
-From the repository root, with dependencies already installed:
+With the dependencies installed (`core/requirements.txt`), and without touching any ledger or
+key of yours:
 
 ```
-python -m unittest discover -s tests -p 'test_rf_agent_gate.py' -v
-python tools/rf_agent_pilot.py
+python tools/rf_agent_acceptance.py
 ```
 
-The pilot constructs an ephemeral ledger under a temporary directory; generates
-and holds temporary keys in memory; tests unauthorized access, authorized
-recording, replay rejection, changed-event rejection, revocation, ledger
-integrity, signed anchor creation and an inclusion-receipt endpoint. It then
-destroys the temporary ledger and key material. Full PASS requires a compatible
-ML-DSA runtime (`cryptography` with ML-DSA-65 and ML-DSA-87) for hybrid anchors and
-receipts.
+It starts the service on this machine with temporary keys and a temporary ledger, and speaks
+to it over HTTP. An unauthenticated write, a second use of a grant, another event than the
+granted one, a revoked grant and a changed policy must all be refused; of six requests that
+use one grant at the same moment, exactly one may pass. Then it anchors the ledger, and the
+independent verifier must accept the entry's receipt and refuse a forged one. It ends with
+`STATUS=FULL_HTTP_PASS` and writes a report. The test suite runs the same check on every
+change, on Linux, Windows and macOS and inside Termux.
 
 ## Deployment (not automatic)
 
@@ -87,9 +95,6 @@ existing `GET /v1/entries/{entry_id}/receipt`.
 - Grant expiration assumes system clocks within 30 seconds of actual time.
 - Does not attest to external tool execution, truthfulness, or confidentiality
   of transmitted event bodies.
-- Not an independent audit, compliance certification, SCITT interoperability
-  claim, or proof of unique intellectual property.
-- Have independent reviewers validate the authorization trust model, principal
-  policy, replay behavior, key management, and ledger-integrity assumptions.
-- Resolve outstanding source-license and filesystem-hardening reviews before
-  commercial release. Respect the repository's two-party review rules.
+- Not independently audited, not certified, and no claim of SCITT interoperability.
+- Before production use, have someone independent review the authorization model, the
+  principals' scopes, the handling of the approval key and your integration.

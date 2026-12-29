@@ -4,9 +4,52 @@ All notable changes to this project. Versions follow semantic versioning;
 every release is an annotated tag built, reproduced and attested by
 `.github/workflows/provenance-gate.yml`.
 
-## Unreleased
+## v0.8.0
+
+The validation release. It adds no large feature to the product. What v0.7.0 already claims is
+checked against programs, libraries and test data that others wrote, and on four systems, and
+what that turned up is fixed. [docs/VALIDATION.md](docs/VALIDATION.md) says claim by claim what
+is proven today, how anyone can repeat it, and what is still open. There has been no independent
+audit.
 
 ### Added
+- **What is proven, and what is not** (`docs/VALIDATION.md`): the 27 claims, what each rests on,
+  what is still open, what the validation found, and how large a record can get. Tests keep the
+  page, the claims and the tests it names together. The review scope
+  (`docs/INDEPENDENT-REVIEW-SCOPE.md`) now covers the whole product, with 27 claims instead of 19.
+- **Tests against what others wrote**, on every change (`.github/workflows/validation.yml`,
+  `tests/outside/`). Two programs that public witnesses run, `litewitness` and `omniwitness`,
+  cosign a node's log and refuse a rewritten one. The published `rclone` backs up to an OpenSSH
+  and an S3 server, and the backup is restored from there. Go libraries for COSE, CBOR, Merkle
+  trees and signatures accept the node's anchors and COSE receipts, and refuse them with any byte
+  changed. SLH-DSA passes all 792 of NIST's test vectors for it, leaving aside its pre-hash
+  variant, which RightsFrames does not use.
+- **Linux, Windows, macOS and Termux check each other** (`tests/evidence_exchange.py`). A node
+  made on each system goes to all the others, which verify its evidence, refuse it when it is
+  changed, and go on with the node. Each of them also checks the newest release. The whole test
+  suite now runs inside Termux on ARM64 as well. Started by hand in a fork (**Actions**,
+  **Validation**, **Run workflow**), all of this runs without this project having a hand in it.
+- **A backup follows every anchor** (rf-daily 1.7.0, rf-backup 1.3.0). A public anchor that no
+  backup holds cannot be continued, only forked, and the backup used to run hours after it. Now
+  the daily run asks for the backup as soon as the day is public, and the half-hourly catch-up
+  after any other anchor. `rf backup status` says which of the phone's anchors the newest backup
+  lacks, and the last backup of each of the last 14 days is kept.
+- **`rf backup drill`** fetches the newest backup from each target, restores it to throw it away
+  again, and writes into the ledger what came of it. `rf-all` does it once a month.
+- **A lost phone's record goes on in two commands** on a new one (`docs/CONTINUITY.md`), with
+  what to do if the old one was stolen. `tests/test_lost_phone.py` runs the two as they stand
+  there, and plays the losses through with the buyer's check as the judge.
+- **One command publishes a release** (`scripts/cut_release.sh`). It waits for GitHub's checks,
+  tags, waits until the release is out, and checks it as a buyer does. If it stops half way, the
+  same command goes on from there. The text of the release comes from `docs/releases/`, out of
+  the archive that is published.
+- **`python tests/run_all.py`** runs every test file, several at a time, and says at the end which
+  tests were skipped, and why. `python tests/scale.py` measures what a large ledger costs.
+- **The papers, brought up to date.** `docs/IP-OWNERSHIP.md` says who and what made each change on
+  `main`. The ownership declaration covers v0.8.0; `python legal/sign_declaration.py` signs it and
+  puts its SHA-256 into the ledger. New is a form for a paid pilot (`legal/PILOT-AGREEMENT.md`).
+  `LICENSING.md` has the day each version becomes Apache-2.0, and the notices name every package
+  with its license.
 - **One command for everything on the phone** (`rf-all`, also `rf all`; README "Termux Node:
   One Command"). It makes a backup if one is due, updates Termux's packages, the checkout, its
   locked Python packages, the commands and an installed `rightsframes-verify`, runs
@@ -29,11 +72,13 @@ every release is an annotated tag built, reproduced and attested by
   seals too. Whether what a run prints is true, no record can say.
 - **The website's front page is in the repository** (`site/`), with a test that fails when it
   says something about the code that is no longer true (`tests/test_published_facts.py`). The
-  page on rightsframes.online was last updated on 19 November: it names ML-DSA-65, 14 demo
-  expectations and a verifier of under 900 lines. The new one names the three signatures that
-  anchors carry, key rotation, the outside time-stamps and the public record, and gives the
-  command that checks that record. `site/404.html` is a small page for wrong addresses, which
-  got an old copy of the front page.
+  page before it, of 19 November, named ML-DSA-65, 14 demo expectations and a verifier of under
+  900 lines. The new one names the three signatures that anchors carry, key rotation, the outside
+  time-stamps and the public record, and gives the command that checks that record.
+  `site/404.html` is a small page for wrong addresses, which got an old copy of the front page.
+- **The website says how far the product is, who made it, and what a visit leaves behind**:
+  Cloudflare's visit counter, which uses no cookies, and its bot check, which sets one
+  (`SECURITY.md`).
 - **The website follows the repository.** The Cloudflare Worker of rightsframes.online
   (`site/worker.mjs`) takes the front page, the page for wrong addresses and the sitemap from
   `main` every 15 minutes, so a merge changes them, and nobody has to publish anything or hold
@@ -43,6 +88,10 @@ every release is an annotated tag built, reproduced and attested by
   test suite did not.
 
 ### Changed
+- **The README says plainly what RightsFrames is, and who made it.** It is a serious, early-stage
+  security product, not an independently audited platform. Its owner designed, directed,
+  integrated and verified it, AI tools wrote a large share of the code under that direction, and
+  what others contributed is named.
 - **The log that witnesses cosign has a name under the project's own domain**:
   `rightsframes.online/anchor-log/` and the hash of anchor 1, instead of
   `rightsframes/anchor-log/` and that hash, as the public witness network asks. Each node still
@@ -54,17 +103,53 @@ every release is an annotated tag built, reproduced and attested by
 - `verifier/` is now a copy of
   [rightsframes-verify](https://github.com/cloydRightsFrames/rightsframes-verify) 0.2.0, which
   has the same change.
-- Packages updated, each at least 7 days after its release: fastapi 0.168.4, uvicorn 0.58.0
-  and starlette 1.11.2; for the checks on GitHub CodeQL 4.39.7, TruffleHog 3.100.2, Semgrep
-  1.190.0, Ruff 0.17.8 and what Semgrep, Ruff and pip-audit need. Semgrep now asks for fixed
-  opentelemetry versions itself, so the lock no longer forces them.
+- Packages updated, each at least 7 days after its release: fastapi 0.168.4, uvicorn 0.58.0,
+  starlette 1.11.2 and opentelemetry-api 1.46.2; for the checks on GitHub CodeQL 4.39.7,
+  TruffleHog 3.100.2, Semgrep 1.190.0, Ruff 0.17.8 and what Semgrep, Ruff and pip-audit need.
+  Semgrep now asks for fixed opentelemetry versions itself, so the lock no longer forces them.
+- **The OWASP check leaves the Go modules of the new test programs to Trivy**, a required check
+  as well. It matches Go modules by parts of their names, and took a helper library for the Go
+  language itself; Trivy knows them by their exact names. Each scan's evidence names what it left
+  out (`docs/owasp-ci-evidence.md`).
 
 ### Fixed
-- **Old facts in the documents.** The README and `docs/CRYPTOGRAPHY-INVENTORY.md` said the
-  published node had yet to move to signature suite v6, which it did on 23 December 2026. The
-  line counts in `docs/INDEPENDENT-REVIEW-SCOPE.md` were up to half too low; the same test now
-  keeps them. The release notes of v0.7.0 gave an install command for the verifier that does
-  not work yet; they now give the one that does.
+- **The release check looks at every attestation that it reports**
+  (`tools/verify_release_external.sh`). It said "SLSA Build Level 3" after reading only the
+  attestation of the workflow that publishes; the one that stands for Level 3, of the workflow
+  that builds the archive apart from the rest, was there and never read. It also called GitHub's
+  own attestation of the release verified without asking for it. Now it requires both, and so do
+  the publishing workflow and the regular check of the newest release. Nothing that was published
+  was wrong.
+- **The release check works on every system.** It compared compressed files, so on a Mac, whose
+  gzip packs differently, an honest release would have failed. It now compares what the archives
+  hold, does not depend on your git settings, and names the step that failed, in the old bash of
+  macOS too. `tests/test_release_check.py` tries it on forged releases.
+  `provenance/verify_release.sh`, an older copy that no longer worked, leads to it.
+- **The node goes on past 600,000 entries.** The daily run and the backup checked the ledger
+  through a bundle, and the verifier reads at most 256 MiB of a stranger's file. The node's own
+  check no longer has that limit. A ledger too large for a bundle is refused by the exporter,
+  with the reason, instead of giving a bundle that nobody can check. The limits are in
+  `docs/EVIDENCE-BUNDLE-SPEC.md`.
+- **Several programs can open a new ledger at the same moment on Windows.** One of them could stop
+  with "Permission denied", because Windows locks a file in another way.
+- **`/v1/evidence/export` answers 409 before the first anchor**, instead of 500, and 507 when the
+  ledger is too large for a bundle.
+- **The end-to-end check of the agent gate starts again** (`tools/rf_agent_acceptance.py`), and
+  runs with every test run, so that it cannot stop unnoticed once more.
+- **The buyer check counts only forgeries as rejected attacks** (1.6.1): 15 of 15. It said 17 of
+  17, because it counted a rewritten history without a pin, which it reports as unproven, and an
+  honest ledger too. It also waits 14 days for a time-stamp's revocation evidence, as long as the
+  node looks for it, before it calls it missing.
+- **`rf evidence` names its file `.zip`**, which it is, and no longer `.json`.
+- **Old facts in the documents.** The README said that every claim had been "independently
+  adversarially tested", which it had not, and that the newest release is checked every hour,
+  which GitHub does one to five times a day. `.github/SECURITY_SETUP.md` listed scanners, branches
+  and rules that were never there. The notices left out that PyKCS11, which only the signer for
+  hardware tokens uses, is under the GPL. The README and
+  `docs/CRYPTOGRAPHY-INVENTORY.md` said the published node had yet to move to signature suite v6,
+  which it did on 23 December 2026. The line counts in `docs/INDEPENDENT-REVIEW-SCOPE.md` were up
+  to half too low; a test now keeps them. The release notes of v0.7.0 gave an install command for
+  the verifier that does not work yet; they now give the one that does.
 - **A night that the phone sleeps through no longer goes missing** (rf-daily 1.6.0). Cron skips
   the daily run for good when the phone sleeps for more than three hours over 03:17, and a run
   that began when the phone woke briefly could stop half way. Now a run takes the Termux wake

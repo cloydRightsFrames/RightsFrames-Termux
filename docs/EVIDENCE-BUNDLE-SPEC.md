@@ -61,6 +61,25 @@ Members:
   in v4; also `checkpoint_size` and `checkpoint_key_id` with a checkpoint). Integrity metadata only, not
   a trust anchor; the verifier cross-checks every field against the members.
 
+## Size limits
+
+So that a hostile file cannot exhaust whoever checks it, the verifier refuses anything larger than
+this, and the node writes nothing larger:
+
+| What | At most |
+|---|---|
+| A member of a bundle, unpacked | 256 MiB; for `ledger.jsonl` about 600,000 entries of ordinary size (440 bytes) |
+| A line of `ledger.jsonl` or `anchors.jsonl` | 2 MiB |
+| An entry's `payload`, and its `entry_type` | 262,144 bytes, and 128 characters |
+| A receipt or a consistency proof | 32 MiB |
+| An inclusion or consistency path | 64 hashes |
+| A witnessed checkpoint | 65,536 bytes |
+| Rotations, and kit replacements, in a consistency proof | 64 of each |
+
+A ledger may grow past what a bundle can hold: the exporter then says so and writes nothing, while
+anchors, receipts and consistency proofs go on. [VALIDATION.md](VALIDATION.md#how-large-a-record-can-get)
+has the measured times and sizes.
+
 ## Key rotation (rf.anchor.v5 and v6)
 
 A key period is the run of anchors signed by one set of keys: Ed25519 + ML-DSA-65 (suite v5), or

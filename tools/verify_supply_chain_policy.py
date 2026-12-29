@@ -17,6 +17,7 @@ REQUIRED = {
         'attestations: write',
         'artifact-metadata: write',
         'gh attestation verify',
+        'for signer in provenance-gate slsa-build-l3; do',
         '--deny-self-hosted-runners',
         'reproducibility:',
         'release-policy:',
@@ -38,6 +39,7 @@ REQUIRED = {
         '--bundle',
         '--custom-trusted-root',
         '--signer-workflow "${REPO}/.github/workflows/provenance-gate.yml"',
+        '--signer-workflow "${REPO}/.github/workflows/slsa-build-l3.yml"',
         '--deny-self-hosted-runners',
     ],
 }

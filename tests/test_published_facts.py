@@ -103,9 +103,18 @@ def test_every_link_on_a_page_leads_somewhere(name):
             assert link == REPOSITORY or link.startswith(REPOSITORY + '/'), link
             rest = link.removeprefix(REPOSITORY)
             if rest.startswith('/blob/main/'):
-                assert (ROOT / rest.removeprefix('/blob/main/').split('#')[0]).is_file(), link
+                name, _, heading = rest.removeprefix('/blob/main/').partition('#')
+                headings = re.findall(r'^#+ (.+)$', (ROOT / name).read_text(encoding='utf-8'), re.M)
+                assert not heading or heading in [re.sub(r'[^\w -]', '', h).lower().replace(' ', '-') for h in headings], link
             else:
                 assert rest in ('', '/releases/latest', '/security/advisories/new', '/tree/rf-node-pins'), link
+
+
+def test_the_front_page_says_what_the_validation_page_says(front):
+    status = 'a serious, technically ambitious, early-stage security product. It is not yet an independently audited'
+    page = ' '.join((ROOT / 'docs' / 'VALIDATION.md').read_text(encoding='utf-8').split())
+    assert status in page and status.replace('technically ambitious, ', '') in front.text
+    assert ('no third-party audit yet' in front.text) == ('**No independent audit.**' in page)
 
 
 def test_the_sitemap_lists_the_pages_of_the_site():
@@ -156,14 +165,28 @@ def test_the_verifier_is_what_the_front_page_says(front):
 def test_the_review_scope_counts_the_lines_it_asks_to_review():
     text = (ROOT / 'docs' / 'INDEPENDENT-REVIEW-SCOPE.md').read_text(encoding='utf-8')
     rows = re.findall(r'^\| [^|]+ \| ((?:`[^`|]+`(?:, )?)+) \| ~([\d,]+) \|', text, re.M)
-    total = re.search(r'^About ([\d,]+) lines of Python', text, re.M)
-    assert len(rows) == 14 and total, 'reworded: change this test with the document'
+    total = re.search(r'^About ([\d,]+) lines, pinned to one commit', text, re.M)
+    assert len(rows) == 23 and total, 'reworded: change this test with the document'
     counted = 0
     for paths, stated in rows:
         actual = sum(_lines(path) for path in re.findall(r'`([^`]+)`', paths))
         counted += actual
         assert abs(int(stated.replace(',', '')) - actual) <= max(10, actual * 0.05), f'{paths}: {actual} lines'
     assert abs(int(total[1].replace(',', '')) - counted) <= counted * 0.03, f'{counted} lines in all'
+
+
+def test_the_page_about_github_names_the_secrets_and_schedules_that_exist():
+    """It listed languages, branches and rules from October 2026 that never were."""
+    page = (ROOT / '.github' / 'SECURITY_SETUP.md').read_text(encoding='utf-8')
+    workflows = {path.name: path.read_text(encoding='utf-8') for path in (ROOT / '.github' / 'workflows').glob('*.yml')}
+    assert set(re.findall(r'`([A-Z]+(?:_[A-Z]+)+)`', page)) == set(re.findall(r'secrets\.([A-Z_]+)\b', ''.join(workflows.values())))
+    listed = {name: when for when, name in re.findall(r'^\| ([^|]+) \| [^|]+ \| `([\w-]+\.yml)` \|', page, re.M)}
+    assert set(listed) == {name for name, text in workflows.items() if 'cron:' in text}
+    days = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays']
+    for name, when in listed.items():
+        minute, hour, day = re.search(r"cron: ['\"](\d+) (\S+) \* \* (\S+)['\"]", workflows[name]).groups()
+        assert when.split(',')[0] == ('Hourly' if hour == '*' else 'Daily' if day == '*' else days[int(day)]), name
+        assert hour == '*' or f'{int(hour):02}:{int(minute):02}' in when, name
 
 
 def test_the_site_is_tracked_whole():
