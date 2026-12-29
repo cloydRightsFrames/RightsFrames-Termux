@@ -103,7 +103,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-TOOL_VERSION = '1.6.0'
+TOOL_VERSION = '1.6.1'
 REPORT_SCHEMA = 'rf.buyer-check.v1'
 ROOT = Path(__file__).resolve().parents[1]
 PINS_NAME = 'node-pins.jsonl'
@@ -117,6 +117,9 @@ LEAF_LINE = re.compile(r'^([1-9][0-9]*) ([0-9a-f]{64})\Z')
 PUBLISHED_DIRS = ('proofs', 'timestamps', 'revocation', 'checkpoints')
 # A --witness key that needs no quoting in a POSIX shell or in PowerShell.
 PLAIN_ARGUMENT = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/:+=-]*\Z')
+# So long after a token the node still looks for its evidence (tools/rf_timestamp_anchor.py): it dates
+# from within 7 days of the token, and an authority's list of revoked certificates comes out once a week.
+EVIDENCE_LOOK_BACK = dt.timedelta(days=14)
 # A token within this long after its anchor's signed time confirms that time.
 ON_TIME = dt.timedelta(hours=1)
 # How far the node's clock may run ahead of a time-stamping authority's.
@@ -657,8 +660,7 @@ def check_timestamps(git: Git, ts_verifier, roots, tokens: dict[str, str], pins:
                    'on the node\'s clock alone (rf-daily 1.2.0 or later publishes them)')
         return {}
     revocation_notes, revocation_warnings = _revocation_findings(
-        with_evidence, without_evidence, now or dt.datetime.now(dt.timezone.utc), record,
-        ts_verifier.REVOCATION_WINDOW)
+        with_evidence, without_evidence, now or dt.datetime.now(dt.timezone.utc), record)
     if not stamped:
         # Asked to count only tokens with evidence, and none has any: that is what the
         # buyer said should fail. Every token compromised: nothing confirms any time.
@@ -750,7 +752,7 @@ def check_timestamps(git: Git, ts_verifier, roots, tokens: dict[str, str], pins:
 
 def _revocation_findings(with_evidence: list[tuple[int, str, dict[str, Any]]],
                          without_evidence: list[tuple[int, str, dt.datetime]], now: dt.datetime,
-                         record: dict[str, Any], window: dt.timedelta) -> tuple[list[str], list[str]]:
+                         record: dict[str, Any]) -> tuple[list[str], list[str]]:
     """What the published revocation evidence says, as (details, warnings), and its counts
     in the record. Tokens from before the node captured evidence are a detail, like pins
     from before time-stamping began; tokens since then that never got any are a warning."""
@@ -778,13 +780,13 @@ def _revocation_findings(with_evidence: list[tuple[int, str, dict[str, Any]]],
                            'it), so whether the authorities\' certificates were revoked is not checked')
         return details, warnings
     before = [name for seq, name, _ in without_evidence if seq < first]
-    pending = [name for seq, name, when in without_evidence if seq >= first and now - when <= window]
-    lapsed = [name for seq, name, when in without_evidence if seq >= first and now - when > window]
+    pending = [name for seq, name, when in without_evidence if seq >= first and now - when <= EVIDENCE_LOOK_BACK]
+    lapsed = [name for seq, name, when in without_evidence if seq >= first and now - when > EVIDENCE_LOOK_BACK]
     if before:
         details.append(f'{len(before)} token(s) from before revocation evidence was captured carry none')
     if pending:
-        details.append(f'{len(pending)} recent token(s) have no revocation evidence yet; the node fetches '
-                       f'it for {window.days} days')
+        details.append(f'{len(pending)} recent token(s) have no revocation evidence yet; the node looks for '
+                       f'it for {EVIDENCE_LOOK_BACK.days} days')
     if lapsed:
         warnings.append(f'{len(lapsed)} token(s) made since the node began capturing revocation evidence '
                         f'never got any: {", ".join(lapsed[:5])}')

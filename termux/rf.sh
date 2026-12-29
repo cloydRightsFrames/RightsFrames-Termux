@@ -91,7 +91,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-readonly RF_CLI_VERSION="1.0.0"
+readonly RF_CLI_VERSION="1.1.0"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 # rf-daily's cron line ends with this tag, and the one that makes up for a missed night with
 # this tag and "catch-up" (termux/rf-daily.sh, CRON_TAG and CATCH_UP_TAG).
@@ -1543,7 +1543,7 @@ cmd_logs() {
 cmd_version() {
   printf 'rf %s\n' "$RF_CLI_VERSION"
   local tool
-  for tool in rf-all rf-sync rf-attest rf-daily; do
+  for tool in rf-all rf-sync rf-attest rf-daily rf-backup; do
     "$BASH" "$TERMUX_DIR/$tool.sh" --version 2>/dev/null | sed 's/^/  /' || true
   done
   printf '  checkout %s at %s\n' "$(tilde "$RF_REPO_DIR")" "$(g rev-parse --short=10 HEAD 2>/dev/null || printf 'unknown')"
