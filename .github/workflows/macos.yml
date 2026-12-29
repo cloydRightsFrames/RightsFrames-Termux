@@ -1,0 +1,213 @@
+# Everything that needs a Mac: the whole test suite, evidence that goes there and back, and the
+# newest release, checked there as a buyer does.
+#
+# Since November 2026 GitHub has too few Macs. A job that gets none within a quarter of an hour is
+# cancelled, and its run counts as failed, although nothing was tested and nothing is wrong. So one
+# job does all of it, in a workflow that no other check waits for. When no Mac came, "Result on
+# macOS" says so and has mac-again.yml ask for one more, until one comes. What fails on a Mac still
+# fails the run.
+name: macOS
+permissions:
+  contents: read
+on:
+  push:
+    branches: [main, claude/fervent-goodall-m917yz]
+  pull_request:
+  workflow_dispatch:  # in a fork, anyone can repeat it: Actions, macOS, Run workflow
+  schedule:
+    - cron: '47 4 * * 1'
+concurrency:
+  # A new push to a pull request takes the place of the last one. Every commit of main keeps its run.
+  group: rightsframes-macos-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+env:
+  # The same image as in validation.yml.
+  TERMUX: termux/termux-docker@sha256:79a8f193dbe58ff951313341e5951588183b3a48debc082395939fdf415f2f32
+
+jobs:
+  made:
+    name: Evidence for the Mac from ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: Linux, os: ubuntu-24.04}
+          - {system: Windows, os: windows-2022}
+          - {system: Termux, os: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: matrix.system != 'Termux'
+        with:
+          python-version: '3.12'
+      - name: Install hash-verified runtime dependencies
+        if: matrix.system != 'Termux'
+        run: python -m pip install --require-hashes -r core/requirements.txt
+      - name: Run a node and export its evidence
+        if: matrix.system != 'Termux'
+        run: python tests/evidence_exchange.py make made/${{ matrix.system }}
+      - name: Run a node inside Termux and export its evidence
+        if: matrix.system == 'Termux'
+        run: |
+          mkdir "$RUNNER_TEMP/in"
+          mkdir -m 777 made
+          git bundle create "$RUNNER_TEMP/in/repo.bundle" HEAD
+          docker run --rm --security-opt seccomp=unconfined -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/made:/made" \
+            -v "$PWD/.github/scripts/termux.sh:/termux.sh:ro" "$TERMUX" bash /termux.sh make /made/Termux
+          sudo chown -R "$(id -u)" made
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: evidence-${{ matrix.system }}
+          path: made
+          if-no-files-found: error
+          retention-days: 7
+
+  mac:
+    name: Suite and evidence on a Mac
+    needs: made
+    # Six hours of asking are enough: after that the run ends without a Mac, and says so.
+    if: ${{ !cancelled() && github.run_attempt <= 24 }}
+    runs-on: macos-15
+    timeout-minutes: 35
+    # A Mac that never came must not fail the run. A failure on one does, in "result".
+    continue-on-error: true
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      began: ${{ steps.began.outputs.began }}
+      evidence: ${{ steps.evidence.outputs.evidence }}
+      passed: ${{ steps.passed.outputs.passed }}
+    env:
+      RF_DATA_DIR: ${{ github.workspace }}/ci_test
+    steps:
+      - name: A Mac came
+        id: began
+        run: echo 'began=yes' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            core/requirements.txt
+            core/requirements-test.txt
+      - name: Install hash-verified runtime and test dependencies
+        run: python -m pip install --require-hashes -r core/requirements.txt -r core/requirements-test.txt
+      - name: Validate dependency consistency
+        run: python -m pip check
+      - name: Run a node and export its evidence
+        run: python tests/evidence_exchange.py make "$RUNNER_TEMP/made/macOS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: evidence-macOS
+          path: ${{ runner.temp }}/made
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: The others can check it
+        id: evidence
+        run: echo 'evidence=yes' >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: evidence-*
+          path: ${{ runner.temp }}/made
+          merge-multiple: true
+      - name: Check the evidence of every system
+        run: python tests/evidence_exchange.py check "$RUNNER_TEMP/made"
+      - name: Check the newest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/verify_release_external.sh
+      - name: Run full test suite
+        run: python tests/run_all.py
+      - name: All of it passed
+        id: passed
+        run: echo 'passed=yes' >> "$GITHUB_OUTPUT"
+
+  checked:
+    name: Evidence of the Mac checked on ${{ matrix.system }}
+    needs: mac
+    if: ${{ !cancelled() && needs.mac.outputs.evidence == 'yes' }}
+    permissions:
+      contents: read
+      attestations: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: Linux, os: ubuntu-24.04}
+          - {system: Windows, os: windows-2022}
+          - {system: Termux, os: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: matrix.system != 'Termux'
+        with:
+          python-version: '3.12'
+      - name: Install hash-verified runtime dependencies
+        if: matrix.system != 'Termux'
+        run: python -m pip install --require-hashes -r core/requirements.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: evidence-macOS
+          path: made
+      - name: Check the evidence of the Mac
+        if: matrix.system != 'Termux'
+        run: python tests/evidence_exchange.py check made
+      - name: Check it inside Termux
+        if: matrix.system == 'Termux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/in"
+          git bundle create "$RUNNER_TEMP/in/repo.bundle" HEAD
+          printf '%s\n' "$GH_TOKEN" | docker run --rm -i --security-opt seccomp=unconfined \
+            -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/made:/made:ro" \
+            -v "$PWD/.github/scripts/termux.sh:/termux.sh:ro" "$TERMUX" bash /termux.sh check /made
+
+  result:
+    name: Result on macOS
+    needs: mac
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write  # to start mac-again.yml
+    steps:
+      - name: Passed, failed, or no Mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAC: ${{ needs.mac.result }}
+          BEGAN: ${{ needs.mac.outputs.began }}
+          PASSED: ${{ needs.mac.outputs.passed }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS"
+          if [ "$PASSED" = yes ]; then
+            echo 'Everything passed on a Mac.'
+          elif [ "$BEGAN" = yes ]; then
+            echo '::error title=Failed on a Mac::The job "Suite and evidence on a Mac" says what failed.'
+            exit 1
+          elif [ "$MAC" = skipped ]; then
+            echo '::warning title=Not tested on a Mac::GitHub had no Mac to give for this commit, however often it was asked.'
+          else
+            echo "::warning title=No Mac yet::GitHub had no Mac to give (try $GITHUB_RUN_ATTEMPT)."
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/mac-again.yml/dispatches" \
+              -f "ref=$BRANCH" -f "inputs[run]=$GITHUB_RUN_ID" ||
+              echo 'It could not be asked again from here (a fork, or mac-again.yml is not on the default branch).'
+          fi

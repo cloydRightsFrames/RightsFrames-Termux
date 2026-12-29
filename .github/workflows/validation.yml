@@ -129,7 +129,6 @@ jobs:
         include:
           - {system: Linux, os: ubuntu-24.04}
           - {system: Windows, os: windows-2022}
-          - {system: macOS, os: macos-15}
           - {system: Termux, os: ubuntu-24.04-arm}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -180,7 +179,6 @@ jobs:
         include:
           - {system: Linux, os: ubuntu-24.04}
           - {system: Windows, os: windows-2022}
-          - {system: macOS, os: macos-15}
           - {system: Termux, os: ubuntu-24.04-arm}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
