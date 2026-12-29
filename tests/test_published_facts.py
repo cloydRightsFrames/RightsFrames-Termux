@@ -175,6 +175,20 @@ def test_the_review_scope_counts_the_lines_it_asks_to_review():
     assert abs(int(total[1].replace(',', '')) - counted) <= counted * 0.03, f'{counted} lines in all'
 
 
+def test_the_page_about_github_names_the_secrets_and_schedules_that_exist():
+    """It listed languages, branches and rules from October 2026 that never were."""
+    page = (ROOT / '.github' / 'SECURITY_SETUP.md').read_text(encoding='utf-8')
+    workflows = {path.name: path.read_text(encoding='utf-8') for path in (ROOT / '.github' / 'workflows').glob('*.yml')}
+    assert set(re.findall(r'`([A-Z]+(?:_[A-Z]+)+)`', page)) == set(re.findall(r'secrets\.([A-Z_]+)\b', ''.join(workflows.values())))
+    listed = {name: when for when, name in re.findall(r'^\| ([^|]+) \| [^|]+ \| `([\w-]+\.yml)` \|', page, re.M)}
+    assert set(listed) == {name for name, text in workflows.items() if 'cron:' in text}
+    days = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays']
+    for name, when in listed.items():
+        minute, hour, day = re.search(r"cron: ['\"](\d+) (\S+) \* \* (\S+)['\"]", workflows[name]).groups()
+        assert when.split(',')[0] == ('Hourly' if hour == '*' else 'Daily' if day == '*' else days[int(day)]), name
+        assert hour == '*' or f'{int(hour):02}:{int(minute):02}' in when, name
+
+
 def test_the_site_is_tracked_whole():
     """A page that exists only on one computer is how the old facts came to stay."""
     if not (ROOT / '.git').exists():
