@@ -1,33 +1,35 @@
 # Legal paperwork
 
 Prepared by the owner with AI tools, not by a lawyer, and not legal advice. Everything here
-was brought up to date on 2026-12-29 for release 0.8.0. What is left needs the owner's own
-hand, a fee or a lawyer.
+was brought up to date on 2026-12-29 for release 0.8.0, and the owner has signed the
+declaration for it. What is left needs a fee or a lawyer.
 
 ## What is left, in this order
 
-1. **Sign the ownership declaration** for v0.8.0. One command on the phone shows it, asks three
-   questions and takes your typed name as the signature:
-
-   ```bash
-   python ~/RightsFrames-Termux/legal/sign_declaration.py
-   ```
-
-   It keeps the signed copy on the phone and in every backup, and puts its SHA-256 into the
-   ledger. The last line it prints goes into [`../docs/IP-OWNERSHIP.md`](../docs/IP-OWNERSHIP.md).
-2. **Decide about the copyright filing by 4 January 2027.** The fee rises from $65 to $85 the
+1. **Decide about the copyright filing by 4 January 2027.** The fee rises from $65 to $85 the
    day after, and the first of the three-month windows closes on 4 March 2027. Fill in the
    list "What I did myself" in [`COPYRIGHT-REGISTRATION.md`](COPYRIGHT-REGISTRATION.md) first:
    without it there is nothing to file.
-3. **Have a lawyer or a law school clinic look at it**, before a sale, the first paying
+2. **Have a lawyer or a law school clinic look at it**, before a sale, the first paying
    customer or any filing. The questions for them are below.
-4. **File the trademark**, best through a clinic: [`TRADEMARK-APPLICATION.md`](TRADEMARK-APPLICATION.md).
+3. **File the trademark**, best through a clinic: [`TRADEMARK-APPLICATION.md`](TRADEMARK-APPLICATION.md).
+
+For a later release, first raise the version in [`OWNERSHIP-DECLARATION.md`](OWNERSHIP-DECLARATION.md),
+then sign it again. One command on the phone shows the text, asks three questions and takes your
+typed name as the signature:
+
+```bash
+python ~/RightsFrames-Termux/legal/sign_declaration.py
+```
+
+It keeps the signed copy on the phone and in every backup, and puts its SHA-256 into the ledger.
+The last line it prints goes into [`../docs/IP-OWNERSHIP.md`](../docs/IP-OWNERSHIP.md).
 
 ## The papers
 
 | Document | What it is for | Status |
 |---|---|---|
-| [`OWNERSHIP-DECLARATION.md`](OWNERSHIP-DECLARATION.md) | The owner's signed statement of who made RightsFrames | Signed 2026-12-04 for releases up to v0.4.0. The form now covers v0.8.0: **to be signed** |
+| [`OWNERSHIP-DECLARATION.md`](OWNERSHIP-DECLARATION.md) | The owner's signed statement of who made RightsFrames | Signed 2026-12-29 for everything up to v0.8.0; the first time 2026-12-04, for releases up to v0.4.0 |
 | Reviewers' confirmations and assignments | The two reviewers assign any rights to the owner | Signed 2026-12-11; the owner holds the originals |
 | [`COPYRIGHT-REGISTRATION.md`](COPYRIGHT-REGISTRATION.md) | Worksheet for the U.S. Copyright Office | **Not filed** |
 | [`TRADEMARK-APPLICATION.md`](TRADEMARK-APPLICATION.md) | Worksheet for the USPTO | **Not filed** |
@@ -51,4 +53,5 @@ hand, a fee or a lawyer.
 - Are the FSL and the contributor terms sound for the way RightsFrames is sold?
 
 Keep signed originals, addresses, phone numbers and filing receipts outside this public
-repository. Record only a signed file's SHA-256 here.
+repository. Record only a signed file's SHA-256 here, and only if nobody could guess what the
+file says: a short or filled-in form can be worked out from it.

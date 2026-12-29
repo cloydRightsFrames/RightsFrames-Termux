@@ -14,9 +14,8 @@ license.
   any rights to the owner. No other person has written any part of it.
 - **Declaration:** the owner confirms this in a signed declaration,
   [`legal/OWNERSHIP-DECLARATION.md`](../legal/OWNERSHIP-DECLARATION.md). Status:
-  signed on 2026-12-04 for releases up to v0.4.0. The form now covers everything up to
-  v0.8.0; no signature for the later releases is recorded yet. See
-  [Signed declaration](#signed-declaration).
+  signed on 2026-12-29 for everything up to v0.8.0, and on 2026-12-04 for releases up to
+  v0.4.0. See [Signed declaration](#signed-declaration).
 - **Enforcement:** a CI check refuses any pull request containing commits from an
   account outside the contributor register,
   [`.github/contributor-rights.json`](../.github/contributor-rights.json). The check
@@ -135,16 +134,27 @@ The README's disclosure section says the same in short.
 
 The owner keeps every signed copy of
 [`legal/OWNERSHIP-DECLARATION.md`](../legal/OWNERSHIP-DECLARATION.md) outside the
-repository. Its SHA-256 fingerprint is recorded here, so that anyone given the copy can
-confirm it is the same file. The first one is a filled-in PDF; from v0.8.0 on it is a text
-file made by `legal/sign_declaration.py`, which also puts the fingerprint into the
-RightsFrames ledger, where the next anchor signs it and outside authorities time-stamp it.
+repository. Its SHA-256 fingerprint is recorded, so that anyone given the copy can confirm
+it is the same file. The first one is a filled-in PDF; from v0.8.0 on it is a text file made
+by `legal/sign_declaration.py`, which puts the fingerprint into the RightsFrames ledger,
+where the next anchor signs it and outside authorities time-stamp it.
 
 | Recorded | Covers | SHA-256 of the signed copy |
 |---|---|---|
 | 2026-12-04 | `main` up to the date of signature; releases up to v0.4.0 | `7305a0566a9f370979011bc813bb3fd6fcb492274aa36117af898a4d9eac4645` |
+| 2026-12-29 | `main` up to the date of signature; releases up to v0.8.0 | in the ledger, entry 100 |
 
-To check a copy, compute its SHA-256 and compare it with the table:
+The second fingerprint is not printed here. That copy is this public form with a few short
+answers, so anyone with its SHA-256 could try answers, the place of signature for example,
+until one fits. Later copies contain a random number that prevents this. The owner hands the
+copy over with a receipt for the entry (`rf receipt 100`), which shows the SHA-256 and nothing
+else of the ledger. Check the receipt against a pin from the `rf-node-pins` branch:
+
+```sh
+python verifier/rf_verify.py receipt-100.json --receipt --pin-anchor SEQ:HASH
+```
+
+To check a copy, compute its SHA-256 and compare it with the table or the receipt:
 
 ```powershell
 Get-FileHash -Algorithm SHA256 .\OWNERSHIP-DECLARATION.pdf
