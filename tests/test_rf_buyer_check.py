@@ -531,6 +531,15 @@ def test_a_missing_branch_cannot_be_checked(tmp_path):
     assert 'branch rf-node-pins not found' in proc.out
 
 
+def test_in_an_unpacked_release_it_says_how_to_get_the_record(tmp_path):
+    proc = _run([sys.executable, str(TOOL), '--repo', str(tmp_path), '--skip-demo', '--skip-github'],
+                _env(GIT_CEILING_DIRECTORIES=str(tmp_path.parent)), check=False)
+    assert proc.returncode == 2
+    assert b'not a git checkout' in proc.stderr
+    assert proc.stderr.decode().strip().endswith(
+        ': git clone https://github.com/cloydRightsFrames/RightsFrames-Termux.git')
+
+
 def test_the_report_never_carries_a_credential_from_the_remote_url(buyer):
     assert buyer.check('--skip-demo').returncode == 0
     secret = 'ghp_' + 'x9' * 18

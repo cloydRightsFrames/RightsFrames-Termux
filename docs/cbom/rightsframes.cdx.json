@@ -818,6 +818,10 @@
             "symbol": "os.urandom"
           },
           {
+            "location": "legal/sign_declaration.py",
+            "symbol": "secrets.token_hex"
+          },
+          {
             "location": "tools/rf_oversight.py",
             "symbol": "secrets.token_bytes"
           },
@@ -1754,5 +1758,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:ecfa2c0e-ddb5-8a52-b462-b422c1d983bc"
+  "serialNumber": "urn:uuid:25ffcb5b-2701-8bff-9c2f-0c361926b0b8"
 }

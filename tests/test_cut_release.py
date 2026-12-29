@@ -41,6 +41,8 @@ elif path == 'git/ref/tags/{tag}': kind = 'ref'
 elif path == 'actions/workflows/provenance-gate.yml/runs': kind = 'gate'
 elif path == 'actions/runs': kind = 'runs'
 elif path.startswith('actions/jobs/'): kind = 'job ' + path.rsplit('/', 1)[1]
+elif path.endswith('/annotations'): kind = 'notes ' + path.split('/')[1]
+elif path.endswith('/rerun-failed-jobs'): kind = 'again ' + path.split('/')[2]
 elif path.endswith('/check-runs'): kind = 'checks'
 else: kind = 'commit'
 (world / 'asked').open('a').write(kind + '\\n')
@@ -50,6 +52,7 @@ answer = answers.pop(0) if len(answers) > 1 else answers[0]
 if answer is None or (kind == 'release' and not tagged):
     if '--include' in args: print('HTTP/2.0 404 Not Found')
     sys.exit('gh: Not Found (HTTP 404)')
+if option('-X') == 'POST': sys.exit()
 sys.exit(subprocess.run(['jq', '-r', option('--jq')], input=json.dumps(answer), text=True).returncode)
 '''
 # The check that a buyer makes has its own tests (tests/test_release_check.py).
@@ -70,6 +73,7 @@ def checks(*runs: dict) -> dict:
 GREEN = checks(check('Core verification'), check('Report', 'skipped', 2), check('CodeQL', 'neutral', 3))
 DONE = {'workflow_runs': [{'id': 7, 'name': 'verify', 'status': 'completed'}]}
 NO_MAC = {'labels': ['macos-15'], 'runner_name': '', 'steps': []}
+OUT_OF_TIME = [{'message': 'The job has exceeded the maximum execution time of 20m0s'}, {'message': 'The operation was canceled.'}]
 
 
 class World:
@@ -182,6 +186,30 @@ def test_only_a_mac_that_never_came_is_no_failure(world):
     world.answers(**{'job 2': [NO_MAC]})
     code, out = world.cut()
     assert code == 0 and 'GitHub had no Mac to give for: Python 3.12 on macos-15\n' in out, out
+
+
+def test_jobs_that_ran_out_of_time_get_one_more_try(world):
+    """GitHub gives it only when the whole workflow is over, and goes on showing the old result for a moment."""
+    going = {'workflow_runs': [{'id': 7, 'name': 'verify', 'status': 'in_progress'}]}
+    late = checks(check('Core verification'), check('Termux', 'cancelled', 2), check('Suite', 'cancelled', 3))
+    world.answers(checks=[late] * 3 + [checks(check('Core verification'), check('Termux', None, 4), check('Suite', None, 5)), GREEN],
+                  runs=[going, DONE, DONE, going, DONE], **{'again 7': [{}]},
+                  **{f'job {number}': [{'run_id': 7, 'run_attempt': 1}] for number in (2, 3)}, **{f'notes {number}': [OUT_OF_TIME] for number in (2, 3)})
+    code, out = world.cut()
+    assert code == 0 and [out.count(f'GitHub stopped "{name}" at its time limit, so it gets one more try\n') for name in ('Termux', 'Suite')] == [1, 1], out
+    asked = (world.tmp / 'asked').read_text().splitlines()
+    assert asked.count('again 7') == 1 and asked[:asked.index('again 7')].count('runs') == 2 and asked.count('checks') == 5, asked
+
+
+@pytest.mark.parametrize('what', ['its second try ran out of time too', 'GitHub refuses', 'somebody stopped it', 'another check failed'])
+def test_nothing_else_gets_one_more_try(world, what):
+    failed = what == 'another check failed'
+    world.answers(checks=[checks(check('Termux', 'cancelled', 2), check('Core verification', 'failure' if failed else 'success'))],
+                  **{'job 2': [{'run_id': 7, 'run_attempt': 2 if 'second' in what else 1}],
+                     'notes 2': [OUT_OF_TIME[1:] if 'somebody' in what else OUT_OF_TIME], 'again 7': [None if 'refuses' in what else {}]})
+    out = world.stops('not every check')
+    assert '\n  Termux: cancelled' in out and ('\n  Core verification: failure' in out) == failed and 'one more try' not in out, out
+    assert ('again 7' in (world.tmp / 'asked').read_text().splitlines()) == ('refuses' in what)
 
 
 def test_what_is_not_ready_is_named(world):

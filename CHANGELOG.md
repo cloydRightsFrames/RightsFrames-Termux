@@ -4,6 +4,42 @@ All notable changes to this project. Versions follow semantic versioning;
 every release is an annotated tag built, reproduced and attested by
 `.github/workflows/provenance-gate.yml`.
 
+## Unreleased
+
+### Fixed
+- **A check that GitHub stopped at its time limit no longer ends the release command**
+  (`scripts/cut_release.sh`). On the day of v0.8.0 two checks ran out of time on slow downloads,
+  and the command stopped although nothing was wrong. Now it asks GitHub for one more try, says
+  so, and goes on waiting. A check that failed still stops it, and so does a second time-out.
+- **The checks inside Termux download from Termux's own server first**
+  (`.github/scripts/termux.sh`), and from a mirror only when that server fails. Until now a mirror
+  was picked at random, and some of them were far too slow for GitHub's time limit.
+- **The weekly search for leaked keys no longer fails on false alarms**
+  (`.github/workflows/codeql-advanced.yml`). It reads the whole history, in which it takes
+  signatures of public proofs and of test files, and two made-up addresses, for keys: 11 finds in
+  the last such run, no real key among them. There it now counts only a key that works, or one that
+  could not be tried. In every new change, anything that looks like a key still fails the check.
+- **The buyer check says what to do in an unpacked release archive** (1.6.2). The record is on a
+  branch of the repository, so the check needs a clone. It said only "not a git checkout"; now it
+  gives the command that gets one.
+
+- **The SHA-256 of a signed declaration no longer gives its answers away**
+  (`legal/sign_declaration.py`). The copy is a public form with a few short answers, so anyone with
+  its SHA-256 could have tried places, for example, until one fits. A random number in the copy now
+  prevents that. The one signed on 29 December 2026 has none, so its SHA-256 stays in the ledger and
+  is not published.
+- **Signing the declaration no longer takes Enter for a "no"** (`legal/sign_declaration.py`). Each
+  question wants a typed answer now and comes again without one.
+
+### Changed
+- **The ownership declaration is signed for everything up to v0.8.0**, on 29 December 2026
+  (`docs/IP-OWNERSHIP.md`, `legal/README.md`). In it the owner names OpenAI's ChatGPT as a further
+  AI tool that wrote code. The README, the ownership record and the copyright worksheet now say so.
+- **The node's backup has been restored from Google Drive for the first time.** Right after the
+  release of v0.8.0, `rf-all` fetched the newest one from there and restored it, as a test.
+  [docs/VALIDATION.md](docs/VALIDATION.md) no longer lists that as open.
+- **The papers have the dates of v0.8.0** (`LICENSING.md`, `legal/COPYRIGHT-REGISTRATION.md`).
+
 ## v0.8.0
 
 The validation release. It adds no large feature to the product. What v0.7.0 already claims is

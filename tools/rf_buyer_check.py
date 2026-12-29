@@ -103,7 +103,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-TOOL_VERSION = '1.6.1'
+TOOL_VERSION = '1.6.2'
+CLONE = 'git clone https://github.com/cloydRightsFrames/RightsFrames-Termux.git'
 REPORT_SCHEMA = 'rf.buyer-check.v1'
 ROOT = Path(__file__).resolve().parents[1]
 PINS_NAME = 'node-pins.jsonl'
@@ -1439,7 +1440,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         git = Git(repo)
         if git.text('rev-parse', '--is-inside-work-tree', check=False) != 'true':
-            raise CheckError(f'{repo} is not a git checkout')
+            raise CheckError(f'{repo} is not a git checkout, and the record is on a branch of the repository. '
+                             f'Get it, and run this check in there: {CLONE}')
         verifier = _load_verifier()
         ts_verifier = _load_verifier('rf_timestamp_buyer', 'rf_timestamp.py')
         try:

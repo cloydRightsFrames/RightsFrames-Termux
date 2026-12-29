@@ -27,17 +27,13 @@ The tests named here run on GitHub on every change. This project wrote them and 
    programs that the public witnesses run (claim 17), and the node asks four public witnesses
    every day. They answer once the log is on their list, which it is
    [proposed for](https://github.com/transparency-dev/witness-network/pull/89).
-3. **The way back from Google Drive has not been tried yet.** Every copy there is read back and
-   compared, and restoring is tested from other servers (claims 21 and 22). From v0.8.0 on,
-   `rf all` restores the newest backup from there once a month, as a test, and the ledger
-   records what came of it.
-4. **A lost phone has been rehearsed, not survived.** The plan was played through on throwaway
+3. **A lost phone has been rehearsed, not survived.** The plan was played through on throwaway
    nodes and in an empty Termux, with stand-ins for the sign-ins at Google and GitHub.
-5. **No hardware security module and no cloud key service has been tried,** only a token in
+4. **No hardware security module and no cloud key service has been tried,** only a token in
    software (claim 16).
-6. **One node, one maintainer.** Nobody else runs a node in public, and the two people who
+5. **One node, one maintainer.** Nobody else runs a node in public, and the two people who
    review changes besides the maintainer are close to them.
-7. **One loss still ends a record:** a public anchor that no backup holds. From v0.8.0 on, the
+6. **One loss still ends a record:** a public anchor that no backup holds. From v0.8.0 on, the
    node backs up right after each anchor, which leaves a gap of minutes, longer while no backup
    gets through. Whoever steals the phone can still sign a public anchor of their own until the
    owner rotates the keys with the next-key kit.
@@ -78,7 +74,7 @@ The tests named here run on GitHub on every change. This project wrote them and 
 | Claim | What shows it | Status |
 |---|---|---|
 | 20. Daily run | `tests/test_rf_daily.py` runs it against a repository of its own: tampered ledgers, foreign branches, GitHub out of reach, nights slept through, runs that Android stopped. The live record is its work since 3 December 2026. | Own, Live |
-| 21. Backups | The published `rclone` against two servers of others, OpenSSH (SFTP) and versitygw (S3): proven, restored on another device, a copy changed on the server refused (`tests/test_outside_backups.py`). `tests/test_rf_backup.py` has the rest. The node backs up to Google Drive every day; restoring from there is still to be tried. | Outside, Own, Live, Open |
+| 21. Backups | The published `rclone` against two servers of others, OpenSSH (SFTP) and versitygw (S3): proven, restored on another device, a copy changed on the server refused (`tests/test_outside_backups.py`). `tests/test_rf_backup.py` has the rest. The node backs up to Google Drive every day. On 29 December 2026 it fetched its newest backup from there and restored it for the first time, as a test; `rf all` repeats that once a month, and the ledger records what came of it. | Outside, Own, Live |
 | 22. Recovery | `tests/test_lost_phone.py` plays the losses through, with the buyer's check as the judge: the record goes on from the backup, a thief is locked out by a rotation, a backup that is behind forks nothing. The two commands of the [plan](CONTINUITY.md) were also run by hand in an empty Termux, on 29 December 2026. Not yet done with a phone that was really lost. | Own, Open |
 | 23. Kit custody | `tests/test_rf_kit.py` runs phone and PC against each other, with both versions of PowerShell. The maintainer keeps the real kit this way. | Own, Live |
 | 24. Recorded runs | `tests/test_rf_oversight.py`: commands that delete or edit their log, kill the recorder or invent a result. | Own |
