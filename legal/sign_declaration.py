@@ -117,7 +117,8 @@ def main() -> int:
     text = head.split('\n\n')[0] + '\n\n' + head.split('\n\n')[1] + f'\nRepository commit: {commit}\n{RULE}{signed}'
     SIGNED.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = SIGNED / f'OWNERSHIP-DECLARATION-{covers}-{dt.datetime.now():%Y%m%dT%H%M%S}.md'
-    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as handle:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
         handle.write(text)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     print(f'\nSIGNED. The signed copy: {path}')
