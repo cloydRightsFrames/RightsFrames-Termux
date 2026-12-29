@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import pty
 import re
 import shutil
 import subprocess
@@ -453,6 +452,7 @@ def test_one_at_a_time_and_a_timer_it_starts_does_not_keep_the_next_run_out(phon
 
 
 def test_on_a_terminal_it_shows_how_far_it_is(phone):
+    import pty  # not on Windows, where this file is read and its tests are skipped
     # apt's own word for it, on the descriptor rf-all names: its share of the packages and of the download.
     phone.answer('apt-dist-upgrade', 'echo "dlstatus:1:35.7143:Retrieving file 1 of 3" >&3; sleep 2.6\n'
                                      'echo "pmstatus:git:55.2:Unpacking git (aarch64)" >&3; sleep 2.2')
