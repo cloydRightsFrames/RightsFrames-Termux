@@ -3,7 +3,8 @@
 #
 #   termux.sh suite           every test, with the packages that core/requirements.txt locks
 #   termux.sh make FOLDER     evidence for the other systems (tests/evidence_exchange.py)
-#   termux.sh check FOLDER    the evidence of every system, checked and continued here
+#   termux.sh check FOLDER    the evidence of every system, checked and continued here, and with
+#                             GH_TOKEN the newest release, checked as a buyer does
 #
 # /in/repo.bundle holds the commit under test: the image runs as Android's user "system", and git
 # refuses a checkout that belongs to somebody else.
@@ -52,6 +53,10 @@ case "${1:-}" in
     packages
     checkout
     python tests/evidence_exchange.py "$1" "$2"
+    if [ "$1" = check ] && [ -n "${GH_TOKEN:-}" ]; then
+      pkg install -y gh
+      bash tools/verify_release_external.sh
+    fi
     ;;
   *) sed -n '/^#   /p' "$0"; exit 1 ;;
 esac

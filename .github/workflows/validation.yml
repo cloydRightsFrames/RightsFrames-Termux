@@ -7,6 +7,7 @@ permissions:
 on:
   push:
   pull_request:
+  workflow_dispatch:  # in a fork, anyone can repeat all of it: Actions, Validation, Run workflow
   schedule:
     # Termux has only current packages: what works there today can break without a change here.
     - cron: '23 5 * * 1'
@@ -164,11 +165,15 @@ jobs:
           retention-days: 7
 
   checked:
-    # Each system checks what every system made, and goes on with its node. GitHub sometimes has
-    # no Mac to give; the others then still check each other.
+    # Each system checks what every system made, and goes on with its node, and then checks the
+    # newest release as a buyer does. GitHub sometimes has no Mac to give; the others then still
+    # check each other.
     name: Evidence checked on ${{ matrix.system }}
     needs: made
     if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+      attestations: read
     strategy:
       fail-fast: false
       matrix:
@@ -199,10 +204,18 @@ jobs:
       - name: Check the evidence of every system
         if: matrix.system != 'Termux'
         run: python tests/evidence_exchange.py check made
-      - name: Check the evidence of every system inside Termux
+      - name: Check the newest release
+        if: matrix.system != 'Termux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/verify_release_external.sh
+      - name: Check both inside Termux
         if: matrix.system == 'Termux'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir "$RUNNER_TEMP/in"
           git bundle create "$RUNNER_TEMP/in/repo.bundle" HEAD
           docker run --rm --security-opt seccomp=unconfined -v "$RUNNER_TEMP/in:/in:ro" -v "$PWD/made:/made:ro" \
-            -v "$PWD/.github/scripts/termux.sh:/termux.sh:ro" "$TERMUX" bash /termux.sh check /made
+            -v "$PWD/.github/scripts/termux.sh:/termux.sh:ro" -e GH_TOKEN "$TERMUX" bash /termux.sh check /made
