@@ -95,7 +95,8 @@ def test_it_stops_asking_some_time():
     """GitHub repeats a run fifty times at most, and the page for the maintainer says when it ends here."""
     signs, (tries, *others) = zip(*re.findall(r'^ +if: .*github\.run_attempt (<=|>) (\d+) \}\}$', MACOS, re.M), strict=True)
     assert sorted(signs) == ['<=', '<=', '>'] and set(others) == {tries} and 4 <= int(tries) < 50
-    assert f'asks for one again, {int(tries) - 1} times at most' in (ROOT / '.github' / 'SECURITY_SETUP.md').read_text(encoding='utf-8')
+    page = ' '.join((ROOT / '.github' / 'SECURITY_SETUP.md').read_text(encoding='utf-8').split())
+    assert f'asks for one again, {int(tries) - 1} times at most' in page
 
 
 @on_linux
