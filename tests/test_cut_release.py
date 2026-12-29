@@ -72,7 +72,7 @@ def checks(*runs: dict) -> dict:
 
 GREEN = checks(check('Core verification'), check('Report', 'skipped', 2), check('CodeQL', 'neutral', 3))
 DONE = {'workflow_runs': [{'id': 7, 'name': 'verify', 'status': 'completed'}]}
-NO_MAC = {'labels': ['macos-15'], 'runner_name': '', 'steps': []}
+NO_MAC = {'labels': ['macos-15'], 'runner_name': '', 'steps': [], 'status': 'completed', 'run_id': 8, 'run_attempt': 1}
 OUT_OF_TIME = [{'message': 'The job has exceeded the maximum execution time of 20m0s'}, {'message': 'The operation was canceled.'}]
 
 
@@ -185,7 +185,30 @@ def test_only_a_mac_that_never_came_is_no_failure(world):
         assert 'Python 3.12 on macos-15: cancelled' in world.stops('not every check'), job
     world.answers(**{'job 2': [NO_MAC]})
     code, out = world.cut()
-    assert code == 0 and 'GitHub had no Mac to give for: Python 3.12 on macos-15\n' in out, out
+    assert code == 0 and 'all 1 checks on' in out and 'GitHub had no Mac to give for: Python 3.12 on macos-15\n' in out, out
+
+
+def test_a_release_waits_for_the_first_try_to_get_a_mac_and_not_for_the_later_ones(world):
+    """macos.yml goes on asking for hours. A Mac that did come is waited for, whichever try it was."""
+    mac = 'Suite and evidence on a Mac'
+    waiting = NO_MAC | {'runner_name': None, 'status': 'queued'}
+    going = {'workflow_runs': [{'id': 8, 'name': 'macOS', 'status': 'queued'}]}
+    world.answers(checks=[checks(check('Core verification'), check(mac, None, 2))], runs=[going], **{'job 2': [waiting]})
+    world.stops('GitHub has not finished its checks')
+    second = waiting | {'run_attempt': 2}
+    world.answers(**{'job 2': [second | {'status': 'in_progress', 'runner_name': 'GitHub Actions 7', 'steps': [{}]}]})
+    world.stops('GitHub has not finished its checks')
+    world.answers(runs=[{'workflow_runs': going['workflow_runs'] + [{'id': 9, 'name': 'Fuzz', 'status': 'queued'}]}], **{'job 2': [second]})
+    world.stops('GitHub has not finished its checks')
+    world.answers(runs=[going])
+    code, out = world.cut()
+    assert code == 0 and 'all 1 checks on' in out and f'GitHub had no Mac to give for: {mac}\n' in out, out
+
+
+def test_many_open_checks_are_not_asked_about_one_by_one(world):
+    world.answers(checks=[checks(*(check(f'test {n}', None, n) for n in range(2, 5))), GREEN], **{f'job {n}': [NO_MAC] for n in range(2, 5)})
+    assert world.cut()[0] == 0
+    assert not [kind for kind in (world.tmp / 'asked').read_text().splitlines() if kind.startswith('job')]
 
 
 def test_jobs_that_ran_out_of_time_get_one_more_try(world):

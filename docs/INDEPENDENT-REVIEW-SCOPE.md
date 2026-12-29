@@ -256,9 +256,9 @@ collusion of every witness a party relies on.
   `tests/test_rf_daily.py`, `tests/test_rf_backup.py`, `tests/test_lost_phone.py`,
   `tests/test_rf_kit.py`, `tests/test_rf_oversight.py`, `tests/test_api_v1.py` and
   `tests/test_rf_agent_acceptance.py`.
-- `.github/workflows/validation.yml`, which a reviewer can start in a fork: other projects'
-  programs and libraries, NIST's vectors, the suite inside Termux, and evidence that goes
-  from one system to another.
+- `.github/workflows/validation.yml` and `.github/workflows/macos.yml`, which a reviewer can
+  start in a fork: other projects' programs and libraries, NIST's vectors, the suite inside
+  Termux and on a Mac, and evidence that goes from one system to another.
 - Seven coverage-guided fuzz targets (`fuzz/`): the verifier's three document parsers,
   the time-stamp verifier, the OCSP responses and CRLs it accepts as revocation
   evidence, the two Merkle implementations against each other, and the reference

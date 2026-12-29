@@ -11,7 +11,7 @@ permissions:
   contents: read
 on:
   push:
-    branches: [main, claude/fervent-goodall-m917yz]
+    branches: [main]
   pull_request:
   workflow_dispatch:  # in a fork, anyone can repeat it: Actions, macOS, Run workflow
   schedule:
@@ -80,19 +80,19 @@ jobs:
       contents: read
       attestations: read
     outputs:
-      began: ${{ steps.began.outputs.began }}
       evidence: ${{ steps.evidence.outputs.evidence }}
       passed: ${{ steps.passed.outputs.passed }}
     env:
       RF_DATA_DIR: ${{ github.workspace }}/ci_test
     steps:
-      - name: A Mac came
-        id: began
-        run: echo 'began=yes' >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Compare with main as it was for this commit
+        # Two tests want a checkout that is not behind main. By the time a Mac comes, main can be
+        # further on.
+        run: git update-ref refs/remotes/origin/main "$(git merge-base HEAD origin/main)"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
@@ -134,7 +134,7 @@ jobs:
         run: echo 'passed=yes' >> "$GITHUB_OUTPUT"
 
   checked:
-    name: Evidence of the Mac checked on ${{ matrix.system }}
+    name: Evidence of the Mac checked by the others
     needs: mac
     if: ${{ !cancelled() && needs.mac.outputs.evidence == 'yes' }}
     permissions:
@@ -192,22 +192,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MAC: ${{ needs.mac.result }}
-          BEGAN: ${{ needs.mac.outputs.began }}
           PASSED: ${{ needs.mac.outputs.passed }}
-          BRANCH: ${{ github.event.repository.default_branch }}
-          NEEDS: ${{ toJSON(needs) }}
+          BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
         run: |
-          echo "$NEEDS"
           if [ "$PASSED" = yes ]; then
             echo 'Everything passed on a Mac.'
-          elif [ "$BEGAN" = yes ]; then
-            echo '::error title=Failed on a Mac::The job "Suite and evidence on a Mac" says what failed.'
-            exit 1
+            exit
           elif [ "$MAC" = skipped ]; then
             echo '::warning title=Not tested on a Mac::GitHub had no Mac to give for this commit, however often it was asked.'
-          else
-            echo "::warning title=No Mac yet::GitHub had no Mac to give (try $GITHUB_RUN_ATTEMPT)."
-            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/mac-again.yml/dispatches" \
-              -f "ref=$BRANCH" -f "inputs[run]=$GITHUB_RUN_ID" ||
-              echo 'It could not be asked again from here (a fork, or mac-again.yml is not on the default branch).'
+            exit
           fi
+          # A job that got a Mac has the name of that machine, also when the machine was lost on the way.
+          until machine="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | select(.labels | any(startswith("macos"))) | .runner_name // ""')"; do sleep 10; done
+          if [ -n "$machine" ]; then
+            echo '::error title=Failed on a Mac::The job "Suite and evidence on a Mac" says what failed.'
+            exit 1
+          fi
+          echo "::warning title=No Mac yet::GitHub had no Mac to give (try $GITHUB_RUN_ATTEMPT). mac-again.yml asks for one again."
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/mac-again.yml/dispatches" \
+            -f "ref=$BRANCH" -f "inputs[run]=$GITHUB_RUN_ID" ||
+            echo 'It could not be asked again from here (a fork, or mac-again.yml is not on the default branch).'

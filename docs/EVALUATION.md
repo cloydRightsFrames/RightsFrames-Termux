@@ -33,7 +33,7 @@ third party can verify offline, without trusting the operator.
 | Fuzz targets | `fuzz/`, `.github/workflows/fuzz.yml` | Atheris / libFuzzer runs of the verifier's parsers, of the time-stamp verifier and the OCSP/CRL revocation evidence it checks, of both Merkle implementations, and of the reference witness with the checkpoint verifier |
 | Release provenance | `.github/workflows/slsa-build-l3.yml`, `tools/verify_release_external.sh` | Reproducible release tarball with SLSA provenance |
 | Daily run, backups, recovery | `termux/rf-daily.sh`, `termux/rf-backup.sh`, `termux/rf-kit.sh`, `tools/rf-kit.ps1` | Anchor, publish and back up the day; prove and restore a backup; keep the next-key kit off the phone ([CONTINUITY.md](CONTINUITY.md)) |
-| Validation | `.github/workflows/validation.yml`, `tests/outside/`, `tests/evidence_exchange.py` | RightsFrames against other projects' programs, libraries and test vectors, and evidence exchanged between Linux, Windows, macOS and Termux |
+| Validation | `.github/workflows/validation.yml`, `.github/workflows/macos.yml`, `tests/outside/`, `tests/evidence_exchange.py` | RightsFrames against other projects' programs, libraries and test vectors, and evidence exchanged between Linux, Windows, macOS and Termux |
 
 ## Security model
 
@@ -160,9 +160,10 @@ Strict flags for auditors:
 
    `tests/run_all.py` runs the files side by side in a few minutes, and lists at the end which
    tests were skipped, and why; `python -m pytest -q` runs the same tests one after the other.
-   CI runs them on Ubuntu, Windows and macOS (`.github/workflows/verify.yml`) and inside Termux
-   (`.github/workflows/validation.yml`). In a fork, **Actions**, **Validation**, **Run workflow**
-   repeats what needs other people's programs or several systems.
+   CI runs them on Ubuntu and Windows (`.github/workflows/verify.yml`), inside Termux
+   (`.github/workflows/validation.yml`) and on a Mac (`.github/workflows/macos.yml`). In a fork,
+   **Actions**, **Validation** or **macOS**, **Run workflow** repeats what needs other people's
+   programs or several systems.
 
 4. **Coverage**:
 

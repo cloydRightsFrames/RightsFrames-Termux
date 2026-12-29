@@ -1,0 +1,42 @@
+# Asks GitHub again for a Mac. "Result on macOS" in macos.yml starts this when a run of it got none:
+# only a finished run can be repeated, so a run cannot do it for itself. The repeat takes the place
+# of the job that got no Mac. What has passed stays as it is.
+name: Ask again for a Mac
+run-name: Ask again for a Mac (run ${{ inputs.run }})
+permissions:
+  contents: read
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The run of macos.yml that got no Mac (the number in its address)
+        type: string
+        required: true
+
+jobs:
+  again:
+    name: Ask again for a Mac
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Repeat the job that got no Mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run }}
+        run: |
+          api() { gh api "repos/$GITHUB_REPOSITORY/actions/$1" "${@:2}"; }
+          [[ "$RUN" =~ ^[0-9]+$ ]] || { echo '::error::That is not the number of a run.'; exit 1; }
+          until [ "$(api "runs/$RUN" --jq .status)" = completed ]; do sleep 5; done
+          # For a pull request that is closed, or that has a newer commit, nobody needs it any more.
+          # GitHub names a run's pull request only while that is open, and with its newest commit.
+          needed="$(api "runs/$RUN" --jq '.event != "pull_request" or
+            (.head_sha as $tested | any(.pull_requests[]; .head.sha == $tested))')"
+          [ "$needed" = true ] || { echo 'The pull request is closed or has a newer commit.'; exit; }
+          # A job that had a machine has its name and its steps, and is not repeated, however it ended.
+          job="$(api "runs/$RUN/jobs?per_page=100" --jq '.jobs[] | select((.labels | any(startswith("macos")))
+            and .conclusion == "cancelled" and (.runner_name // "") == "" and (.steps // []) == []) | .id')"
+          [ -n "$job" ] || { echo 'No job of this run is without a Mac.'; exit; }
+          api "jobs/$job/rerun" -X POST
+          echo "Asked again: https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN"

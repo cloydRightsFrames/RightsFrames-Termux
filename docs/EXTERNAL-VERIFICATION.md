@@ -56,8 +56,9 @@ step:
 It ends with `INDEPENDENT_EXTERNAL_VERIFICATION=PASSED` and exit code 0, or with
 `INDEPENDENT_EXTERNAL_VERIFICATION=FAILED (<step>)` and another exit code.
 `tests/test_release_check.py` tries it on forged releases. On every change, GitHub's machines run
-it against the newest release on Linux, Windows, macOS and in Termux (`validation.yml`), and
-several times a day another check does most of the same (`continuous-release-integrity.yml`).
+it against the newest release on Linux, Windows, macOS and in Termux (`validation.yml`,
+`macos.yml`), and several times a day another check does most of the same
+(`continuous-release-integrity.yml`).
 
 ## Release SBOM
 
