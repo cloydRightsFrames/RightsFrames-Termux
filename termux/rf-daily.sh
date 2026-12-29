@@ -1130,21 +1130,22 @@ do_install() {
   fi
   # Read the whole crontab before writing it back. Only this script's own line is
   # replaced; every other job is kept as it is, and the old crontab is saved first.
-  local previous others kept backup
+  # One that is already as it should be is neither written nor saved again.
+  local previous others wanted kept backup=""
   previous="$(crontab -l 2>/dev/null || true)"
-  if [[ -n $previous ]]; then
-    backup="$RF_DAILY_HOME/crontab.before-$(date -u +%Y%m%dT%H%M%SZ)"
-    printf '%s\n' "$previous" >"$backup"
-  fi
   others="$(printf '%s\n' "$previous" | grep -vE -- "$OURS_CRON_RE" | grep -v '^$' || true)"
-  { if [[ -n $others ]]; then printf '%s\n' "$others"; fi
-    printf '%s\n' "$job"
-    if [[ -n $catch_up ]]; then printf '%s\n' "$catch_up"; fi; } | crontab - \
-    || die "crontab could not be written"
+  wanted="${others:+$others$'\n'}$job${catch_up:+$'\n'$catch_up}"
+  if [[ $previous != "$wanted" ]]; then
+    if [[ -n $previous ]]; then
+      backup="$RF_DAILY_HOME/crontab.before-$(date -u +%Y%m%dT%H%M%SZ)"
+      printf '%s\n' "$previous" >"$backup"
+    fi
+    printf '%s\n' "$wanted" | crontab - || die "crontab could not be written"
+  fi
   ok "schedule" "$schedule (cron, phone's local time)"
   if [[ -n $catch_up ]]; then ok "catch-up" "a night the phone sleeps through is made up once it wakes"; fi
   kept="$(printf '%s\n' "$others" | grep -cvE '^(#|$)' || true)"
-  if [[ -n ${backup:-} ]]; then
+  if [[ -n $backup ]]; then
     note "cron" "kept ${kept:-0} other job(s); previous crontab saved to $(tilde "$backup")"
   fi
   start_crond

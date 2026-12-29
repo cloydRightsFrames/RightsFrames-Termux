@@ -325,7 +325,8 @@ existing tool, so every safety rule above still holds. Run it as often as you li
 when today's anchor is already published, `rf up` checks the node read-only instead
 of anchoring again (`--anchor` forces a new one).
 
-    bash ~/RightsFrames-Termux/termux/rf.sh install   # once: rf, rf-sync, rf-attest, rf-daily; daily cron job; tab completion
+    bash ~/RightsFrames-Termux/termux/rf.sh install   # once: rf, rf-all, rf-sync, rf-attest, rf-daily; daily cron job; tab completion
+    rf-all                                            # everything on the phone updated and checked in one go
     rf doctor                                         # what this phone is missing, and the fix for each
     rf up                                             # the whole day in one command
     rf                                                # dashboard: code, ledger, pins, daily run, security, services, Tailscale, phone
@@ -349,6 +350,33 @@ of anchoring again (`--anchor` forces a new one).
   ● phone      battery 84%, plugged ac
   → all good
 ```
+
+`rf-all` (`termux/rf-all.sh`, also `rf all`) goes further than the day: it updates everything
+RightsFrames on the phone, then checks all of it, with one line for each step and ALL DONE or
+NOT ALL DONE at the end.
+
+```
+── RightsFrames, all of it ── 2026-12-29 15:30 UTC
+  ● 1 backup    OK  the last one is recent
+  ● 2 packages  OK  15 updated
+  ● 3 code      OK  updated from f0f0e50 to 12d4691
+  ● 4 verifier  OK  up to date (0.2.0)
+  ● 5 node      OK  anchor #212 published (5s)
+  ● 6 health    OK
+  ● 7 website   OK  shows the newest page
+  ● 8 GitHub    OK  no pull request is open
+
+ALL DONE
+```
+
+A backup comes first, if one is due. Termux's packages are updated all together, as
+`pkg upgrade` does, because updating only some can leave a program without a library it
+needs. That step changes nothing, and says so, when a program you installed would be removed,
+when Python or PostgreSQL would move to a version that cannot use what is on the phone, or on
+a battery below 30% without a charger; `rf-all --no-packages` leaves it out. A package that
+cannot be downloaded holds up the others only if something else needs it. Otherwise it stays as
+it is until the next run, and the step names it. A step that fails says why, and the others
+still run, so run it as often as you like.
 
 `rf up --dry-run` shows what would happen and changes nothing. `--heal` also runs
 rf-pinnacle to repair and supervise the service stack, and `--full` ends with the public

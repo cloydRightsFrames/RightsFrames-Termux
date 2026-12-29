@@ -640,8 +640,12 @@ def test_install_is_idempotent_and_keeps_other_cron_jobs(phone):
     # The time you chose stays when it is installed again, as rf doctor may ask for.
     chosen = phone.crontab.read_text()
     assert '\n25,55 0-23 * * * ' in chosen
-    assert phone.run('--install').returncode == 0
-    assert phone.crontab.read_text() == chosen
+    # A timer that is already right is neither written nor saved again.
+    saved = sorted(phone.daily.glob('crontab.before-*'))
+    phone.crontab.chmod(0o400)
+    proc = phone.run('--install')
+    assert proc.returncode == 0 and 'previous crontab saved' not in proc.out, proc.out
+    assert phone.crontab.read_text() == chosen and sorted(phone.daily.glob('crontab.before-*')) == saved
 
 
 @pytest.mark.parametrize('schedule', ['17 3 * * 0', '17 3,15 * * *', '17 */6 * * *'])

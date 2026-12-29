@@ -309,7 +309,7 @@ def test_install_makes_the_commands_schedules_the_day_and_doctor_agrees(node):
 
     proc = node.rf('install')
     assert proc.returncode == 0, proc.out
-    for cmd in ('rf', 'rf-sync', 'rf-attest', 'rf-daily'):
+    for cmd in ('rf', 'rf-all', 'rf-sync', 'rf-attest', 'rf-daily'):
         link = node.prefix / 'bin' / cmd
         assert link.is_symlink() and Path(os.readlink(link)).parent == node.repo / 'termux', cmd
     assert '# RightsFrames-Termux rf-daily' in node.crontab.read_text()
