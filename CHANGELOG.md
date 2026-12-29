@@ -4,6 +4,17 @@ All notable changes to this project. Versions follow semantic versioning;
 every release is an annotated tag built, reproduced and attested by
 `.github/workflows/provenance-gate.yml`.
 
+## Unreleased
+
+### Fixed
+- **A check that GitHub stopped at its time limit no longer ends the release command**
+  (`scripts/cut_release.sh`). On the day of v0.8.0 two checks ran out of time on slow downloads,
+  and the command stopped although nothing was wrong. Now it asks GitHub for one more try, says
+  so, and goes on waiting. A check that failed still stops it, and so does a second time-out.
+- **The checks inside Termux download from Termux's own server first**
+  (`.github/scripts/termux.sh`), and from a mirror only when that server fails. Until now a mirror
+  was picked at random, and some of them were far too slow for GitHub's time limit.
+
 ## v0.8.0
 
 The validation release. It adds no large feature to the product. What v0.7.0 already claims is

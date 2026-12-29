@@ -4,8 +4,8 @@
 # 1. The checks. It stops, with nothing tagged, unless no tracked file is edited, main is checked
 #    out and equal to origin/main, docs/releases/v0.8.0.md and a "## v0.8.0" in CHANGELOG.md are
 #    there, and every GitHub check on the commit has finished without failing; it waits for those
-#    that have not finished. One exception, which it names: a job that GitHub gave up on because
-#    it had no Mac to give.
+#    that have not finished. Two exceptions, which it names: a job that GitHub gave up on because
+#    it had no Mac to give, and one that GitHub stopped at its time limit, which gets one more try.
 # 2. The tag, annotated, on that commit, and signed when git has a signing key configured
 #    (user.signingkey); if signing then fails, nothing is tagged. It is all this script pushes.
 #    It starts .github/workflows/provenance-gate.yml, which builds, reproduces, attests and
@@ -56,11 +56,37 @@ no_mac() {
     and ((.runner_name // "") == "") and ((.steps // []) | length == 0)')" && [ "$answer" = true ]
 }
 
+# Did GitHub stop this job at its time limit? A download that crawled says nothing about the commit.
+out_of_time() {
+  local answer
+  answer="$(api "check-runs/$1/annotations" \
+    --jq 'any(.[]; .message | startswith("The job has exceeded the maximum execution time"))')" && [ "$answer" = true ]
+}
+
+# Asks GitHub to run what did not finish in job $1's workflow once more. GitHub does that only when
+# the whole workflow is over ($runs holds those that go on). Fails if this was that second try.
+again() {
+  local job run try
+  job="$(api "actions/jobs/$1" --jq '[.run_id, .run_attempt] | @tsv')" || return 1
+  IFS=$'\t' read -r run try <<< "$job"
+  [ "$try" = 1 ] || return 1
+  if grep -qx "$run" <<< "$runs"; then return 0; fi
+  if [[ "$AGAIN " != *" $run "* ]]; then
+    api "actions/runs/$run/rerun-failed-jobs" -X POST --silent || return 1
+    AGAIN+=" $run"
+  fi
+  if [[ "$AGAIN " != *" $1 "* ]]; then
+    AGAIN+=" $1"
+    say "GitHub stopped \"$2\" at its time limit, so it gets one more try"
+  fi
+}
+AGAIN=''
+
 # Waits until every workflow and check of commit $1 has finished, and stops if one has failed.
 checks() {
-  local look runs rows id result name open failed without count waited=0
+  local look runs rows id result name open failed without late n count waited=0
   for ((look = 1; ; look++)); do
-    open=0 count=0 failed='' without=''
+    open=0 count=0 failed='' without='' late=()
     # A job that needs another one shows up only once that one is done, so the workflows count too.
     if runs="$(api "actions/runs?head_sha=$1&per_page=100" --jq '.workflow_runs[] | select(.status != "completed") | .id')" &&
       rows="$(api "commits/$1/check-runs?per_page=100" --paginate \
@@ -74,11 +100,20 @@ checks() {
           *)
             if [ "$result" = cancelled ] && no_mac "$id"; then
               without+="${without:+, }$name"
+            elif [ "$result" = cancelled ] && out_of_time "$id"; then
+              late+=("$id" "$name")
             else
               failed+=$'\n'"  $name: $result"
             fi ;;
         esac
       done <<< "$rows"
+      for ((n = 0; n < ${#late[@]}; n += 2)); do
+        if [ -z "$failed" ] && again "${late[n]}" "${late[n + 1]}"; then
+          open=$((open + 1))
+        else
+          failed+=$'\n'"  ${late[n + 1]}: cancelled, out of time"
+        fi
+      done
       [ -z "$failed" ] || die "not every check on ${1:0:10} is green, so nothing was tagged:$failed"
       if [ "$count" -gt 0 ] && [ "$open" = 0 ] && [ -z "$runs" ]; then break; fi
     fi
