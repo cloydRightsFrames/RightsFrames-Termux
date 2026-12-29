@@ -26,13 +26,11 @@ fi
 
 set -euo pipefail
 
-export DEBIAN_FRONTEND=noninteractive
 packages() {
-  # Termux has no fixed versions, only current ones. Everything is brought up to date together,
-  # as pkg upgrade does on a phone: single new packages can miss a library that is still old.
-  apt-get update -q
-  apt-get -y -q -o Dpkg::Options::=--force-confnew dist-upgrade
-  apt-get -y -q -o Dpkg::Options::=--force-confnew install --no-install-recommends "$@"
+  # As on a new phone (docs/CONTINUITY.md), with what the packages recommend: compiling cffi and
+  # pydantic-core, which have no build for Android, takes the Clang that python-pip recommends.
+  pkg upgrade -y
+  pkg install -y git python python-cryptography rclone "$@"
 }
 checkout() {
   git -c advice.detachedHead=false clone -q /in/repo.bundle ~/RightsFrames-Termux
@@ -42,9 +40,7 @@ checkout() {
 
 case "${1:-}" in
   suite)
-    # Rust and Clang because pydantic-core has no package for Android: pip compiles it, as on a phone.
-    packages python python-cryptography git openssh rclone util-linux procps cronie termux-services dash \
-      nodejs-lts rust binutils clang make
+    packages openssh util-linux procps cronie termux-services dash nodejs-lts rust
     checkout
     python -m venv --system-site-packages ~/venv
     ~/venv/bin/python -m pip install --disable-pip-version-check --require-hashes \
@@ -53,7 +49,7 @@ case "${1:-}" in
     ~/venv/bin/python tests/run_all.py
     ;;
   make | check)
-    packages python python-cryptography git
+    packages
     checkout
     python tests/evidence_exchange.py "$1" "$2"
     ;;

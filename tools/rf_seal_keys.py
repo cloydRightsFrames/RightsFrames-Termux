@@ -31,13 +31,12 @@ keys; keep an offline copy.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -45,6 +44,7 @@ sys.path.insert(0, str(ROOT))
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 
 from core import rf_keys, rf_keyseal  # noqa: E402
+from core.rf_filelock import exclusive_file_lock  # noqa: E402
 
 KEYS = tuple((role, *rf_keys.KEY_FILES[role]) for role in ('ed25519', 'mldsa65', 'mldsa87', 'slhdsa')) \
     + (('checkpoint', 'checkpoint_key.pem', 'checkpoint_key.pub.pem'),)
@@ -58,31 +58,6 @@ class SealError(Exception):
 
 def _public_raw(key: Any) -> bytes:
     return key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-
-
-@contextlib.contextmanager
-def _anchor_lock(data_dir: Path) -> Iterator[None]:
-    lock_path = data_dir / 'anchors.lock'
-    with lock_path.open('a+b') as handle:
-        if os.name == 'nt':
-            import msvcrt
-            if handle.seek(0, os.SEEK_END) == 0:
-                handle.write(b'\x00')
-                handle.flush()
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-            try:
-                yield
-            finally:
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _atomic_replace(path: Path, data: bytes) -> None:
@@ -178,7 +153,7 @@ def seal_keys(data_dir: Path, new_passphrase: bytes, old_passphrase: bytes | Non
         raise SealError(f'no private signing keys found in {data_dir}')
     if not plan:
         return roles
-    with _anchor_lock(data_dir):
+    with exclusive_file_lock(data_dir / 'anchors.lock'):  # no anchor is written meanwhile
         for path, sealed in plan:
             _atomic_replace(path, sealed)
     return roles

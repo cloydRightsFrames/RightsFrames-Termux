@@ -22,6 +22,13 @@ ROOT = Path(__file__).resolve().parents[1]
 NO_TESTS = 5  # pytest's exit code when a whole file is skipped before its tests are collected
 
 
+def processors() -> int:
+    try:
+        return len(os.sched_getaffinity(0))  # what this process may use; Linux and Android
+    except AttributeError:
+        return os.cpu_count() or 2
+
+
 def run(path: Path) -> tuple[Path, int, str, float]:
     begun = time.monotonic()
     done = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-rs', '-p', 'no:cacheprovider', str(path)], cwd=ROOT,
@@ -32,7 +39,7 @@ def run(path: Path) -> tuple[Path, int, str, float]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('files', nargs='*', type=Path, help='test files (default: every tests/test_*.py)')
-    parser.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 2, help='files at a time (default: one per processor)')
+    parser.add_argument('-j', '--jobs', type=int, default=processors(), help='files at a time (default: one per processor)')
     args = parser.parse_args(argv)
     # The largest first: a long one that starts last would keep the others waiting.
     files = sorted(args.files or (ROOT / 'tests').glob('test_*.py'), key=lambda path: path.stat().st_size, reverse=True)
