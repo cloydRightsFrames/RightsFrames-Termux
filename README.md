@@ -17,6 +17,11 @@ once an anchor hash is held outside the operator's infrastructure. Each day's
 anchor is also time-stamped by independent RFC 3161 authorities (DigiCert,
 Sectigo), so its date does not rest on the operator's clock.
 
+**Status:** a serious, technically ambitious, early-stage security product. It is not yet an
+independently audited enterprise security platform. [What is proven, and what is
+not](docs/VALIDATION.md) takes its 27 claims one by one: what each rests on today, how anyone
+can repeat the checks, and what is still open.
+
 ## Prove It Yourself (one command)
 
     python -m pip install --require-hashes -r core/requirements.txt
@@ -128,11 +133,20 @@ A smaller first step is a USD 150 security-architecture consultation at
 [rightsframes.online](https://rightsframes.online). To start either, email
 charlieloydrightsframes2027@gmail.com with "Pilot" in the subject.
 
-## AI-Assisted Development — Disclosure
+## Who Made This, and How
 
-This project was built through extensive AI-assisted development. Every
-security claim below was independently adversarially tested — not just
-described — with the test scripts included in this repo.
+The owner, Charlie Loyd, designed RightsFrames, directed its development, integrated its parts
+and verified the results, and runs the node behind the live record.
+
+- **AI-assisted development.** A large share of the code was written by AI tools under that
+  direction: Claude Code, and GitHub Copilot Autofix for small fixes to scanner findings.
+  OpenAI's Codex reviewed changes. [docs/IP-OWNERSHIP.md](docs/IP-OWNERSHIP.md) counts the
+  commits that name one, and says what this means for the rights in the code.
+- **Other people.** Two reviewers approve every change to `main`. The software stands on the
+  packages in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), on open IETF and C2SP formats,
+  and on the programs, libraries and test vectors of others that it is tested against.
+- **Who tested it.** This project tested its claims itself, wherever possible against something
+  that others wrote. Nobody independent has audited it yet.
 
 ## How It Works
 
@@ -234,8 +248,9 @@ on suite v5, `RF_MLDSA65_SIGNER_COMMAND`) to a command that signs with it. The n
 keeps only the public key, and it verifies every signature the device returns before
 writing it. For ML-DSA it also sends the FIPS 204 external mu, for devices that sign
 one. Protocol and limits:
-[docs/EXTERNAL-SIGNERS.md](docs/EXTERNAL-SIGNERS.md). It has not been tested
-against a real device yet.
+[docs/EXTERNAL-SIGNERS.md](docs/EXTERNAL-SIGNERS.md). Every change is tested with a PKCS#11
+token in software (SoftHSM2, for the Ed25519 key); no hardware security module and no cloud key
+service has been tried yet.
 
 ## Signing Keys Sealed at Rest
 
@@ -266,27 +281,36 @@ user with a read-only root filesystem, no Linux capabilities and
 `no-new-privileges`; the ledger and keys live in the `rf_data` volume. The
 image applies Debian security updates at build time and ships without pip.
 
-Supported Python versions: 3.12 to 3.15 (tested in CI on Linux, plus 3.12 on
-Windows and macOS). The container image runs on 3.15.
+Supported Python versions: 3.12 to 3.15 on Linux, 3.12 on Windows and macOS, and the
+current Python of Termux on ARM64 (3.14), all tested in CI. The container image runs on 3.15.
 
 ## Engineering Assurance
 
 Every change to `main` needs two approvals (the last push approved by
-someone other than its author) and these checks, all enforced in CI:
+someone other than its author) and 17 checks that GitHub enforces: the test suite on
+Linux and Windows, the PKCS#11 signer, CodeQL and Semgrep, the scans of dependencies,
+container files and secrets, the supply-chain policy, the contributor register, and
+manifests of the source that must be the same on Linux and Windows. The other checks below
+run on every change as well, without blocking the merge; `scripts/cut_release.sh` refuses to
+tag a release while one of them has failed.
 
 | Control | Where |
 |---|---|
-| Full test suite on Linux and Windows (Python 3.12), plus Python 3.13, 3.14 and 3.15 on Linux and 3.12 on macOS | `verify.yml` |
+| Full test suite on Linux and Windows (Python 3.12), plus Python 3.13, 3.14 and 3.15 on Linux, 3.12 on macOS, and inside Termux on ARM64; on Windows without the tests of the phone's shell scripts | `verify.yml`, `validation.yml` |
+| RightsFrames against what others wrote: two witness programs, rclone with two storage servers, other implementations of COSE, Merkle trees and signatures, and NIST's test vectors for SLH-DSA | `validation.yml`, `tests/outside/` |
+| Evidence made by a node on Linux, Windows, macOS and Termux, checked and continued on each of the others, and the newest release checked on all four | `validation.yml`, `tests/evidence_exchange.py` |
 | Lint gate for correctness (pyflakes rules, syntax errors) | `verify.yml`, `ruff.toml` |
 | CodeQL, Semgrep, OWASP Dependency-Check, pip-audit of every lock file (runtime, tests, CI tools), Trivy filesystem scan, TruffleHog and GitGuardian secret scanning | `codeql-advanced.yml` |
 | Container built as documented, run read-only, non-root, with no Linux capabilities, auth and restart durability tested, image scanned by Trivy | `container.yml` |
 | Supply-chain policy as code: every action pinned to a commit SHA, every `pip install` hash-locked, least-privilege `permissions`, a timeout on every job, no `pull_request_target`, release controls present | `tools/verify_supply_chain_policy.py` |
-| Release: annotated tag, two independent builds that must match byte for byte, SLSA Build L3 provenance, a reproducible CycloneDX SBOM attested to the release artifact, and an hourly re-verification of the latest release | `provenance-gate.yml`, `continuous-release-integrity.yml` |
-| Coverage-guided fuzzing (Atheris / libFuzzer) of the verifier's bundle, receipt and consistency-proof parsers, of the RFC 3161 time-stamp token verifier (DER-structure-aware, seeded with real DigiCert, Sectigo, GlobalSign and SSL.com tokens) and of the OCSP responses and CRLs it accepts as revocation evidence, and of the two Merkle implementations against each other: two minutes per target on every change, fifteen each week | `fuzz.yml`, `fuzz/` |
+| Release: annotated tag, two independent builds that must match byte for byte, SLSA provenance from the workflow that publishes and from the separate one that builds (Build Level 3), and a reproducible CycloneDX SBOM attested to the release artifact; the newest release is verified again several times a day | `provenance-gate.yml`, `slsa-build-l3.yml`, `continuous-release-integrity.yml` |
+| Coverage-guided fuzzing (Atheris / libFuzzer) of the verifier's bundle, receipt and consistency-proof parsers, of the RFC 3161 time-stamp token verifier (DER-structure-aware, seeded with real DigiCert, Sectigo, GlobalSign and SSL.com tokens) and of the OCSP responses and CRLs it accepts as revocation evidence, of the two Merkle implementations against each other, and of the reference witness: two minutes per target on every change, fifteen each week | `fuzz.yml`, `fuzz/` |
 | OpenSSF Scorecard published weekly | `scorecard.yml` |
 
-Every dependency, including the CI tools, is installed from a hash-locked
-file, and Dependabot waits 7 days after a release before proposing it.
+Every Python package, including the CI tools, is installed from a hash-locked
+file, and Dependabot waits 7 days after a release before proposing it. The Go modules and
+programs used in tests are fixed to a version and a hash as well. Packages of Debian, Ubuntu
+and Termux come from their distributions, at the version current that day.
 
 Run the local enterprise gate from a clean checkout with Bash, Git and Python.
 
@@ -302,11 +326,12 @@ release attestations run separately in CI.
 
     git clone https://github.com/cloydRightsFrames/RightsFrames-Termux.git
     cd RightsFrames-Termux
-    bash tools/verify_release_external.sh v0.7.0
+    bash tools/verify_release_external.sh v0.8.0
 
-It checks the checksums, the tag, an exact rebuild from public source, the
-SLSA provenance, and (from v0.3.0) that the published SBOM lists exactly
-the hash-locked runtime dependencies and is the one signed for the release.
+It checks what GitHub attested when it published the release, the checksums, the tag, an
+exact rebuild from public source, both SLSA provenance attestations, and (from v0.3.0) that
+the published SBOM lists exactly the hash-locked runtime dependencies and is the one signed
+for the release. It runs on Linux, macOS, Termux and Windows.
 See [docs/EXTERNAL-VERIFICATION.md](docs/EXTERNAL-VERIFICATION.md).
 
 ## What's Intentionally Not Here
@@ -645,6 +670,9 @@ limited to Contents read and write on this repository for the phone's pushes, no
 administrator's login, which can delete the ruleset first.
 
 ## Honest Limitations
+
+[docs/VALIDATION.md](docs/VALIDATION.md#what-is-still-open) lists what has not been shown
+yet, and how large a record can get. What the design itself does not do:
 
 This proves the ledger's integrity, not the security of whatever system
 writes to it. Local anchoring resists a database-only attacker. An attacker

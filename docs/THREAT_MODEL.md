@@ -3,7 +3,8 @@
 This page is the short version. The full model, with every check and its limits, is
 [EVALUATION.md](EVALUATION.md) ("Security model" and "Known limitations");
 [INDEPENDENT-REVIEW-SCOPE.md](INDEPENDENT-REVIEW-SCOPE.md) lists the claims an
-independent review must confirm or refute, and
+independent review must confirm or refute, with the attacker each is made against,
+[VALIDATION.md](VALIDATION.md) what each claim rests on today, and
 [CRYPTOGRAPHY-INVENTORY.md](CRYPTOGRAPHY-INVENTORY.md) the algorithms.
 
 ```mermaid
@@ -45,6 +46,9 @@ flowchart LR
   records were not altered afterwards, nothing more.
 - A thief holding the current keys can sign anchors until a key rotation; pins held
   elsewhere decide which fork is genuine.
+- **The loss of an anchor that is public but in no backup.** Nobody can continue such a
+  record. The node backs up right after each anchor, which leaves minutes, or as long as no
+  backup target can be reached.
 - RFC 3161 time-stamps and Ed25519 witness cosignatures are classical signatures.
 - Witnesses are supported but not yet cosigning the live record, and no independent
   security review has been done yet.

@@ -2,7 +2,8 @@
 
 This page is for reviewers, auditors, and prospective adopters. It states what
 RightsFrames claims, how to check each claim yourself, and what it does not
-claim.
+claim. What each claim rests on today, and what is still open, is in
+[VALIDATION.md](VALIDATION.md).
 
 ## What it is
 
@@ -31,6 +32,8 @@ third party can verify offline, without trusting the operator.
 | Daily record check | `.github/workflows/record-check.yml` | Runs the live record check every day on GitHub's machines and fails when the record breaks, is rewritten or goes stale |
 | Fuzz targets | `fuzz/`, `.github/workflows/fuzz.yml` | Atheris / libFuzzer runs of the verifier's parsers, of the time-stamp verifier and the OCSP/CRL revocation evidence it checks, of both Merkle implementations, and of the reference witness with the checkpoint verifier |
 | Release provenance | `.github/workflows/slsa-build-l3.yml`, `tools/verify_release_external.sh` | Reproducible release tarball with SLSA provenance |
+| Daily run, backups, recovery | `termux/rf-daily.sh`, `termux/rf-backup.sh`, `termux/rf-kit.sh`, `tools/rf-kit.ps1` | Anchor, publish and back up the day; prove and restore a backup; keep the next-key kit off the phone ([CONTINUITY.md](CONTINUITY.md)) |
+| Validation | `.github/workflows/validation.yml`, `tests/outside/`, `tests/evidence_exchange.py` | RightsFrames against other projects' programs, libraries and test vectors, and evidence exchanged between Linux, Windows, macOS and Termux |
 
 ## Security model
 
@@ -104,7 +107,7 @@ Strict flags for auditors:
 
 ## How to check the claims
 
-1. **One-command tamper demo** (a few seconds):
+1. **One-command tamper demo** (under a minute):
 
        python -m pip install --require-hashes -r core/requirements.txt
        python tools/rf_demo.py
@@ -153,9 +156,13 @@ Strict flags for auditors:
 3. **Full test suite**:
 
        python -m pip install --require-hashes -r core/requirements.txt -r core/requirements-test.txt
-       python -m pytest -q
+       python tests/run_all.py
 
-   CI runs the same suite on Ubuntu and Windows (`.github/workflows/verify.yml`).
+   `tests/run_all.py` runs the files side by side in a few minutes, and lists at the end which
+   tests were skipped, and why; `python -m pytest -q` runs the same tests one after the other.
+   CI runs them on Ubuntu, Windows and macOS (`.github/workflows/verify.yml`) and inside Termux
+   (`.github/workflows/validation.yml`). In a fork, **Actions**, **Validation**, **Run workflow**
+   repeats what needs other people's programs or several systems.
 
 4. **Coverage**:
 
@@ -173,15 +180,17 @@ Strict flags for auditors:
    verifier (about 900), SLH-DSA (about 650) and COSE Receipts (about 450). Each can be
    re-implemented independently.
    `tests/test_rf_timestamp.py` cross-checks the time-stamp verifier against
-   `openssl ts -verify` on real tokens, and `tests/test_witness.py` checks the
-   checkpoint code against vectors written with the Go reference implementations.
+   `openssl ts -verify` on real tokens, `tests/test_witness.py` checks the checkpoint code
+   against vectors written with the Go reference implementations, and
+   `tests/test_outside_receipts.py` has the anchors' signatures and the COSE receipts checked
+   by Go libraries that others wrote.
 
 ## Known limitations
 
-- **No third-party security audit yet.** The claims above are tested by the
-  author's adversarial tests and the demo, not by an independent reviewer.
-  [INDEPENDENT-REVIEW-SCOPE.md](INDEPENDENT-REVIEW-SCOPE.md) defines the review
-  that would change this, with the nineteen claims it must confirm or refute.
+- **No third-party security audit yet.** The claims above are tested by the author's
+  adversarial tests and the demo, some of them against programs and libraries of others, but
+  not by an independent reviewer. [INDEPENDENT-REVIEW-SCOPE.md](INDEPENDENT-REVIEW-SCOPE.md)
+  defines the review that would change this, with the 27 claims it must confirm or refute.
 - **Key custody.** The operator's private keys (Ed25519 with ML-DSA-65, or
   Ed25519 with ML-DSA-87 and SLH-DSA) live on the operator's host, sealed at rest
   when a passphrase is configured. An attacker with all of them (and, if sealed,
@@ -256,13 +265,14 @@ Strict flags for auditors:
 - **COSE Receipts, but no SCITT service.** Inclusion and consistency proofs can be
   exported as COSE Receipts (RFC 9942) and checked with `verifier/rf_cose.py`; the
   format is in [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md#cose-receipts-rfc-9942).
-  They have been checked only with this project's own code, not against another
-  implementation. RightsFrames is not a SCITT (RFC 9943) transparency service, and
-  evidence bundles use the project's own JSON format.
+  Other implementations of COSE, CBOR, Merkle trees and the signatures accept them, and refuse
+  them with any single byte changed (`tests/test_outside_receipts.py`). RightsFrames is not a
+  SCITT (RFC 9943) transparency service, and evidence bundles use the project's own JSON format.
 - **Witnesses are supported, not yet in place.** Checkpoints of the anchor log
   follow the C2SP formats, so independent witnesses can cosign them, and a party
   relying on a witness sees the same history as everyone else relying on it
-  ([WITNESSING.md](WITNESSING.md)). Until witnesses cosign the live record, showing
+  ([WITNESSING.md](WITNESSING.md)). The two programs that public witnesses run cosign a node's
+  log in the tests, and refuse a rewritten one. Until witnesses cosign the live record, showing
   different histories to different pin holders is detected only when they compare
   pins. The public witness network is experimental, and witnesses can collude:
   choose independent ones.
@@ -270,6 +280,11 @@ Strict flags for auditors:
   2026-12-04, so the authorities vouch for few days yet. Only time adds more. The
   daily record check fails within a day when the node stops publishing or
   time-stamping, so a gap is noticed rather than found later.
+- **Size.** A bundle holds at most about 600,000 ordinary entries, and the daily check keeps the
+  whole ledger in memory, about 2 GB for a million of them. Receipts and consistency proofs stay
+  small ([VALIDATION.md](VALIDATION.md#how-large-a-record-can-get)).
+- **One loss ends a record.** An anchor that is public but in no backup cannot be continued,
+  only forked. The node backs up right after each anchor.
 - **Solo maintainer.** Response times reflect a one-person project
   (see [SECURITY.md](../SECURITY.md)). [CONTINUITY.md](CONTINUITY.md) says what keeps
   working without the maintainer and what a buyer should keep in advance.

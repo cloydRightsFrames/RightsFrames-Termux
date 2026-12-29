@@ -303,7 +303,8 @@ def test_an_honest_record_verifies_and_the_report_says_what_was_checked(buyer, g
     assert record['key_id'].startswith('ed25519:') and record['pq_key_id'].startswith('mldsa65:')
     assert record['ledger_entries_end'] > record['ledger_entries_start']
     demo = report['demo']
-    assert demo['passed'] and demo['attacks'] > 0 and demo['attacks_rejected'] == demo['attacks']
+    # Not among the forgeries: four honest files, and a rewritten history that no pin is there to refute.
+    assert demo['passed'] and demo['attacks_rejected'] == demo['attacks'] == demo['total'] - 5
     assert report['next_check'] == f'python tools/rf_buyer_check.py --since {github.tip()}'
     assert report['caveats'] and report['pq_only'] is False
     assert record['signature_suites'] == [{'first_anchor': 1, 'last_anchor': 5, 'suite': 'Ed25519 + ML-DSA-65'}]

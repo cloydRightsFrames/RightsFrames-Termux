@@ -14,34 +14,47 @@ Determine whether an attacker with the capabilities in section 4 can make tamper
 truncated, reordered or forged ledger history pass verification by the independent
 verifier, `verifier/rf_verify.py`, at a trust level it should not reach; take over
 the record through key rotation; or show two parties two histories that the witnesses
-they rely on both cosign.
+they rely on both cosign. And determine whether the product around the record keeps what it
+promises: that a backup restores, that a lost or stolen phone ends neither the record nor
+its owner's control of it, and that what is released is what is in the repository.
 
-The review is of the **ledger, the verifier and the record's checks**, not of
-deployments, hosting, or the Android/Termux node.
+The review can be split in three phases (section 8). Phases 1 and 2 are of the **ledger,
+the verifier and the record's checks**. Phase 3 is of the **node, its backups and recovery,
+the API and the releases**: the rest of the product. What each claim rests on today is in
+[VALIDATION.md](VALIDATION.md).
 
 ## 2. In scope
 
-About 13,000 lines of Python, pinned to one commit of
-`github.com/cloydRightsFrames/RightsFrames-Termux` named in the engagement letter. The
-review can be split in two phases (section 8): phase 1 is claims 1 to 13, phase 2
-claims 14 to 19.
+About 26,000 lines, pinned to one commit of
+`github.com/cloydRightsFrames/RightsFrames-Termux` named in the engagement letter: Python,
+and in phase 3 also Bash, PowerShell, JavaScript and GitHub Actions workflows. Phase 1 is
+claims 1 to 13, phase 2 claims 14 to 19, phase 3 claims 20 to 27.
 
 | Component | Path | Lines | Review focus | Phase |
 |---|---|---|---|---|
 | Independent verifier | `verifier/rf_verify.py` | ~1,900 | Every check; fail-closed behaviour; parser strictness; trust-level logic | 1 |
 | Time-stamp verifier | `verifier/rf_timestamp.py`, `verifier/tsa-roots.pem` | ~1,040 | DER strictness, CMS signed-attribute handling, RFC 3161 section 2.3 certificate rules, chain building to pinned roots, OCSP responses and CRLs as revocation evidence | 1 |
-| Ledger core | `core/rf_core.py` | ~2,250 | Entry hashing, anchor creation and verification, downgrade rules, snapshot use, crash consistency, key loading | 1 |
+| Ledger core | `core/rf_core.py`, `core/rf_filelock.py` | ~2,300 | Entry hashing, anchor creation and verification, downgrade rules, snapshot use, crash consistency, key loading | 1 |
 | Merkle tree, consistency proofs | `core/rf_merkle.py`, `core/rf_consistency.py` | ~460 | RFC 9162 conformance (tree head, inclusion and consistency paths) | 1 |
 | Inclusion receipts | `core/rf_receipt.py`, `tools/rf_export_receipt.py` | ~280 | That a receipt proves exactly what the verifier reports | 1 |
 | COSE Receipts (RFC 9942) | `verifier/rf_cose.py`, `core/rf_cose.py`, `tools/rf_cose_roots.py` | ~880 | Deterministic CBOR strictness; that a receipt proves exactly what it claims (root, tree size, leaf, anchor); root signatures only for verified anchors of the current key period | 1 |
 | Sealed keys | `core/rf_keyseal.py` | ~300 | KDF and AEAD use, header binding, parameter bounds, failure modes | 1 |
-| Exporter | `tools/rf_export_evidence.py` | ~270 | Snapshot ordering of anchors versus ledger; the witnessed checkpoint it adds | 1 |
+| Exporter | `tools/rf_export_evidence.py` | ~290 | Snapshot ordering of anchors versus ledger; the witnessed checkpoint it adds | 1 |
 | Auth store (secondary) | `core/rf_auth.py` | ~310 | Token hashing, transaction atomicity of credential changes and audit entries | 1 |
 | Key rotation | `core/rf_rotation.py`, `tools/rf_rotate_keys.py` | ~730 | Next-key commitments, planned and recovery rotations, replacements of a lost kit and their waiting period, key epochs in the verifier | 2 |
 | External signers | `core/rf_signer.py`, `tools/rf_pkcs11_signer.py` | ~490 | That the node writes nothing a device signed until it has verified the signature; the signer protocol | 2 |
 | Witnessing | `core/rf_checkpoint.py`, `verifier/rf_witness.py` | ~1,730 | C2SP signed notes, checkpoints and cosignatures; the reference witness's state and its consistency checks; the checkpoint verifier | 2 |
 | Published-record check | `tools/rf_buyer_check.py` | ~1,540 | History, pins, proofs, time-stamps, witness checkpoints, lost-kit replacements and freshness of the `rf-node-pins` branch; the quantum posture and `--pq-only` | 2 |
 | Signature suite v6 | `verifier/rf_slhdsa.py`, `core/rf_keys.py` | ~910 | SLH-DSA (FIPS 205) against the standard and NIST's vectors; key roles, files and ids of both suites; the suite transition rules in the verifier | 2 |
+| Daily run | `termux/rf-daily.sh`, `tools/rf_pin_proofs.py`, `tools/rf_pin_anchor.py`, `tools/rf_timestamp_anchor.py` | ~1,950 | What makes a run stop; that it only ever adds to the published record; runs that break off, and catching up | 3 |
+| Backups and recovery | `termux/rf-backup.sh` | ~540 | The sealed archive; what counts as proven; restoring an archive that is hostile, changed or old | 3 |
+| Kit custody | `termux/rf-kit.sh`, `tools/rf-kit.ps1` | ~1,680 | That no kit and no passphrase is lost, or left behind, between the phone, the PC and Google Drive | 3 |
+| Recorded runs | `tools/rf_oversight.py`, `termux/rf-oversight.sh` | ~710 | What a command can do to the record of its own run | 3 |
+| Node command, updates, upkeep | `termux/rf.sh`, `termux/rf-all.sh`, `termux/rf-sync.sh`, `termux/rf-attest.sh`, `termux/rf-reclaim.sh`, `termux/rf-pinnacle.sh` | ~5,070 | Updates from the pinned origin only, and forward only; nothing deleted that cannot be rebuilt; no secret on the screen, in a log or in a commit | 3 |
+| HTTP API | `core/app.py`, `core/rf_api_v1.py` | ~650 | Authentication, scopes, limits, idempotency | 3 |
+| Agent gate | `core/rf_agent_gate.py`, `core/rf_agent_service.py`, `core/rf_agent_sdk.py`, `tools/rf_agent_sign.py` | ~420 | That one grant allows one recording of exactly one event | 3 |
+| Releases | `.github/workflows/provenance-gate.yml`, `.github/workflows/slsa-build-l3.yml`, `scripts/cut_release.sh`, `tools/verify_release_external.sh`, `tools/rf_release_sbom.py`, `tools/verify_supply_chain_policy.py` | ~1,540 | That a release is the tagged source and nothing else, and that a buyer can tell | 3 |
+| Website | `site/worker.mjs` | ~80 | That it serves this repository's pages and nothing else | 3 |
 
 Formats: [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md) (`rf.evidence.v1/v2/v3/v4`,
 `rf.anchor.v2/v3/v4/v5/v6`, `rf.receipt.v1`, `rf.consistency.v1`), the external signer
@@ -145,6 +158,39 @@ Each claim is falsifiable. A finding is any input that violates one.
     must be v6; after a v3 to v5 anchor, the first v6 anchor must be a key rotation
     signed by the keys in force. `verifier/rf_slhdsa.py` accepts exactly the
     signatures FIPS 205 accepts for its public key, message and context.
+20. **Daily run.** `rf-daily` signs an anchor only when the ledger verifies against every
+    pin, and publishes only when the pins on GitHub are, byte for byte, the beginning of the
+    phone's. It only adds to the `rf-node-pins` branch and never forces a push. A run that
+    broke off or was slept through is made up for later, an anchor that could not be pushed
+    goes out with the next run, and a run whose anchor is not on GitHub does not end with
+    exit code 0.
+21. **Backups.** A backup is recorded as proven for a target only after the archive was
+    unpacked, every key in it opened and its ledger accepted by the independent verifier
+    against the public pins, and after the copy read back from that target was the same,
+    byte for byte. Older copies go only after that. Without the passphrase an archive shows
+    no more than its date, size and KDF parameters and the number of its newest anchor. The
+    passphrase is never in it.
+22. **Recovery.** `rf backup restore` puts nothing in place from an archive that was changed,
+    does not open or does not verify, and overwrites nothing. With the newest backup, the
+    passphrase and a login to GitHub, another device goes on with the same record. A restored
+    ledger that is behind the public pins is not anchored, so it cannot fork the record. With
+    the next-key kit, the owner's rotation shuts out whoever holds the lost phone.
+23. **Kit custody.** The phone deletes a next-key kit only when the PC has sent back the
+    SHA-256 of every file it holds and they all match. A kit leaves the phone only sealed,
+    and only if it is the one the record commits to.
+24. **Recorded runs.** Within the limits README.md states, a run that `rf oversight run`
+    records cannot be taken out of the record, given another end than its own, or have its
+    log changed, without `rf oversight verify` or the next anchor failing.
+25. **API and agent gate.** Without a credential of the needed scope, no request reads or
+    writes the ledger through `/v1`. A grant is accepted once, before it expires, and only
+    for the agent, action, resource and event it names, under the policy it was signed for
+    and unless it was revoked, whatever the number of requests at the same moment.
+26. **Releases.** The tarball of a release is, byte for byte, what `git archive` makes of the
+    tagged commit of `main`, and `tools/verify_release_external.sh` fails for any other, for
+    a changed checksum, tag or SBOM, and for an attestation of another workflow.
+27. **The same everywhere.** Evidence made on Linux, Windows, macOS or Termux verifies with
+    the same result on each of the others, and a node's data directory moved from one to
+    another goes on with the same record.
 
 ## 4. Attacker model
 
@@ -167,7 +213,12 @@ claim says otherwise:
   (claim 16);
 - send any request to a witness, and control the network between node and witnesses
   and every file of the `rf-node-pins` branch, but hold no witness key (claims 17
-  and 18).
+  and 18);
+- read, change, withhold and replace every file on a backup target (claims 21 and 22),
+  and hold the lost phone itself, unlocked, but not the next-key kit (claim 22);
+- choose the command that `rf oversight` records, which runs as the same user (claim 24);
+- send any request to the API, and any number at once (claim 25);
+- change any file of a release on the way to the buyer (claim 26).
 
 Not assumed: compromise of the verifying party's machine, of Python, or of the
 `cryptography` package and its OpenSSL backend; side channels on the operator's host;
@@ -175,9 +226,13 @@ collusion of every witness a party relies on.
 
 ## 5. Out of scope
 
-- The Android/Termux node, `termux/`, nginx, Cloudflare, DreamHost and any website.
-- `enterprise/`, `integrations/`, the release workflows and supply-chain tooling
-  (covered separately by SLSA provenance and OpenSSF Scorecard).
+- Attacks on the maintainer's own phone, on api.rightsframes.online or on the live website.
+  A reviewer sets up a node of their own, on any phone with Termux or in Termux's official
+  container image (`.github/workflows/validation.yml` shows how).
+- Android, Termux, GitHub, Cloudflare, DreamHost, Google Drive, rclone and Tailscale
+  themselves.
+- Parts that neither the record nor the node uses: `enterprise/`, `integrations/`,
+  `provenance/`, `cli/verify.py` with the small modules it needs, and `core/rf_honeypot.py`.
 - PKCS#11 modules, HSMs and KMS services themselves, and the public witnesses'
   servers.
 - Truthfulness of what is logged: the ledger proves integrity, not accuracy.
@@ -187,7 +242,9 @@ collusion of every witness a party relies on.
 ## 6. What the reviewer receives
 
 - The pinned commit, and this document.
-- `python tools/rf_demo.py`: builds a ledger and mounts 17 attacks against the
+- [VALIDATION.md](VALIDATION.md): for every claim, what it rests on so far, and which test
+  to start from.
+- `python tools/rf_demo.py`: builds a ledger and mounts 16 attacks against the
   verifier in under a minute.
 - The test suite (`python -m pytest -q`), including the adversarial tests in
   `tests/test_post_quantum.py`, `tests/test_merkle_receipts.py`,
@@ -195,7 +252,13 @@ collusion of every witness a party relies on.
   `tests/test_key_rotation.py`, `tests/test_external_signer.py`,
   `tests/test_witness.py`, `tests/test_suite_v6.py` and `tests/test_rf_buyer_check.py`,
   the C2SP test vectors in `tests/data/c2sp/`, written with the Go reference
-  implementations, and NIST's SLH-DSA vectors in `tests/data/slh-dsa/`.
+  implementations, and NIST's SLH-DSA vectors in `tests/data/slh-dsa/`. For phase 3:
+  `tests/test_rf_daily.py`, `tests/test_rf_backup.py`, `tests/test_lost_phone.py`,
+  `tests/test_rf_kit.py`, `tests/test_rf_oversight.py`, `tests/test_api_v1.py` and
+  `tests/test_rf_agent_acceptance.py`.
+- `.github/workflows/validation.yml`, which a reviewer can start in a fork: other projects'
+  programs and libraries, NIST's vectors, the suite inside Termux, and evidence that goes
+  from one system to another.
 - Seven coverage-guided fuzz targets (`fuzz/`): the verifier's three document parsers,
   the time-stamp verifier, the OCSP responses and CRLs it accepts as revocation
   evidence, the two Merkle implementations against each other, and the reference
@@ -223,9 +286,11 @@ Setup:
 ## 8. Effort and reviewer profile
 
 The author's estimate is 8 to 12 reviewer-days for phase 1 (claims 1 to 13), 6 to 9
-for phase 2 (claims 14 to 19), and 1 to 2 days for the re-test; the reviewer should
-give their own estimate. Phase 1 alone covers what an auditor relies on for an
-evidence bundle without key rotations or a witnessed checkpoint. The reviewer should
+for phase 2 (claims 14 to 19), 12 to 18 for phase 3 (claims 20 to 27), and 1 to 2 days for
+the re-test; the reviewer should give their own estimate. Phase 1 alone covers what an
+auditor relies on for an evidence bundle without key rotations or a witnessed checkpoint.
+Phase 3 needs somebody at home in shell scripts and release pipelines rather than in
+cryptography, and can go to another reviewer. For phases 1 and 2 the reviewer should
 have prior published work on applied cryptography or transparency-log
 implementations (for example Certificate Transparency, Sigstore or C2SP witnesses).
 

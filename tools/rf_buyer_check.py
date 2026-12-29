@@ -131,7 +131,9 @@ KNOWN_KITS = re.compile(r'^(none|[1-9][0-9]{0,8}([ ,]+[1-9][0-9]{0,8})*)\Z')
 MAX_AGE_LIMIT = 100_000
 HEX64 = re.compile(r'^[0-9a-f]{64}\Z')
 GITHUB_URL = re.compile(r'github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/*\Z')
-ATTACK_FREE = 0  # rf_demo expectations with expected_exit 0 are honest inputs, not attacks
+# The exit code rf_demo expects of the verifier for a forgery. Honest evidence ends with 0, or with
+# 10 (internal_only) without a pin, as a rewritten history does that nobody compares with a pin.
+FORGERY_REJECTED = 1
 # Checks whose evidence rests on classical signatures alone (--pq-only does not count them).
 CLASSICAL_CHECKS = ('timestamps', 'witnesses')
 # What a hybrid anchor signature suite holds on against a quantum computer, which can
@@ -1104,7 +1106,7 @@ def check_demo(report: Report) -> dict[str, Any] | None:
         return None
     results = result.get('results', [])
     held = sum(1 for r in results if r.get('held'))
-    attacks = [r for r in results if r.get('expected_exit') != ATTACK_FREE]
+    attacks = [r for r in results if r.get('expected_exit') == FORGERY_REJECTED]
     rejected = sum(1 for r in attacks if r.get('held'))
     summary = (f'{held}/{len(results)} expectations held: {rejected}/{len(attacks)} tampering '
                f'attacks rejected, honest evidence accepted ({result.get("post_quantum")})')

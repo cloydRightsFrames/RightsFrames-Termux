@@ -61,6 +61,13 @@ ML-DSA-44 cosignatures are checked in these ways:
   - it refuses checkpoints with extension lines;
   - it requires the empty hash for an empty tree.
 
+**Against the programs that public witnesses run.** On every change,
+`tests/test_outside_witnesses.py` starts `litewitness` (filippo.io/torchwood) and `omniwitness`
+(transparency-dev/witness), which others wrote. They learn about the log from a list, as the
+public witnesses do, and cosign it with ML-DSA-44 and Ed25519; the independent verifier accepts
+the result; and both refuse the same node with a rewritten history. No witness cosigns the live
+record yet ([VALIDATION.md](VALIDATION.md#what-is-still-open)).
+
 ## Set it up on the node (Termux)
 
 1. Create the checkpoint key, sealed with the same passphrase as the anchor keys:
