@@ -137,10 +137,11 @@ battery_too_low() {
   NOTE="battery at $percent% and no charger: plug the phone in, then run rf-all again"
 }
 
-# The programs RightsFrames needs that no longer start, for want of a library.
+# The programs RightsFrames needs, and those a node's services run on, that no longer start
+# for want of a library.
 broken() {
   local program names=""
-  for program in git python3 gh curl rclone flock; do
+  for program in git python3 gh curl rclone flock nginx postgres redis-server cloudflared tailscale; do
     have "$program" || continue
     ! grep -q 'CANNOT LINK EXECUTABLE' < <(timeout 20 "$program" --version </dev/null 2>&1) || names+=" $program"
   done
@@ -162,7 +163,11 @@ packages() {
   plan="$(LC_ALL=C "${apt[@]}" -s dist-upgrade)" || { printf '%s\n' "$plan"; return 1; }
   printf '%s\n' "$plan"
   count="$(grep -c '^Inst ' <<<"$plan" || true)"
-  if ((count == 0 && whole)); then NOTE="all up to date"; return 0; fi
+  if ((count == 0 && whole)); then
+    # Without a network apt goes by the lists it has and calls that a success.
+    ! grep -q '^W: Failed to fetch' "$OUT" || return 1
+    NOTE="all up to date"; return 0
+  fi
   NOTE="$(refusal "$plan")"
   [[ -z $NOTE ]] || return 1
   ! battery_too_low || return 1
@@ -228,8 +233,8 @@ node() {
   if ((rc == 4)) && ! grep -qE '✖|\[FAIL\]|^  ▲ (sync|heal|anchor|check) ' "$OUT"; then rc=0; fi
   ((rc == 0)) || return "$rc"
   NOTE="$(sed -n -E 's/^ *(●|○) anchor +(not due: )?//p' "$OUT" | tail -n 1 | sed 's/ (--anchor forces one)$//')"
-  advice="$(sed -n -E 's/^    ▲ ([a-z]+\.[a-z._-]+) +/▲ \1: /p' "$OUT" | sed -E 's/^(.{150}).+/\1…/')"
-  NOTE+="${advice:+$'\n'$advice}"
+  advice="$(sed -n -E 's/^    ▲ ([a-z]+\.[a-z._-]+) .*/\1/p' "$OUT" | paste -sd, - | sed 's/,/, /g')"
+  NOTE+="${advice:+$'\n'▲ advice on $advice (rf-attest shows it)}"
 }
 
 health() {
@@ -313,7 +318,7 @@ step() {
 # What a step that failed printed about it: its failures and warnings, else its last lines.
 reasons() {
   local text
-  text="$(grep -E '✖|▲|fix:|^E: |\b(error|ERROR|fatal):|error processing|[a-z]Error:' "$OUT" || tail -n 6 -- "$OUT")"
+  text="$(grep -E '✖|▲|fix:|^[EW]: |\b(error|ERROR|fatal):|error processing|[a-z]Error:' "$OUT" || tail -n 6 -- "$OUT")"
   tail -n 6 <<<"$text" | sed -E 's/^ */      /; s/^(.{200}).+/\1…/'
 }
 

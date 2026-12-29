@@ -267,11 +267,13 @@ def test_a_low_battery_waits_for_the_charger(phone, percent, plugged, goes_on):
                                             'plug the phone in, then run rf-all again')
 
 
-def test_a_program_that_no_longer_starts_is_named(phone):
-    phone.stub(phone.bin / 'rclone', 'echo \'CANNOT LINK EXECUTABLE "rclone": library "libx.so.4" not found\' >&2; exit 1')
+def test_programs_that_no_longer_start_are_named(phone):
+    for name in ('rclone', 'cloudflared'):
+        phone.stub(phone.bin / name, f'echo \'CANNOT LINK EXECUTABLE "{name}": library "libx.so.4" not found\' >&2; exit 1')
+    phone.stub(phone.bin / 'nginx', 'echo "nginx: invalid option: \\"$1\\"" >&2; exit 1')  # it starts
     proc = phone.run()
     assert proc.returncode == 4
-    assert screen(proc)['packages'] == 'NO 3 updated, but these no longer start: rclone'
+    assert screen(proc)['packages'] == 'NO 3 updated, but these no longer start: rclone cloudflared'
 
 
 def test_nothing_waiting_and_an_apt_that_fails(phone):
@@ -282,6 +284,14 @@ def test_nothing_waiting_and_an_apt_that_fails(phone):
     proc = phone.run()
     assert proc.returncode == 4
     assert screen(proc)['packages'] == 'NO\nE: Failed to fetch https://packages.example/ Timeout'
+    # Without a network apt keeps its old lists and ends well: nothing new is known.
+    phone.answer('apt-update', 'echo "W: Failed to fetch https://packages.example/ Could not resolve"')
+    proc = phone.run()
+    assert proc.returncode == 4
+    assert screen(proc)['packages'] == 'NO\nW: Failed to fetch https://packages.example/ Could not resolve'
+    # Where only one of several repositories did not answer, the others' updates still come.
+    phone.answer('apt-dist-upgrade-s', f"cat <<'PLAN'\n{PLAN}PLAN\n")
+    assert screen(phone.run())['packages'] == 'OK 3 updated'
 
 
 def test_packages_are_left_alone_when_asked_and_outside_termux(phone):
@@ -324,8 +334,7 @@ def test_advice_on_the_phone_is_shown_and_does_not_count(phone):
     proc = phone.run()
     assert proc.returncode == 0, proc.out
     assert screen(proc)['node'] == ('OK anchor #42 published 2h ago\n'
-                                    '▲ termux.sshd: password logins allowed\n'
-                                    '▲ termux.packages: 3 package(s) have updates pending; run: pkg upgrade')
+                                    '▲ advice on termux.sshd, termux.packages (rf-attest shows it)')
     assert proc.stdout.endswith('\nALL DONE\n')
 
 
