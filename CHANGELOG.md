@@ -19,6 +19,9 @@ every release is an annotated tag built, reproduced and attested by
   signatures of public proofs and of test files, and two made-up addresses, for keys: 11 finds in
   the last such run, no real key among them. There it now counts only a key that works, or one that
   could not be tried. In every new change, anything that looks like a key still fails the check.
+- **The buyer check says what to do in an unpacked release archive** (1.6.2). The record is on a
+  branch of the repository, so the check needs a clone. It said only "not a git checkout"; now it
+  gives the command that gets one.
 
 ### Changed
 - **The node's backup has been restored from Google Drive for the first time.** Right after the
