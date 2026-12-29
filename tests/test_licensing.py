@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import re
 import subprocess
+from importlib import metadata
 from pathlib import Path
 
 import pytest
@@ -158,3 +159,30 @@ def test_license_and_licensing_md_name_the_mit_scope_reuse_toml_defines():
         assert name in licensing, f'LICENSING.md does not name {name}'
     for text in (license_text, licensing):
         assert 'v0.4.0' in text and 'MIT License' in text
+
+
+def test_the_notices_list_every_locked_package_with_the_license_it_declares():
+    """Whatever a dependency update brings, THIRD-PARTY-NOTICES.md has to say so."""
+    def name(text):
+        return re.sub(r'[-_.]+', '-', text).lower()
+
+    notices = (ROOT / 'THIRD-PARTY-NOTICES.md').read_text(encoding='utf-8')
+    listed = {name(package): license.strip() for package, license in re.findall(
+        r'^\| \[([\w.-]+)\]\(https://pypi\.org/project/\1/\) \|[^|]*\|([^|]+)\|$', notices, re.M)}
+    locked = {}
+    for lock in ('core/requirements.txt', 'core/requirements-test.txt', 'tools/requirements-pkcs11.txt'):
+        locked |= {name(package): version for package, version in re.findall(
+            r'^([\w.-]+)==([^ ;\\]+)', (ROOT / lock).read_text(encoding='utf-8'), re.M)}
+    assert listed.keys() == locked.keys()
+    assert [package for package in listed if 'GPL' in listed[package]] == ['pykcs11']
+    compared = 0
+    for package, version in locked.items():
+        try:
+            installed = metadata.distribution(package)
+        except metadata.PackageNotFoundError:
+            continue  # for another system, or not asked for
+        declared = installed.metadata.get('License-Expression')
+        if installed.version == version and declared:
+            assert declared == listed[package], package
+            compared += 1
+    assert compared > 10

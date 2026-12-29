@@ -1,51 +1,105 @@
-# Third-party acknowledgments and license inventory
+# Third-party notices
 
-Review date: 2026-12-25. Scope: the Python packages locked in `core/requirements.txt` and `core/requirements-test.txt`. This is an inventory, not an SBOM or a license clearance certificate. All upstream rights remain with their respective owners. The repository's own licenses (MIT and FSL-1.1-ALv2, see LICENSING.md) do not replace third-party terms.
+Reviewed 2026-12-29 for release 0.8.0. All rights in the material below stay with its owners,
+and none of them endorses RightsFrames. This is a record of a review by the project, not a
+legal clearance. `tests/test_licensing.py` fails when a locked package is missing here or
+declares another license than the one listed. RightsFrames' own licenses are in
+[`LICENSING.md`](LICENSING.md).
 
-## Python dependency inventory
+## What a release contains
 
-The license is what each package declares in its PyPI metadata for the exact locked version. All are permissive: none is GPL, LGPL, AGPL or MPL. The license text inside each package has not been read one by one. Dependabot changes versions after this date, so compare with the lock files. Platform markers are retained.
+`RightsFrames-Termux-<tag>.tar.gz` holds the files of this repository and nothing else: no
+package, program, font or image of others. These files in it come from others, or hold what
+others published:
 
-| Scope | Locked dependency | Declared license | Source |
-|---|---|---|---|
-| runtime | `annotated-doc==0.0.7` | MIT | [PyPI](https://pypi.org/project/annotated-doc/0.0.7/) |
-| runtime | `annotated-types==0.8.0` | MIT | [PyPI](https://pypi.org/project/annotated-types/0.8.0/) |
-| runtime | `anyio==4.16.0` | MIT | [PyPI](https://pypi.org/project/anyio/4.16.0/) |
-| runtime | `cffi==2.1.1 ; platform_python_implementation != 'PyPy'` | MIT-0 | [PyPI](https://pypi.org/project/cffi/2.1.1/) |
-| runtime | `click==8.5.1` | BSD-3-Clause | [PyPI](https://pypi.org/project/click/8.5.1/) |
-| runtime | `cryptography==51.0.1` | Apache-2.0 OR BSD-3-Clause | [PyPI](https://pypi.org/project/cryptography/51.0.1/) |
-| runtime | `fastapi==0.168.3` | MIT | [PyPI](https://pypi.org/project/fastapi/0.168.3/) |
-| runtime | `h11==0.16.0` | MIT | [PyPI](https://pypi.org/project/h11/0.16.0/) |
-| runtime | `idna==3.22` | BSD-3-Clause | [PyPI](https://pypi.org/project/idna/3.22/) |
-| runtime | `opentelemetry-api==1.46.1` | Apache-2.0 | [PyPI](https://pypi.org/project/opentelemetry-api/1.46.1/) |
-| runtime | `pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'` | BSD-3-Clause | [PyPI](https://pypi.org/project/pycparser/3.12/) |
-| runtime | `pydantic==2.14.4` | MIT | [PyPI](https://pypi.org/project/pydantic/2.14.4/) |
-| runtime | `pydantic-core==2.50.5` | MIT | [PyPI](https://pypi.org/project/pydantic-core/2.50.5/) |
-| runtime | `starlette==1.11.0` | BSD-3-Clause | [PyPI](https://pypi.org/project/starlette/1.11.0/) |
-| runtime | `typing-extensions==4.16.0` | PSF-2.0 | [PyPI](https://pypi.org/project/typing-extensions/4.16.0/) |
-| runtime | `typing-inspection==0.4.5` | MIT | [PyPI](https://pypi.org/project/typing-inspection/0.4.5/) |
-| runtime | `uvicorn==0.58.0` | BSD-3-Clause | [PyPI](https://pypi.org/project/uvicorn/0.58.0/) |
-| test | `anyio==4.16.0 ; sys_platform != 'emscripten'` | MIT | [PyPI](https://pypi.org/project/anyio/4.16.0/) |
-| test | `colorama==0.4.6 ; sys_platform == 'win32'` | BSD License (from its classifier) | [PyPI](https://pypi.org/project/colorama/0.4.6/) |
-| test | `h11==0.16.0 ; sys_platform != 'emscripten'` | MIT | [PyPI](https://pypi.org/project/h11/0.16.0/) |
-| test | `httpcore2==2.18.1 ; sys_platform != 'emscripten'` | BSD-3-Clause | [PyPI](https://pypi.org/project/httpcore2/2.18.1/) |
-| test | `httpx2==2.18.1` | BSD-3-Clause | [PyPI](https://pypi.org/project/httpx2/2.18.1/) |
-| test | `httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'` | BSD-3-Clause | [PyPI](https://pypi.org/project/httpx2-jsfetch/1.0/) |
-| test | `idna==3.22` | BSD-3-Clause | [PyPI](https://pypi.org/project/idna/3.22/) |
-| test | `iniconfig==2.3.1` | MIT | [PyPI](https://pypi.org/project/iniconfig/2.3.1/) |
-| test | `packaging==26.4` | Apache-2.0 OR BSD-2-Clause | [PyPI](https://pypi.org/project/packaging/26.4/) |
-| test | `pluggy==1.7.0` | MIT | [PyPI](https://pypi.org/project/pluggy/1.7.0/) |
-| test | `pygments==2.21.0` | BSD-2-Clause | [PyPI](https://pypi.org/project/pygments/2.21.0/) |
-| test | `pytest==9.2.0` | MIT | [PyPI](https://pypi.org/project/pytest/9.2.0/) |
-| test | `truststore==0.10.5 ; sys_platform != 'emscripten'` | MIT | [PyPI](https://pypi.org/project/truststore/0.10.5/) |
-| test | `typing-extensions==4.16.0 ; (python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version < '3.13' and sys_platform == 'emscripten')` | PSF-2.0 | [PyPI](https://pypi.org/project/typing-extensions/4.16.0/) |
+| Files | What they are | Source and terms |
+|---|---|---|
+| `verifier/tsa-roots.pem` | Public root certificates of the time-stamping authorities | Published by the certificate authorities named in the file, as in Mozilla's CA store |
+| `tests/data/tsa/*.tst` | Time-stamp tokens | Answers of DigiCert, FreeTSA, GlobalSign, Sectigo and SSL.com to this project's requests |
+| `tests/data/slh-dsa/vectors.json` | Part of NIST's test vectors for SLH-DSA | [usnistgov/ACVP-Server](https://github.com/usnistgov/ACVP-Server); works of NIST are not subject to copyright in the United States |
+| `LICENSES/*.txt`, `LICENSE` | License texts | The MIT License, and the Functional Source License by Functional Software, Inc. |
 
-## Standards and project acknowledgments
+`tests/data/c2sp/vectors.json` was written by this project's own program with Go libraries of
+others (named in the README there) and holds none of their code.
 
-The project documentation identifies RFC 9162 (Certificate Transparency, Merkle proofs), RFC 8032 (Ed25519), and NIST FIPS 204 (ML-DSA). Credit the standards authors, contributors and implementers; use the normative sources: https://www.rfc-editor.org/rfc/rfc9162.html ; https://www.rfc-editor.org/rfc/rfc8032.html ; https://csrc.nist.gov/pubs/fips/204/final . A reference to a standard does not imply endorsement, validation, certification or ownership of the standard.
+The container image is not published. Whoever builds it from `core/Dockerfile` gets Python and
+Debian from the official `python` image, and the packages below from PyPI, from their
+publishers and under their terms.
 
-The README discloses extensive AI-assisted development. Preserve human-authorship evidence, contributor records and relevant AI service terms. This is not a representation that any tool or contributor has transferred rights beyond documented terms.
+## Python packages the software and its tests install
 
-## Release review still required
+Locked with their hashes in `core/requirements.txt` (runtime) and
+`core/requirements-test.txt` (tests), which give the exact versions; each release's CycloneDX
+SBOM lists the runtime ones. For every package the license text inside it was compared with
+the license it declares. All of these are permissive: none is GPL, LGPL, AGPL or MPL.
 
-Capture resolved platform-specific packages and OS/base-image components, CI actions, Rust/JavaScript/native dependencies where present, optional dependencies, copied snippets, test vectors, generated assets, and full release contents. Record version, source URL, license expression, copyright, modified/bundled status and license-text location. Retain all applicable original notices; do not certify absence of copyleft or third-party source based on this list alone. Resolve every unknown or document a justified non-distribution decision before commercial clearance.
+| Package | Used by | License |
+|---|---|---|
+| [annotated-doc](https://pypi.org/project/annotated-doc/) | runtime | MIT |
+| [annotated-types](https://pypi.org/project/annotated-types/) | runtime | MIT |
+| [anyio](https://pypi.org/project/anyio/) | runtime, tests | MIT |
+| [cffi](https://pypi.org/project/cffi/) | runtime | MIT-0 |
+| [click](https://pypi.org/project/click/) | runtime | BSD-3-Clause |
+| [colorama](https://pypi.org/project/colorama/) | tests (Windows) | BSD-3-Clause |
+| [cryptography](https://pypi.org/project/cryptography/) | runtime, the verifier's only package | Apache-2.0 OR BSD-3-Clause |
+| [fastapi](https://pypi.org/project/fastapi/) | runtime | MIT |
+| [h11](https://pypi.org/project/h11/) | runtime, tests | MIT |
+| [httpcore2](https://pypi.org/project/httpcore2/) | tests | BSD-3-Clause |
+| [httpx2](https://pypi.org/project/httpx2/) | tests | BSD-3-Clause |
+| [httpx2-jsfetch](https://pypi.org/project/httpx2-jsfetch/) | tests (only in a browser: never installed) | BSD-3-Clause |
+| [idna](https://pypi.org/project/idna/) | runtime, tests | BSD-3-Clause |
+| [iniconfig](https://pypi.org/project/iniconfig/) | tests | MIT |
+| [opentelemetry-api](https://pypi.org/project/opentelemetry-api/) | runtime | Apache-2.0 |
+| [packaging](https://pypi.org/project/packaging/) | tests | Apache-2.0 OR BSD-2-Clause |
+| [pluggy](https://pypi.org/project/pluggy/) | tests | MIT |
+| [pycparser](https://pypi.org/project/pycparser/) | runtime | BSD-3-Clause |
+| [pydantic](https://pypi.org/project/pydantic/) | runtime | MIT |
+| [pydantic-core](https://pypi.org/project/pydantic-core/) | runtime | MIT |
+| [pygments](https://pypi.org/project/pygments/) | tests | BSD-2-Clause |
+| [pytest](https://pypi.org/project/pytest/) | tests | MIT |
+| [starlette](https://pypi.org/project/starlette/) | runtime | BSD-3-Clause |
+| [truststore](https://pypi.org/project/truststore/) | tests | MIT |
+| [typing-extensions](https://pypi.org/project/typing-extensions/) | runtime, tests | PSF-2.0 |
+| [typing-inspection](https://pypi.org/project/typing-inspection/) | runtime | MIT |
+| [uvicorn](https://pypi.org/project/uvicorn/) | runtime | BSD-3-Clause |
+
+## One optional package is GPL
+
+| Package | Used by | License |
+|---|---|---|
+| [PyKCS11](https://pypi.org/project/PyKCS11/) | only `tools/rf_pkcs11_signer.py`, for keys in a hardware device | GPL-2.0-or-later |
+
+Nothing installs it unless you ask for it (`tools/requirements-pkcs11.txt`), and no release or
+image contains it. The signer is a program of its own that the ledger starts and talks to over
+standard input and output, so the ledger itself never loads PyKCS11. Using the two together is
+allowed. Whoever wants to **distribute** the signer and PyKCS11 in one product should ask a
+lawyer first, because the GPL sets terms for that which the FSL does not meet.
+
+## Programs the node uses on the phone
+
+Termux, Git, Python, OpenSSL, rclone, the GitHub CLI and cron are installed by the user from
+Termux, under their own licenses. RightsFrames calls them and contains none of them.
+
+## Programs that only test or check this repository
+
+They run on GitHub's machines, or on yours when you run the tests. No release contains them:
+
+- **Checks:** ruff, yamllint, pip-audit, cyclonedx-bom, Atheris, Semgrep, CodeQL, Trivy,
+  TruffleHog, GitGuardian, OWASP Dependency-Check, OpenSSF Scorecard.
+- **Other parties' implementations to test against:** torchwood (litewitness, BSD-3-Clause),
+  transparency-dev's witness and merkle (Apache-2.0), go-cose (MPL-2.0), fxamacker/cbor (MIT),
+  circl (BSD-3-Clause), rclone, versitygw, OpenSSH, SoftHSM2, and the official Termux image.
+  `tests/outside/go.mod` and `.github/workflows/validation.yml` fix their versions and hashes.
+
+## Standards
+
+RightsFrames implements RFC 9162 (Merkle trees and proofs), RFC 8032 (Ed25519), RFC 3161
+(time-stamps), RFC 9106 (Argon2id), RFC 9942 (COSE Receipts), FIPS 204 (ML-DSA), FIPS 205
+(SLH-DSA) and the C2SP formats for signed notes, checkpoints and cosignatures. Naming a
+standard claims no validation or certification.
+
+## What this review does not cover
+
+It compared license texts by their wording, package by package, and did not search the
+repository for copied snippets, nor for patents. The operating-system packages inside the
+Python base image were not reviewed, because no image is distributed.
