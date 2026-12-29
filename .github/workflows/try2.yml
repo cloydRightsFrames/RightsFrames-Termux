@@ -1,0 +1,44 @@
+# Temporary: how does a run end when only the waiting job is stopped?
+name: Try the other way
+permissions:
+  contents: read
+on:
+  push:
+    branches: [claude/fervent-goodall-m917yz]
+jobs:
+  mac:
+    name: Other way, the machine that never comes
+    runs-on: no-such-machine
+    timeout-minutes: 5
+    continue-on-error: true
+    concurrency:
+      group: try-mac-${{ github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - run: echo here
+  watch:
+    name: Other way, the wait for it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: sleep 30
+  stop:
+    name: Other way, stop waiting
+    needs: watch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: try-mac-${{ github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - run: echo stop
+  result:
+    name: Other way, result
+    needs: mac
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: echo "$NEEDS"

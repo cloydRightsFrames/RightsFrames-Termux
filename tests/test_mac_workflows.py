@@ -36,7 +36,7 @@ github = json.loads((world / 'github.json').read_text())
 answers = github.get(path) or [None]
 answer = answers.pop(0) if len(answers) > 1 else answers[0]
 (world / 'github.json').write_text(json.dumps(github))
-if answer is None: sys.exit('gh: Resource not accessible by integration (HTTP 403)')
+if answer is None: print('Forbidden'); sys.exit('gh: Resource not accessible by integration (HTTP 403)')
 if option('--jq'): sys.exit(subprocess.run(['jq', '-r', option('--jq')], input=json.dumps(answer), text=True).returncode)
 '''
 
@@ -150,10 +150,11 @@ def test_a_failure_on_a_mac_fails_the_run(actions, mac):
 @pytest.mark.parametrize('mac', ['success', 'cancelled', 'failure'])
 def test_without_a_mac_it_fails_nothing_and_asks_again(actions, mac):
     jobs = {'runs/77/jobs': [{'jobs': [*OTHERS, WITHOUT]}]}
-    actions.answers(**jobs, **{DISPATCH: [{}]})
-    code, out = actions.run(step(MACOS, RESULT), BRANCH='main', MAC=mac, PASSED='')
-    assert code == 0 and out.startswith('::warning title=No Mac yet::') and '(try 3)' in out and 'passed' not in out, out
-    assert actions.asked('POST') == [f'POST {DISPATCH} ref=main inputs[run]=77']
+    for answers, times in ([{}], 1), ([None, {}], 2):
+        actions.answers(**jobs, **{DISPATCH: answers})
+        code, out = actions.run(step(MACOS, RESULT), BRANCH='main', MAC=mac, PASSED='')
+        assert code == 0 and out.startswith('::warning title=No Mac yet::') and '(try 3)' in out and 'passed' not in out, out
+        assert actions.asked('POST') == [f'POST {DISPATCH} ref=main inputs[run]=77'] * times and 'not be asked' not in out, out
     # A pull request from a fork may not start anything here.
     actions.answers(**jobs)
     code, out = actions.run(step(MACOS, RESULT), BRANCH='main', MAC=mac, PASSED='')
@@ -169,14 +170,21 @@ def run(event: str = 'push', status: str = 'completed', **more: object) -> dict:
 
 @on_linux
 def test_the_job_that_got_no_mac_is_asked_for_again(actions):
-    actions.answers(**{'runs/77': [run(status='in_progress'), None, run()], 'runs/77/jobs': [{'jobs': [*OTHERS, WITHOUT]}], 'jobs/5/rerun': [{}]})
+    actions.answers(**{'runs/77': [run(status='in_progress'), None, run()], 'runs/77/jobs': [None, {'jobs': [*OTHERS, WITHOUT]}],
+                       'jobs/5/rerun': [None, None, {}]})
     code, out = actions.run(step(AGAIN, REPEAT), RUN='77')
     assert code == 0 and out.endswith('Asked again: https://github.com/owner/name/actions/runs/77\n'), out
-    assert actions.asked('POST') == ['POST jobs/5/rerun'] and actions.asked('GET').count('GET runs/77') == 4
-    # When GitHub refuses, that shows.
-    actions.answers(**{'runs/77': [run()], 'runs/77/jobs': [{'jobs': [WITHOUT]}]})
-    code, out = actions.run(step(AGAIN, REPEAT), RUN='77')
-    assert code != 0 and 'Asked again' not in out, out
+    assert actions.asked('POST') == ['POST jobs/5/rerun'] * 3
+
+
+@on_linux
+def test_what_github_refuses_for_good_is_said_and_makes_no_failed_check(actions):
+    """This runs on main, so a failure here would mark main's newest commit as failed."""
+    for refused in 'runs/77', 'runs/77/jobs', 'jobs/5/rerun':
+        actions.answers(**{'runs/77': [run()], 'runs/77/jobs': [{'jobs': [WITHOUT]}], 'jobs/5/rerun': [{}]} | {refused: [None]})
+        code, out = actions.run(step(AGAIN, REPEAT), RUN='77')
+        assert code != 0 and 'HTTP 403' in out and 'Asked again' not in out, out
+    assert re.search(rf'- name: {REPEAT}\n(?: +#.*\n)* +continue-on-error: true\n', AGAIN)
 
 
 @on_linux

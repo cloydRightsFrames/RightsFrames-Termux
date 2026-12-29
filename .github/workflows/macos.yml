@@ -210,6 +210,9 @@ jobs:
             exit 1
           fi
           echo "::warning title=No Mac yet::GitHub had no Mac to give (try $GITHUB_RUN_ATTEMPT). mac-again.yml asks for one again."
-          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/mac-again.yml/dispatches" \
-            -f "ref=$BRANCH" -f "inputs[run]=$GITHUB_RUN_ID" ||
-            echo 'It could not be asked again from here (a fork, or mac-again.yml is not on the default branch).'
+          for pause in 10 30 0; do
+            ! gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/mac-again.yml/dispatches" \
+              -f "ref=$BRANCH" -f "inputs[run]=$GITHUB_RUN_ID" || exit 0
+            sleep "$pause"
+          done
+          echo 'It could not be asked again from here (a fork, or mac-again.yml is not on the default branch).'
