@@ -84,7 +84,7 @@ The tests named here run on GitHub on every change. This project wrote them and 
 | 24. Recorded runs | `tests/test_rf_oversight.py`: commands that delete or edit their log, kill the recorder or invent a result. | Own |
 | 25. API and agent gate | `tests/test_api_v1.py`, `tests/test_request_limits.py` and `tests/test_rf_agent_gate.py`; `tests/test_rf_agent_acceptance.py` does the whole exchange over HTTP, with six requests using one grant at the same moment. | Own |
 | 26. Releases | GitHub's own tool checks what GitHub attested about the release and about its build, and the archive is made again from the tag and compared (`tools/verify_release_external.sh`), on four systems on every change. Another check of the newest release runs several times a day (`.github/workflows/continuous-release-integrity.yml`). Forged releases: `tests/test_release_check.py`. | Outside, Own, Live |
-| 27. The same everywhere | Linux, Windows, macOS and Termux on ARM64 each make evidence with a small node, and each checks all of it and goes on with every node (`tests/evidence_exchange.py`, jobs "Evidence checked on ..."). The whole test suite runs on all four as well, on Windows without what is written for the phone. GitHub does not always have a Mac to give; the others then check each other. | Outside, Own |
+| 27. The same everywhere | Linux, Windows, macOS and Termux on ARM64 each make evidence with a small node, and each checks all of it and goes on with every node (`tests/evidence_exchange.py`, jobs "Evidence checked on ..."). The test suite runs on all four as well, on Windows and macOS without the tests of the phone's shell scripts. GitHub does not always have a Mac to give; the others then check each other. | Outside, Own |
 
 What the buyer's check reported on 29 December 2026: 39 consecutive proofs from anchor 1 to 43,
 signed on 23 days, nothing rewritten; 40 of the 43 anchors time-stamped by both authorities; four
@@ -100,7 +100,7 @@ x86-64, 4 processors), with entries of ordinary size (about 440 bytes) and suite
 | 10,000 | 5 MB | 1.2 s | 0.3 s, 56 MB | 0.2 s | 0.2 s | 0.1 s |
 | 100,000 | 54 MB | 1.7 s | 2.6 s, 257 MB | 0.9 s | 1.6 s | 0.4 s |
 | 500,000 | 270 MB | 3.6 s | 12.5 s, 1.1 GB | 4.4 s | 7.7 s | 1.8 s |
-| 1,000,000 | 540 MB | 6.1 s | 25.5 s, 2.1 GB | too large | | 3.4 s |
+| 1,000,000 | 540 MB | 6.1 s | 25.5 s, 2.1 GB | too large | | 3.5 s |
 
 - The daily check holds the whole ledger in memory (the second number), and the backup and a
   buyer's verifier need about as much. On a phone, memory is what runs out first.

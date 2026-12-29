@@ -296,7 +296,7 @@ tag a release while one of them has failed.
 
 | Control | Where |
 |---|---|
-| Full test suite on Linux and Windows (Python 3.12), plus Python 3.13, 3.14 and 3.15 on Linux, 3.12 on macOS, and inside Termux on ARM64; on Windows without the tests of the phone's shell scripts | `verify.yml`, `validation.yml` |
+| Full test suite on Linux and Windows (Python 3.12), plus Python 3.13, 3.14 and 3.15 on Linux, 3.12 on macOS, and inside Termux on ARM64; on Windows and macOS without the tests of the phone's shell scripts | `verify.yml`, `validation.yml` |
 | RightsFrames against what others wrote: two witness programs, rclone with two storage servers, other implementations of COSE, Merkle trees and signatures, and NIST's test vectors for SLH-DSA | `validation.yml`, `tests/outside/` |
 | Evidence made by a node on Linux, Windows, macOS and Termux, checked and continued on each of the others, and the newest release checked on all four | `validation.yml`, `tests/evidence_exchange.py` |
 | Lint gate for correctness (pyflakes rules, syntax errors) | `verify.yml`, `ruff.toml` |
