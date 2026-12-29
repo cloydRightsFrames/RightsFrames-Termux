@@ -128,7 +128,8 @@ All of it is fixed in v0.8.0:
 - **On Windows, a program could fail when several opened a new ledger at the same moment,**
   because Windows locks a file in another way.
 - **On a Mac, the release check would have called an honest release forged,** because the gzip
-  there packs the same archive differently.
+  there packs the same archive differently. And in the old bash there, it could refuse a bad
+  release without saying what was wrong with it.
 - **The release check said "SLSA Build Level 3" without looking for it.** GitHub attests every
   archive twice, and only the attestation of the workflow that builds it apart from the rest
   stands for Level 3. The check read the other one. It also reported GitHub's attestation of the

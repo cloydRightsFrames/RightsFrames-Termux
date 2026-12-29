@@ -46,8 +46,9 @@ esac
 
 STEP='asking GitHub for the newest release'
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
-trap 'echo "INDEPENDENT_EXTERNAL_VERIFICATION=FAILED ($STEP)" >&2' ERR
+# Runs however the script ends. A trap on ERR would say nothing when a function fails, and in
+# the bash of macOS (3.2) nothing when a subshell does.
+trap 'rm -rf "$TMP"; [ -z "$STEP" ] || echo "INDEPENDENT_EXTERNAL_VERIFICATION=FAILED ($STEP)" >&2' EXIT
 
 if [ -z "$TAG" ]; then
   TAG="$(gh release list --repo "$REPO" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')"
@@ -55,7 +56,7 @@ fi
 
 case "$TAG" in
   v*) ;;
-  *) echo 'ERROR: version tag required' >&2; exit 1 ;;
+  *) STEP=''; echo 'ERROR: version tag required' >&2; exit 1 ;;
 esac
 
 # Is this release older than vX.Y.Z? What a release must carry has grown over time.
@@ -181,13 +182,13 @@ STEP='the provenance attestation'
 ATTEST_DIR="$TMP/attestation"
 mkdir -p "$ATTEST_DIR"
 (
-  cd "$ATTEST_DIR"
-  gh attestation download \
-    "$ART" \
-    --repo "$REPO" \
-    --predicate-type 'https://slsa.dev/provenance/v1' \
-    --limit 30
-)
+  cd "$ATTEST_DIR" &&
+    gh attestation download \
+      "$ART" \
+      --repo "$REPO" \
+      --predicate-type 'https://slsa.dev/provenance/v1' \
+      --limit 30
+) || exit 1
 # gh names the file sha256:DIGEST.jsonl, on Windows sha256-DIGEST.jsonl.
 ATTEST_BUNDLE="$(find "$ATTEST_DIR" -maxdepth 1 -type f -name 'sha256[:-]*' | head -n 1)"
 test -s "$ATTEST_BUNDLE"
@@ -264,6 +265,7 @@ PY
   SBOM_RESULT='VERIFIED'
 fi
 
+STEP=''
 echo "RELEASE_ATTESTATION=$RELEASE_ATTESTATION"
 echo 'SOURCE_COMMIT=VERIFIED'
 echo 'SOURCE_TREE=VERIFIED'

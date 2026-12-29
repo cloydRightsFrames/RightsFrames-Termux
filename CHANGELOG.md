@@ -122,9 +122,9 @@ audit.
   was wrong.
 - **The release check works on every system.** It compared compressed files, so on a Mac, whose
   gzip packs differently, an honest release would have failed. It now compares what the archives
-  hold, does not depend on your git settings, and names the step that failed.
-  `tests/test_release_check.py` tries it on forged releases. `provenance/verify_release.sh`, an
-  older copy that no longer worked, leads to it.
+  hold, does not depend on your git settings, and names the step that failed, in the old bash of
+  macOS too. `tests/test_release_check.py` tries it on forged releases.
+  `provenance/verify_release.sh`, an older copy that no longer worked, leads to it.
 - **The node goes on past 600,000 entries.** The daily run and the backup checked the ledger
   through a bundle, and the verifier reads at most 256 MiB of a stranger's file. The node's own
   check no longer has that limit. A ledger too large for a bundle is refused by the exporter,

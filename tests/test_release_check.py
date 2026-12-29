@@ -217,6 +217,10 @@ def test_every_part_that_does_not_fit_is_named(release):
     found('the list of packages (SBOM)')
 
     release.publish()
+    (release.files / 'release-manifest.json').write_text(json.dumps({key: manifest[key] for key in manifest if key != 'sbom'}))
+    found('the list of packages (SBOM)')
+
+    release.publish()
     release.git('commit', '-q', '--allow-empty', '-m', 'another commit')
     release.git('tag', '-f', '-a', TAG, '-m', 'moved')
     found('the release manifest')
