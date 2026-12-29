@@ -70,3 +70,12 @@ Cloudflare's bot check (JavaScript detections) arrives as an inline script that
 Cloudflare adds to the page, and it cannot be switched off while Bot Fight Mode is
 on. The page's own HTML has no inline scripts. Report anything else you find on the
 site as described above.
+
+What a visit leaves behind, seen with a browser on 29 December 2026: the site has no forms and
+stores nothing itself. Cloudflare adds two scripts. The bot check keeps its result in the cookie
+`cf_clearance`, which Cloudflare calls
+[strictly necessary](https://developers.cloudflare.com/fundamentals/reference/policies-compliances/cloudflare-cookies/).
+[Web Analytics](https://www.cloudflare.com/web-analytics/) counts visits and measures how fast
+pages load; it uses no cookies and, says Cloudflare, does not fingerprint visitors. Cloudflare,
+and DreamHost for the pages it hosts, can see the address each request comes from, as every web
+server can.

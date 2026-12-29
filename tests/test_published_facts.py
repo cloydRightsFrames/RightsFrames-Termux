@@ -103,9 +103,18 @@ def test_every_link_on_a_page_leads_somewhere(name):
             assert link == REPOSITORY or link.startswith(REPOSITORY + '/'), link
             rest = link.removeprefix(REPOSITORY)
             if rest.startswith('/blob/main/'):
-                assert (ROOT / rest.removeprefix('/blob/main/').split('#')[0]).is_file(), link
+                name, _, heading = rest.removeprefix('/blob/main/').partition('#')
+                headings = re.findall(r'^#+ (.+)$', (ROOT / name).read_text(encoding='utf-8'), re.M)
+                assert not heading or heading in [re.sub(r'[^\w -]', '', h).lower().replace(' ', '-') for h in headings], link
             else:
                 assert rest in ('', '/releases/latest', '/security/advisories/new', '/tree/rf-node-pins'), link
+
+
+def test_the_front_page_says_what_the_validation_page_says(front):
+    status = 'a serious, technically ambitious, early-stage security product. It is not yet an independently audited'
+    page = ' '.join((ROOT / 'docs' / 'VALIDATION.md').read_text(encoding='utf-8').split())
+    assert status in page and status.replace('technically ambitious, ', '') in front.text
+    assert ('no third-party audit yet' in front.text) == ('**No independent audit.**' in page)
 
 
 def test_the_sitemap_lists_the_pages_of_the_site():
