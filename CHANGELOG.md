@@ -14,6 +14,8 @@ every release is an annotated tag built, reproduced and attested by
   line, a step that fails says why while the others still run, and the end is ALL DONE or NOT
   ALL DONE. Termux's packages are left as they are when the update would remove a program you
   installed, or move Python or PostgreSQL to a version that cannot use what is on the phone.
+  One package that cannot be downloaded does not hold up all the others, as it does with
+  `pkg upgrade`, unless something else needs it.
 - **A recorded agent run can no longer disappear** (`rf oversight run`, README "Termux Node:
   One Command"). It now goes into the ledger before the command begins, and again when it
   ends. On a node that runs rf-daily, each of the two is sealed at once: anchored, pinned,

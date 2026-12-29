@@ -373,8 +373,10 @@ A backup comes first, if one is due. Termux's packages are updated all together,
 `pkg upgrade` does, because updating only some can leave a program without a library it
 needs. That step changes nothing, and says so, when a program you installed would be removed,
 when Python or PostgreSQL would move to a version that cannot use what is on the phone, or on
-a battery below 30% without a charger; `rf-all --no-packages` leaves it out. A step that fails
-says why, and the others still run, so run it as often as you like.
+a battery below 30% without a charger; `rf-all --no-packages` leaves it out. A package that
+cannot be downloaded holds up the others only if something else needs it. Otherwise it stays as
+it is until the next run, and the step names it. A step that fails says why, and the others
+still run, so run it as often as you like.
 
 `rf up --dry-run` shows what would happen and changes nothing. `--heal` also runs
 rf-pinnacle to repair and supervise the service stack, and `--full` ends with the public

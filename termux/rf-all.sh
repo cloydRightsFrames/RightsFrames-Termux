@@ -14,7 +14,8 @@
 #                you edited stay. Nothing is changed, and the step says so, when a program
 #                you installed would be removed, when Python or PostgreSQL would move to a
 #                version that cannot use what is here, or on a battery below 30% without
-#                a charger
+#                a charger. A package that cannot be downloaded waits for the next run, if
+#                nothing else here needs it
 #    3 code      RightsFrames from GitHub main and its locked Python packages (rf sync),
 #                the commands and the daily jobs (rf install)
 #    4 verifier  rightsframes-verify, if pip installed it here: the release that verifier/
@@ -53,6 +54,8 @@ umask 077
 readonly RF_ALL_VERSION="1.0.0"
 readonly REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly MIN_BATTERY=30 MAX_LOG_BYTES=1048576
+# What RightsFrames needs, and what a node's services run on.
+readonly PROGRAMS="git python3 gh curl rclone flock nginx postgres redis-server cloudflared tailscale"
 
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 [[ -d $PREFIX/bin ]] && PATH="$PREFIX/bin:$PATH"
@@ -68,6 +71,7 @@ PYTHON="${PYTHON:-python3}"
 LOG="$RF_CLI_HOME/rf-all.log"
 OUT="$RF_CLI_HOME/rf-all.out"    # what the step at hand prints
 APT="$RF_CLI_HOME/rf-all.apt"    # how far apt says it is
+PINS="$RF_CLI_HOME/rf-all.pins"  # what apt leaves out this time
 WATCHDOG="${RF_PINNACLE_HOME:-$HOME/.rightsframes/pinnacle}/state/watchdog.json"
 PACKAGES=1 HEAL=() STEP=0 MISSED=0 NOTE="" SKIP="" TICKER=""
 
@@ -97,16 +101,19 @@ backup() {
   if grep -q '^── RightsFrames backup ' "$OUT"; then NOTE="made a new one"; else NOTE="the last one is recent"; fi
 }
 
-# Whether something in the upgrade PLAN takes the place of the package NAME, as its makers say.
+# The packages that the upgrade PLAN (apt-get -s) installs or updates.
+coming() { sed -n -E 's/^Inst ([^ ]+).*/\1/p' <<<"$1" | sort; }
+
+# Whether something in the PLAN takes the place of the package NAME, as its makers say.
 replaced() {
-  local -a coming
-  mapfile -t coming < <(sed -n -E 's/^Inst ([^ ]+).*/\1/p' <<<"$1")
-  ((${#coming[@]})) || return 1
-  apt-cache show --no-all-versions "${coming[@]}" | sed -n 's/^Replaces: //p' | tr ',' '\n' \
+  local -a new
+  mapfile -t new < <(coming "$1")
+  ((${#new[@]})) || return 1
+  apt-cache show --no-all-versions "${new[@]}" | sed -n 's/^Replaces: //p' | tr ',' '\n' \
     | awk '{ print $1 }' | grep -xF -- "$2" >/dev/null
 }
 
-# Why the upgrade PLAN (apt-get -s) should not run. Nothing when it may.
+# Why the PLAN should not run. Nothing when it may.
 refusal() {
   local what name old new series cannot
   while read -r what name old new _; do
@@ -137,15 +144,62 @@ battery_too_low() {
   NOTE="battery at $percent% and no charger: plug the phone in, then run rf-all again"
 }
 
-# The programs RightsFrames needs, and those a node's services run on, that no longer start
-# for want of a library.
+# The PROGRAMS that no longer start for want of a library.
 broken() {
   local program names=""
-  for program in git python3 gh curl rclone flock nginx postgres redis-server cloudflared tailscale; do
+  for program in $PROGRAMS; do
     have "$program" || continue
     ! grep -q 'CANNOT LINK EXECUTABLE' < <(timeout 20 "$program" --version </dev/null 2>&1) || names+=" $program"
   done
   printf '%s' "${names# }"
+}
+
+# Who else here needs one of the packages given: the first such pair, "PACKAGE WHO", if any.
+needed() {
+  local program
+  {
+    for program in $PROGRAMS; do dpkg -S "$(type -P "$program")" 2>/dev/null; done | sed 's/:.*/ RightsFrames/'
+    apt-cache -i --installed rdepends "$@" \
+      | awk '/^Reverse Depends:/ { next } !/^[ |]/ { name = $1; next } { sub(/^[ |]+/, ""); print name, $1 }'
+  } | awk 'NR == FNR { given[$1]; next } !pair && $1 in given && !($2 in given) { pair = $0 }
+           END { if (pair) print pair }' <(printf '%s\n' "$@") -
+}
+
+# These three work on the variables of packages(). What apt would do now:
+foresee() {
+  plan="$(LC_ALL=C "${apt[@]}" -s dist-upgrade)" || { printf '%s\n' "$plan"; return 1; }
+  printf '%s\n' "$plan"
+}
+
+# Does it, unless there is a reason not to.
+upgrade() {
+  if ((whole)) && [[ -z $(coming "$plan") ]]; then return 0; fi  # nothing is waiting
+  NOTE="$(refusal "$plan")"
+  [[ -z $NOTE ]] && ! battery_too_low && "${apt[@]}" -o APT::Status-Fd=3 dist-upgrade 3>"$APT"
+}
+
+# When one file cannot be downloaded, apt updates nothing at all. The packages that this holds up
+# are left out, for this run only, unless something else here needs them.
+leave_out() {
+  local before="$plan" pair
+  local -a waits
+  grep -q '^E: Unable to fetch some archives' "$OUT" || return 1
+  {
+    cat -- "$PREFIX/etc/apt/preferences" 2>/dev/null; echo
+    # What is not in apt's store by now: 'URL' NAME_VERSION_ARCH.deb SIZE HASH
+    "${apt[@]}" --print-uris dist-upgrade | sed 's/%3a/:/g' \
+      | sed -n -E "s/^'.*' ([^_]+)_([^_]+)_[^_ ]+ .*/\nPackage: \1\nPin: version \2\nPin-Priority: -1/p"
+  } >"$PINS"
+  apt+=(-o "Dir::Etc::Preferences=$PINS")
+  foresee || return 1
+  mapfile -t waits < <(comm -23 <(coming "$before") <(coming "$plan"))
+  ((${#waits[@]})) || return 1
+  pair="$(needed "${waits[@]}")" || return 1
+  if [[ -n $pair ]]; then
+    NOTE="${pair% *} could not be downloaded, and ${pair#* } needs it: nothing was updated, so run rf-all again later"
+    return 1
+  fi
+  left="$(printf ', %s' "${waits[@]}")"
 }
 
 packages() {
@@ -153,29 +207,28 @@ packages() {
   if ! have apt-get || ! have dpkg || [[ $(type -P apt-get) != "$PREFIX"/* ]]; then
     SKIP=1 NOTE="this is not Termux"; return 0
   fi
-  local plan count whole=1
+  local plan count programs left="" whole=1 lists=1
   local -a keep=(--force-confdef --force-confold)  # asks nothing, and keeps the settings files you edited
   local -a apt=(apt-get -y -o APT::Get::Fix-Broken=true -o Acquire::Retries=3 -o DPkg::Lock::Timeout=60
                 "${keep[@]/#/-oDpkg::Options::=}")
   export DEBIAN_FRONTEND=noninteractive
   dpkg "${keep[@]}" --configure -a || whole=0  # an update that broke off is finished, here or by apt below
-  "${apt[@]}" update || return
-  plan="$(LC_ALL=C "${apt[@]}" -s dist-upgrade)" || { printf '%s\n' "$plan"; return 1; }
-  printf '%s\n' "$plan"
-  count="$(grep -c '^Inst ' <<<"$plan" || true)"
-  if ((count == 0 && whole)); then
-    # Without a network apt goes by the lists it has and calls that a success.
-    ! grep -q '^W: Failed to fetch' "$OUT" || return 1
-    NOTE="all up to date"; return 0
+  # A repository that does not answer keeps the list it had, and does not hold up the others.
+  if ! "${apt[@]}" update || grep -q '^W: Failed to fetch' "$OUT"; then lists=0; fi
+  foresee || return
+  upgrade || { leave_out && upgrade; } || return 1
+  count="$(coming "$plan" | grep -c .)"
+  if ((count)); then
+    NOTE="$count updated"
+    apt-get clean || true  # the downloaded files are of no more use
+  else
+    ((lists)) || return 1  # nothing new is known, as without a network
+    NOTE="all up to date"
   fi
-  NOTE="$(refusal "$plan")"
-  [[ -z $NOTE ]] || return 1
-  ! battery_too_low || return 1
-  "${apt[@]}" -o APT::Status-Fd=3 dist-upgrade 3>"$APT" || return
-  apt-get clean || true  # the downloaded files are of no more use
-  NOTE="$(broken)"
-  if [[ -n $NOTE ]]; then NOTE="$count updated, but these no longer start: $NOTE"; return 1; fi
-  NOTE="$count updated"
+  programs="$(broken)"
+  if [[ -n $programs ]]; then NOTE+=", but these no longer start: $programs"; return 1; fi
+  ((lists)) || NOTE+=$'\n'"▲ not every package list could be fetched, so there may be more (the next run looks again)"
+  NOTE+="${left:+$'\n'▲ not updated, as the download failed: ${left#, } (the next run tries again)}"
 }
 
 code() {
@@ -315,10 +368,14 @@ step() {
   printf 'exit %s %s\n' "$rc" "$NOTE" >>"$LOG"
 }
 
+# dpkg names the package in its error, and the reason in the line under it.
+readonly DPKG_SAYS='|^ (trying to overwrite|dependency problems|unable to|cannot|.*subprocess .*returned)'
+
 # What a step that failed printed about it: its failures and warnings, else its last lines.
 reasons() {
   local text
-  text="$(grep -E '✖|▲|fix:|^[EW]: |\b(error|ERROR|fatal):|error processing|[a-z]Error:' "$OUT" || tail -n 6 -- "$OUT")"
+  text="$(grep -E '✖|▲|fix:|^[EW]: |\b(error|ERROR|fatal):|error processing|[a-z]Error:'"$DPKG_SAYS" "$OUT" \
+    || tail -n 6 -- "$OUT")"
   tail -n 6 <<<"$text" | sed -E 's/^ */      /; s/^(.{200}).+/\1…/'
 }
 
@@ -350,7 +407,7 @@ main() {
     flock -n 9 || die "it is already running"
   fi
   if [[ -f $LOG ]] && (($(stat -c %s -- "$LOG") > MAX_LOG_BYTES)); then mv -f -- "$LOG" "$LOG.1"; fi
-  trap 'hush; rm -f -- "$OUT" "$APT"' EXIT
+  trap 'hush; rm -f -- "$OUT" "$APT" "$PINS"' EXIT
   trap 'exit 130' INT TERM HUP
   # Held like rf-sync's, so that Android does not put the phone to sleep half way.
   if have termux-wake-lock; then timeout 20 termux-wake-lock >/dev/null 2>&1 || true; fi

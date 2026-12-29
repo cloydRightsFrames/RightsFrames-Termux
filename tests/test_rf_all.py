@@ -81,9 +81,15 @@ class Phone:
         (self.state / 'backup' / 'targets').write_text('gdrive:RightsFrames\n')
         self.stub(self.repo / 'termux' / 'rf.sh', 'answer "rf $*" "rf-$1${2:+-${2#--}}"')
         self.stub(self.bin / 'dpkg', 'answer "dpkg $*" dpkg')
-        self.stub(self.bin / 'apt-get', 'answer "apt-get $*" "apt-${!#}$([[ $* != *" -s "* ]] || echo -s)"')
+        self.stub(self.bin / 'apt-get', '''kind=
+case " $* " in *' -s '*) kind=-s ;; *' --print-uris '*) kind=-uris ;; esac
+answer "apt-get $*" "apt-${!#}$kind"''')
         self.stub(self.bin / 'apt-mark', 'grep -xF "$2" "$ANSWERS/auto" 2>/dev/null')
-        self.stub(self.bin / 'apt-cache', 'for name in "${@:3}"; do cat "$ANSWERS/about-$name" 2>/dev/null; done')
+        self.stub(self.bin / 'apt-cache', '''case $1 in
+  show) for name in "${@:3}"; do cat "$ANSWERS/about-$name" 2>/dev/null; done ;;
+  -i) for name in "${@:4}"; do printf '%s\\nReverse Depends:\\n' "$name"; cat "$ANSWERS/users-$name" 2>/dev/null; done
+    [[ ! -f $ANSWERS/no-users ]] ;;
+esac''')
         self.stub(self.bin / 'rf-python',
                   '[[ "$1 $2" != "-m pip" ]] || { answer "pip ${*:3}" pip; exit; }\nexec "$REAL_PYTHON" "$@"')
         self.stub(self.bin / 'gh', 'answer "gh $*" "gh-$([[ $1 == auth ]] && echo auth || basename "${2%/pulls*}")"')
@@ -146,7 +152,12 @@ answer() {{
 
     def upgraded(self) -> bool:
         """Whether Termux's packages were changed, and not just looked at."""
-        return any(re.fullmatch(r'apt-get .*dist-upgrade', c) and ' -s ' not in c for c in self.calls())
+        return bool(self.upgrades())
+
+    def upgrades(self) -> list[str]:
+        """The calls that change Termux's packages, or fail to."""
+        return [c for c in self.calls() if re.fullmatch(r'apt-get .*dist-upgrade', c)
+                and ' -s ' not in c and ' --print-uris ' not in c]
 
 
 @pytest.fixture
@@ -248,7 +259,7 @@ def test_an_update_that_broke_off_is_finished(phone):
     phone.answer('apt-dist-upgrade-s', 'echo "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."')
     proc = phone.run()
     assert proc.returncode == 0, proc.out
-    assert screen(proc)['packages'] == 'OK 0 updated' and phone.upgraded()  # by apt, which repairs more
+    assert screen(proc)['packages'] == 'OK all up to date' and phone.upgraded()  # by apt, which repairs more
     assert all('-o APT::Get::Fix-Broken=true ' in c for c in phone.calls() if c.endswith(('-upgrade', ' update')))
     phone.answer('apt-dist-upgrade', 'echo "E: Sub-process dpkg returned an error code (1)"; exit 100')
     assert screen(phone.run())['packages'] == ('NO\ndpkg: error processing package git (--configure):\n'
@@ -291,7 +302,112 @@ def test_nothing_waiting_and_an_apt_that_fails(phone):
     assert screen(proc)['packages'] == 'NO\nW: Failed to fetch https://packages.example/ Could not resolve'
     # Where only one of several repositories did not answer, the others' updates still come.
     phone.answer('apt-dist-upgrade-s', f"cat <<'PLAN'\n{PLAN}PLAN\n")
-    assert screen(phone.run())['packages'] == 'OK 3 updated'
+    more = '\n▲ not every package list could be fetched, so there may be more (the next run looks again)'
+    assert screen(phone.run())['packages'] == 'OK 3 updated' + more
+    phone.answer('apt-update', 'echo "E: The repository \'https://tur.example\' no longer has a Release file."; exit 100')
+    proc = phone.run()
+    assert proc.returncode == 0 and screen(proc)['packages'] == 'OK 3 updated' + more
+    # The list's failure is not one of the update: that one is not tried a second time.
+    phone.answer('apt-update', 'echo "E: Failed to fetch https://tur.example/Release  404  Not Found"; exit 100')
+    phone.answer('apt-dist-upgrade', """echo 'dpkg: error processing archive /data/nano_8.7_aarch64.deb (--unpack):'
+echo " trying to overwrite '/data/usr/bin/pico', which is also in package pico 1.0"
+echo 'E: Sub-process /data/usr/bin/dpkg returned an error code (1)'; exit 100""")
+    proc = phone.run()
+    assert proc.returncode == 4 and len(phone.upgrades()) == 1
+    assert screen(proc)['packages'].splitlines()[2:] == [
+        'dpkg: error processing archive /data/nano_8.7_aarch64.deb (--unpack):',
+        "trying to overwrite '/data/usr/bin/pico', which is also in package pico 1.0",
+        'E: Sub-process /data/usr/bin/dpkg returned an error code (1)']
+
+
+HYDRA = 'Inst thc-hydra [9.6-1] (9.7-1 Termux-user-repository tur-packages:tur-packages [aarch64])\n'
+
+
+def no_download(phone: Phone, files: list[str], second: str, first: str = PLAN + HYDRA) -> None:
+    """apt cannot download these files, so it updates nothing. SECOND is its plan without them."""
+    uris = ''.join(f"'https://tur.example/pool/{f}' {f} 427448 SHA256:050dcdc0\n" for f in files)
+    phone.answer('apt-dist-upgrade-uris', f"cat <<'URIS'\nReading package lists...\n{uris}URIS\n")
+    phone.answer('apt-dist-upgrade-s', f"""if [[ $1 == *Preferences=* ]]; then
+  cat "$(sed 's/.*Preferences=\\([^ ]*\\).*/\\1/' <<<"$1")" >"$ANSWERS/pins"
+  cat <<'PLAN'
+{second}PLAN
+else
+  cat <<'PLAN'
+{first}PLAN
+fi""")
+    phone.answer('apt-dist-upgrade', """[[ $1 != *Preferences=* ]] || exit 0
+echo 'E: Failed to fetch https://tur.example/thc-hydra_9.7-1_aarch64.deb  404  Not Found [IP: 192.0.2.3 443]'
+echo 'E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?'; exit 100""")
+
+
+def test_a_package_that_cannot_be_downloaded_does_not_hold_up_the_others(phone):
+    no_download(phone, ['thc-hydra_9.7-1_aarch64.deb'], PLAN)
+    (phone.bin.parent / 'etc' / 'apt').mkdir(parents=True)
+    (phone.bin.parent / 'etc' / 'apt' / 'preferences').write_text('Package: nano\nPin: version 8*\nPin-Priority: 900')
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    assert screen(proc)['packages'] == ('OK 3 updated\n▲ not updated, as the download failed: thc-hydra '
+                                        '(the next run tries again)')
+    assert [' -o Dir::Etc::Preferences=' in c for c in phone.upgrades()] == [False, True]
+    # For this run only, and beside what the user set.
+    assert (phone.answers / 'pins').read_text().split('\n\n') == [
+        'Package: nano\nPin: version 8*\nPin-Priority: 900',
+        'Package: thc-hydra\nPin: version 9.7-1\nPin-Priority: -1\n']
+    assert not (phone.state / 'rf' / 'rf-all.pins').exists()
+    # Nothing but that one waiting: as up to date as it can be.
+    no_download(phone, ['thc-hydra_9.7-1_aarch64.deb'], '', first=HYDRA)
+    proc = phone.run()
+    assert proc.returncode == 0, proc.out
+    assert screen(proc)['packages'].startswith('OK all up to date\n▲ not updated, as the download failed: thc-hydra ')
+    assert len(phone.upgrades()) == 1
+    # But not where the lists could not be fetched either: that is a phone without a network.
+    phone.answer('apt-update', 'echo "W: Failed to fetch https://packages.example/ Could not resolve"')
+    proc = phone.run()
+    assert proc.returncode == 4
+    assert screen(proc)['packages'].startswith('NO\nW: Failed to fetch https://packages.example/ Could not resolve\n')
+
+
+@pytest.mark.parametrize('name, answer, body, who', [
+    ('openssl', 'users-openssl', '  thc-hydra\n |libcurl\n', 'libcurl'),
+    ('git', 'dpkg', '[[ $1 != "dpkg -S "*/git ]] || echo "git: ${1#dpkg -S }"', 'RightsFrames'),
+])
+def test_a_package_that_others_need_holds_up_all_of_them(phone, name, answer, body, who):
+    # An old library under new programs, or an old git over a new library, may not start any more.
+    phone.answer(answer, body)
+    no_download(phone, [f'{name}_1%3a4.1.1_aarch64.deb', 'thc-hydra_9.7-1_aarch64.deb'], 'Inst nano [8.6] (8.7)\n',
+                first=f'Inst {name} [1:4.1.0] (1:4.1.1)\nInst nano [8.6] (8.7)\n{HYDRA}')
+    proc = phone.run()
+    assert proc.returncode == 4
+    assert screen(proc)['packages'] == (f'NO {name} could not be downloaded, and {who} needs it: '
+                                        'nothing was updated, so run rf-all again later')
+    assert len(phone.upgrades()) == 1  # the one that could not download it
+    assert f'Package: {name}\nPin: version 1:4.1.1\n' in (phone.answers / 'pins').read_text()
+
+
+def test_what_is_left_after_a_failed_download_is_looked_at_again(phone):
+    # Two that only need each other may wait together.
+    phone.answer('users-libssh', '  thc-hydra\n')
+    no_download(phone, ['libssh_0.12_aarch64.deb'], PLAN, first=f'Inst libssh [0.11] (0.12)\n{PLAN}{HYDRA}')
+    assert screen(phone.run())['packages'].startswith(
+        'OK 3 updated\n▲ not updated, as the download failed: libssh, thc-hydra ')
+    no_download(phone, ['thc-hydra_9.7-1_aarch64.deb'], f'Remv nginx [1.31.0]\n{PLAN}')
+    proc = phone.run()
+    assert screen(proc)['packages'] == 'NO nginx would be removed: nothing was updated' and len(phone.upgrades()) == 1
+    # No third try, and none at all when leaving it out changes nothing.
+    no_download(phone, ['thc-hydra_9.7-1_aarch64.deb'], PLAN)
+    phone.answer('apt-dist-upgrade', 'echo "E: Failed to fetch https://tur.example/x.deb  404  Not Found"\n'
+                                     'echo "E: Unable to fetch some archives, maybe ..."; exit 100')
+    proc = phone.run()
+    assert proc.returncode == 4 and len(phone.upgrades()) == 2
+    assert screen(proc)['packages'].startswith('NO\nE: Failed to fetch https://tur.example/x.deb')
+    no_download(phone, [], PLAN + HYDRA)
+    assert screen(phone.run())['packages'].startswith('NO\nE: Failed to fetch https://tur.example/')
+    assert len(phone.upgrades()) == 1
+    # Nor when it cannot be told who needs it.
+    no_download(phone, ['thc-hydra_9.7-1_aarch64.deb'], PLAN)
+    phone.answer('no-users', '')
+    assert screen(phone.run())['packages'].startswith('NO\nE: Failed to fetch https://tur.example/')
+    assert len(phone.upgrades()) == 1
 
 
 def test_packages_are_left_alone_when_asked_and_outside_termux(phone):
