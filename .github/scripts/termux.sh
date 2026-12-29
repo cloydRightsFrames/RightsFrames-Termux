@@ -43,7 +43,7 @@ checkout() {
 
 case "${1:-}" in
   suite)
-    packages openssh util-linux procps cronie termux-services dash nodejs-lts rust
+    packages openssh util-linux procps cronie termux-services dash jq nodejs-lts rust
     checkout
     python -m venv --system-site-packages ~/venv
     ~/venv/bin/python -m pip install --disable-pip-version-check --require-hashes \
@@ -63,7 +63,8 @@ case "${1:-}" in
     packages gh
     checkout
     python tests/evidence_exchange.py check "$2"
-    GH_TOKEN="$token" bash tools/verify_release_external.sh
+    # gh asks Android which certificates to trust, and the image has no Android to ask.
+    GH_TOKEN="$token" SSL_CERT_FILE="$PREFIX/etc/tls/cert.pem" bash tools/verify_release_external.sh
     ;;
   *) sed -n '/^#   /p' "$0"; exit 1 ;;
 esac

@@ -26,7 +26,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
   exit 1
 fi
 
-set -Eeuo pipefail
+set -euo pipefail
 
 REPO='cloydRightsFrames/RightsFrames-Termux'
 TAG="${1:-}"
@@ -39,7 +39,7 @@ PYTHON=python3
 "$PYTHON" -c '' 2>/dev/null || PYTHON=python
 "$PYTHON" -c 'import sys; assert sys.version_info >= (3, 8)' 2>/dev/null || { echo 'ERROR: Python 3 is not installed' >&2; exit 1; }
 
-STEP='starting'
+STEP='asking GitHub for the newest release'
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 trap 'echo "INDEPENDENT_EXTERNAL_VERIFICATION=FAILED ($STEP)" >&2' ERR

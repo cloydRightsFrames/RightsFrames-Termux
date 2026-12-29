@@ -152,8 +152,8 @@ def release(tmp_path):
 def failed(result: tuple[int, str]) -> str:
     """The step that a failed check names."""
     code, out = result
-    assert code != 0 and 'PASSED' not in out, out
-    return out.rsplit('INDEPENDENT_EXTERNAL_VERIFICATION=FAILED (', 1)[1].split(')\n')[0]
+    assert code != 0 and 'PASSED' not in out and out.count('=FAILED (') == 1, out
+    return out.split('INDEPENDENT_EXTERNAL_VERIFICATION=FAILED (')[1].split(')\n')[0]
 
 
 @pytest.mark.parametrize('tag', [(), (TAG,)])
@@ -226,6 +226,12 @@ def test_the_check_of_earlier_releases_leads_to_this_one(release):
         code, out = release.check(*args, script=old)
         assert code == 0 and out.endswith('INDEPENDENT_EXTERNAL_VERIFICATION=PASSED\n'), out
     assert release.check(REPO, script=old) == (1, 'ERROR: version tag required\n')
+
+
+def test_a_github_that_cannot_be_asked_is_named(release):
+    release.program('gh', f'#!{shutil.which("sh")}\necho certificate signed by unknown authority >&2\nexit 1\n')
+    assert failed(release.check()) == 'asking GitHub for the newest release'
+    assert failed(release.check(TAG)) == 'downloading the release'
 
 
 def test_a_missing_program_is_named(release):
