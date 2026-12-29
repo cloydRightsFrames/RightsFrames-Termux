@@ -48,7 +48,7 @@ flowchart LR
   elsewhere decide which fork is genuine.
 - **The loss of an anchor that is public but in no backup.** Nobody can continue such a
   record. The node backs up right after each anchor, which leaves minutes, or as long as no
-  backup target can be reached.
+  backup gets through.
 - RFC 3161 time-stamps and Ed25519 witness cosignatures are classical signatures.
 - Witnesses are supported but not yet cosigning the live record, and no independent
   security review has been done yet.
