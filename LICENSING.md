@@ -44,6 +44,7 @@ anniversary:
 | v0.4.0 and earlier | | already MIT |
 | v0.5.0, v0.6.0 | 2026-12-04 | 2028-12-04 |
 | v0.7.0 | 2026-12-23 | 2028-12-23 |
+| v0.8.0 | 2026-12-29 | 2028-12-29 |
 | later versions | the release's date on GitHub | two years after it |
 
 ## Earlier versions stay MIT

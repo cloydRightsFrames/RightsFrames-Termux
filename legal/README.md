@@ -6,8 +6,8 @@ hand, a fee or a lawyer.
 
 ## What is left, in this order
 
-1. **Sign the ownership declaration**, once v0.8.0 is out. One command on the phone shows it,
-   asks three questions and takes your typed name as the signature:
+1. **Sign the ownership declaration** for v0.8.0. One command on the phone shows it, asks three
+   questions and takes your typed name as the signature:
 
    ```bash
    python ~/RightsFrames-Termux/legal/sign_declaration.py

@@ -18,7 +18,7 @@ damages and attorney's fees (§ 412). Dates and fees checked on 2026-12-29.
   |---|---|---|
   | v0.5.0, v0.6.0 | 2026-12-04 | **2027-03-04** |
   | v0.7.0 | 2026-12-23 | **2027-03-23** |
-  | v0.8.0 | on its release | three months later |
+  | v0.8.0 | 2026-12-29 | **2027-03-29** |
 
   Code that stood in this public repository before its release was published earlier, so
   its window is shorter or already over. Registration still helps against infringement
