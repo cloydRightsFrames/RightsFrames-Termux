@@ -112,7 +112,10 @@ jobs:
       - name: The whole suite inside Termux
         run: |
           mkdir "$RUNNER_TEMP/in"
-          git bundle create "$RUNNER_TEMP/in/repo.bundle" HEAD
+          # Some tests compare the checkout with main and want the release tags: a clone of the
+          # bundle has both.
+          git update-ref refs/heads/main refs/remotes/origin/main
+          git bundle create "$RUNNER_TEMP/in/repo.bundle" HEAD main --tags
           docker run --rm --security-opt seccomp=unconfined -v "$RUNNER_TEMP/in:/in:ro" \
             -v "$PWD/.github/scripts/termux.sh:/termux.sh:ro" "$TERMUX" bash /termux.sh suite
 

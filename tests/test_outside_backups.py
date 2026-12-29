@@ -29,7 +29,8 @@ SFTP, S3 = needs('rclone', 'sshd'), needs('rclone', 'versitygw')
 
 
 class Server:
-    """One server of others: `target` is what rf-backup is told, `folder` where the server keeps it."""
+    """One server of others: `target` is what rf-backup is told, `folder` where the server keeps it,
+    `refused` the settings of a login that is not allowed in."""
 
     def __init__(self, tmp: Path):
         self.home, self.port = tmp / type(self).__name__.lower(), free_port()
@@ -61,6 +62,8 @@ Subsystem sftp internal-sftp
         self.target = f'pc:{self.folder}'
         self.remote = {'type': 'sftp', 'host': '127.0.0.1', 'port': self.port, 'user': getpass.getuser(),
                        'key_file': login, 'known_hosts_file': self.home / 'known_hosts'}
+        # Not another user: Termux's own sshd takes every name for the phone's one user.
+        self.refused = {'key_file': self.key('stranger')[0]}
 
     def key(self, name: str) -> tuple[Path, str]:
         key, path = Ed25519PrivateKey.generate(), self.home / name
@@ -81,6 +84,7 @@ class Versity(Server):
         self.target = 's3:a-bucket/RightsFrames'
         self.remote = {'type': 's3', 'provider': 'Other', 'access_key_id': 'test-login', 'region': 'us-east-1',
                        'secret_access_key': 'test-secret', 'endpoint': f'http://127.0.0.1:{self.port}'}
+        self.refused = {'secret_access_key': 'wrong'}
 
 
 def configure(node, *servers: Server, **changes: str) -> str:
@@ -159,12 +163,8 @@ def test_old_copies_go_from_the_server_only_after_a_new_one_is_proven(phone, ser
     assert [archive.name for archive in archives(server.folder)] == [made[0], *made[2:]]
 
 
-@pytest.mark.parametrize('kind, change', [
-    pytest.param(OpenSSH, {'user': 'nobody-here'}, marks=SFTP), pytest.param(Versity, {'secret_access_key': 'wrong'}, marks=S3)])
-def test_a_login_the_server_refuses_is_incomplete_and_says_why(phone, tmp_path, kind, change):
-    server = kind(tmp_path)
-    with server.running():
-        proc = backup(phone, targets=configure(phone, server, **change))
+def test_a_login_the_server_refuses_is_incomplete_and_says_why(phone, server):
+    proc = backup(phone, targets=configure(phone, server, **server.refused))
     assert proc.returncode == 2 and 'not backed up: ' in proc.out, proc.out
     assert not server.folder.exists() and phone.entry_types()[-1] != 'node.backup'
 
