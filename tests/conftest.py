@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import tempfile
 from pathlib import Path
 
@@ -69,6 +70,11 @@ def pytest_configure(config: pytest.Config) -> None:
         del os.environ[name]
     # Module-scoped fixtures are set up before the function-scoped fixture below runs.
     os.environ[SUITE_VARIABLE] = 'v5'
+    # Started in the background (`&` in a script, nohup), this process ignores Ctrl-C and a
+    # hang-up, and so would every program that a test starts. A handler is not inherited.
+    for number in (getattr(signal, name, None) for name in ('SIGINT', 'SIGHUP')):
+        if number is not None and signal.getsignal(number) is signal.SIG_IGN:
+            signal.signal(number, lambda *_: None)
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
