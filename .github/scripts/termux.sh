@@ -32,15 +32,24 @@ set -euo pipefail
 packages() {
   # As on a new phone (docs/CONTINUITY.md), with what the packages recommend: compiling cffi and
   # pydantic-core, which have no build for Android, takes the Clang that python-pip recommends.
-  # While a mirror is being updated, its list does not fit its files. So up to five tries, each
-  # with a mirror picked anew.
-  local try=1
-  until pkg --check-mirror upgrade -y && pkg install -y git python python-cryptography rclone "$@"; do
-    [ "$try" -lt 5 ] || return 1
-    echo "try $try of 5: Termux's packages did not all come in; the next try is in a minute"
-    try=$((try + 1))
-    sleep 60
+  # Left alone, pkg takes one of some seventy mirrors at random, and a few of them send GitHub's
+  # machines less than 100 kB a second: then the job runs out of time. So the first try goes to
+  # Termux's own server, which sent 149 MB in two seconds. While a mirror is being updated, its
+  # list does not fit its files; then a mirror in North America or Europe follows.
+  local mirrors="$PREFIX/etc/termux/mirrors" from failed=''
+  for from in default north_america europe default; do
+    if [ -n "$failed" ]; then
+      echo "Termux's packages did not all come in ($failed). In a minute the next try ($from)."
+      sleep 60
+    fi
+    ln -sfn "$mirrors/$from" "$PREFIX/etc/termux/chosen_mirrors"
+    if pkg --check-mirror upgrade -y &&
+      pkg install -y git python python-cryptography rclone "$@"; then
+      return
+    fi
+    failed=$from
   done
+  return 1
 }
 checkout() {
   git -c advice.detachedHead=false clone -q /in/repo.bundle ~/RightsFrames-Termux
