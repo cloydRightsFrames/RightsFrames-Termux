@@ -139,9 +139,9 @@ The owner, Charlie Loyd, designed RightsFrames, directed its development, integr
 and verified the results, and runs the node behind the live record.
 
 - **AI-assisted development.** A large share of the code was written by AI tools under that
-  direction: Claude Code, and GitHub Copilot Autofix for small fixes to scanner findings.
-  OpenAI's Codex reviewed changes. [docs/IP-OWNERSHIP.md](docs/IP-OWNERSHIP.md) counts the
-  commits that name one, and says what this means for the rights in the code.
+  direction: Claude Code, OpenAI's ChatGPT, and GitHub Copilot Autofix for small fixes to scanner
+  findings. OpenAI's Codex reviewed changes. [docs/IP-OWNERSHIP.md](docs/IP-OWNERSHIP.md) counts
+  the commits that name one, and says what this means for the rights in the code.
 - **Other people.** Two reviewers approve every change to `main`. The software stands on the
   packages in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), on open IETF and C2SP formats,
   and on the programs, libraries and test vectors of others that it is tested against.

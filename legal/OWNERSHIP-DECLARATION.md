@@ -40,9 +40,9 @@ I, **Charlie Loyd** (the "Owner"), declare:
    Dependabot were merged by me or, at my request, by the reviewers named in point 1.
 
 4. **AI-assisted work.** Code and text produced with AI tools (Claude Code by
-   Anthropic and GitHub Copilot Autofix) were produced at my direction, under my own
-   accounts with those providers or on my repository. I reviewed them, and they were
-   merged by me or, at my request, by the reviewers named in point 1. I have not given
+   Anthropic, ChatGPT by OpenAI and GitHub Copilot Autofix) were produced at my direction,
+   under my own accounts with those providers or on my repository. I reviewed them, and they
+   were merged by me or, at my request, by the reviewers named in point 1. I have not given
    any other person rights in them. Other AI tools that wrote code or text in the Project (tick one):
    - [ ] None.
    - [ ] These: ______________________________________________

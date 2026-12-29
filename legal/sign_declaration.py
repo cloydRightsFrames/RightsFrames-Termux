@@ -71,8 +71,8 @@ def complete(form: str) -> str:
         form = fill(form, '- [ ] No employer,', '- [x] No employer,')
     else:
         form = fill(form, '- [ ] Exceptions, with details: ' + '_' * 46, f'- [x] Exceptions, with details: {claims}')
-    tools = answer('Did AI tools other than Claude Code and Copilot Autofix write code or text in it\n'
-                   '(ChatGPT, Codex, Gemini, Qwen and the like)? Type none, or which ones: ')
+    tools = answer('Did AI tools other than Claude Code, ChatGPT and Copilot Autofix write code or text\n'
+                   'in it (Codex, Gemini, Qwen and the like)? Type none, or which ones: ')
     if tools.lower() in NONE:
         form = fill(form, '- [ ] None.', '- [x] None.')
     else:

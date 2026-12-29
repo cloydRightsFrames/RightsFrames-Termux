@@ -33,7 +33,8 @@ every release is an annotated tag built, reproduced and attested by
 
 ### Changed
 - **The ownership declaration is signed for everything up to v0.8.0**, on 29 December 2026
-  (`docs/IP-OWNERSHIP.md`, `legal/README.md`).
+  (`docs/IP-OWNERSHIP.md`, `legal/README.md`). In it the owner names OpenAI's ChatGPT as a further
+  AI tool that wrote code. The README, the ownership record and the copyright worksheet now say so.
 - **The node's backup has been restored from Google Drive for the first time.** Right after the
   release of v0.8.0, `rf-all` fetched the newest one from there and restored it, as a test.
   [docs/VALIDATION.md](docs/VALIDATION.md) no longer lists that as open.

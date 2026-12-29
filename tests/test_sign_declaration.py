@@ -78,10 +78,10 @@ def test_the_hash_of_a_copy_cannot_be_used_to_guess_the_answers_in_it(phone):
 
 
 def test_exceptions_and_other_tools_are_written_down(phone):
-    code, screen = sign(phone, 'Acme Ltd, from a contract of 2025', 'ChatGPT', 'Springfield', 'Charlie Loyd')
+    code, screen = sign(phone, 'Acme Ltd, from a contract of 2025', 'Gemini', 'Springfield', 'Charlie Loyd')
     assert code == 0, screen
     text = signed(phone)[0].read_text(encoding='utf-8')
-    assert '- [x] Exceptions, with details: Acme Ltd, from a contract of 2025' in text and '- [x] These: ChatGPT' in text
+    assert '- [x] Exceptions, with details: Acme Ltd, from a contract of 2025' in text and '- [x] These: Gemini' in text
     assert '- [ ] No employer,' in text and '- [ ] None.' in text
 
 
