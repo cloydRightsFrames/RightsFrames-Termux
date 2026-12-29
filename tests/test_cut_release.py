@@ -224,6 +224,10 @@ def test_the_same_command_goes_on_where_it_stopped(world):
     code, out = world.cut()
     assert code == 1 and 'NOT DONE: the release is not there yet' in out, out
     assert world.on_github()[f'refs/tags/{TAG}'].split()[1] == made
+    world.answers(commit=[None])  # gh is signed out by now: it says so at once, and does not wait
+    code, out = world.cut()
+    assert code == 1 and out.endswith('\nNOT DONE: gh cannot read the repository (gh auth login signs it in)\n'), out
+    world.answers(commit=[{'sha': 'x'}])
     (world.phone / 'new').write_text('x')
     world.answers(release=[{'assets': [{}] * 4}], checks=[checks(check('test', 'failure'))])
     code, out = world.cut()

@@ -37,7 +37,7 @@ from 2026-09-09 to 2026-12-29, counted by author account.
 | `charlieloydrightsframes2027` | contributor | 32 | Used by a reviewer who is not the owner, to review, approve and merge at the owner's request; see Signed assignments below. 31 of its commits were made by the owner's Claude Code sessions, which work through this account; one accepts a suggestion of Copilot Autofix (#61), and 13 more such suggestions were accepted on pull requests through it. |
 | `dependabot[bot]` | automation | 74 | GitHub Dependabot: dependency version and hash updates, merged by the owner or, at the owner's request, by a reviewer. These change version numbers and hashes, not original expression. |
 | `claude` | AI tool | (co-author) | Claude Code (Anthropic), operated by the owner. 66 of the 193 commits name it. |
-| `github-advanced-security[bot]` | AI tool | (co-author) | GitHub Copilot Autofix: 22 suggestions accepted on pull requests, which are part of 13 commits on `main` (#21, #42, #45, #61, #126, #129, #141 to #145, #168, #175). |
+| `github-advanced-security[bot]` | AI tool | (co-author) | GitHub Copilot Autofix: 22 suggestions accepted on pull requests, which are part of 13 commits on `main` (#21, #42, #45, #61, #126, #129, #141 to #145, #168, #175). Two more, accepted through `JessicaGypsy`, are part of #220, the pull request of v0.8.0. |
 | `web-flow` | platform | (committer) | GitHub's committer identity for merges and web edits. It authors nothing. |
 
 ## Signed assignments

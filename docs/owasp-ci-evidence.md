@@ -7,6 +7,18 @@ This prevents the experimental pip analyzer from interpreting hash continuation
 lines as packages and ensures the test lock is included. Original locks and
 their SHA-256 hashes are retained as evidence.
 
+Two kinds of files are left out of the scanner's copy, and input.json names each one.
+Neither belongs to the product, and another check on the same change reads them:
+
+- The locks of the CI tools (.github/**/requirements*.txt): "Dependency audit
+  (pip-audit)" checks them against PyPI's advisories.
+- The Go modules of the programs that the tests run RightsFrames against
+  (tests/outside/go.mod and go.sum): "Trivy Container & IaC Scan" checks them by their
+  exact names and fails from a medium finding on. Dependency-Check matches Go modules
+  by parts of their names. On 29 December 2026 it reported 15 of them, for example
+  Google's module cloud.google.com/go/auth 0.23.2 as the Go language 0.23.2; the
+  Go vulnerability database and GitHub's advisories had no entry for any of the 15.
+
 The existing NVD_API_KEY repository secret is reused. An explicit NVD refresh
 is required on every run. The report must show an NVD check during this run,
 checked and modified timestamps no older than 24 hours, no update fallback,

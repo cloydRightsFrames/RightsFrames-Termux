@@ -92,6 +92,7 @@ checks() {
 }
 
 git fetch --quiet origin main || die 'GitHub cannot be reached; run the same command again later'
+api "commits/$(git rev-parse origin/main)" --jq .sha >/dev/null || die 'gh cannot read the repository (gh auth login signs it in)'
 ON_GITHUB="$(git ls-remote origin "refs/tags/$V")" || die 'GitHub cannot be reached; run the same command again later'
 if [ -z "$ON_GITHUB" ]; then
   EDITED="$(git status --porcelain --untracked-files=no)"
@@ -105,7 +106,6 @@ $EDITED"
   # An earlier try may have made the tag and not have got it to GitHub.
   LOCAL="$(git rev-parse --quiet --verify "refs/tags/$V^{commit}" || true)"
   [ -z "$LOCAL" ] || [ "$LOCAL" = "$SHA" ] || die "tag $V is on another commit here, and not on GitHub: git tag -d $V removes it"
-  api "commits/$SHA" --jq .sha >/dev/null || die 'gh cannot read the repository (gh auth login signs it in)'
   checks "$SHA"
   if [ -z "$LOCAL" ]; then
     if [ -n "$(git config user.signingkey || true)" ]; then

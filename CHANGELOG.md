@@ -107,6 +107,10 @@ audit.
   starlette 1.11.2 and opentelemetry-api 1.46.2; for the checks on GitHub CodeQL 4.39.7,
   TruffleHog 3.100.2, Semgrep 1.190.0, Ruff 0.17.8 and what Semgrep, Ruff and pip-audit need.
   Semgrep now asks for fixed opentelemetry versions itself, so the lock no longer forces them.
+- **The OWASP check leaves the Go modules of the new test programs to Trivy**, a required check
+  as well. It matches Go modules by parts of their names, and took a helper library for the Go
+  language itself; Trivy knows them by their exact names. Each scan's evidence names what it left
+  out (`docs/owasp-ci-evidence.md`).
 
 ### Fixed
 - **The release check looks at every attestation that it reports**

@@ -128,6 +128,27 @@ class OwaspEvidenceTests(unittest.TestCase):
             self.assertTrue((snapshot / e.LOCKS[0]).is_file())
             self.assertEqual(e.exclude_ci_tool_locks(snapshot), [])
 
+    def test_go_modules_of_the_test_programs_are_left_to_trivy(self):
+        root = PATH.parents[1]
+        with tempfile.TemporaryDirectory() as folder:
+            snapshot = Path(folder)
+            for name in (*e.GO_TEST_MODULES, "tests/outside/crosscheck/main.go", "go.mod"):
+                (snapshot / name).parent.mkdir(parents=True, exist_ok=True)
+                (snapshot / name).write_text("module example\n")
+            self.assertEqual(e.exclude_go_test_modules(snapshot), ["tests/outside/go.mod", "tests/outside/go.sum"])
+            self.assertTrue((snapshot / "tests/outside/crosscheck/main.go").is_file())
+            self.assertTrue((snapshot / "go.mod").is_file())  # a product written in Go would be scanned
+            self.assertEqual(e.exclude_go_test_modules(snapshot), [])
+        # What is left out here, Trivy reads: the whole checkout, and medium findings fail it.
+        workflow = (root / ".github/workflows/codeql-advanced.yml").read_text(encoding="utf-8")
+        trivy = workflow.split("\n  trivy-scan:\n")[1].split("upload-sarif")[0]
+        for setting in ('scan-type: "fs"', 'scan-ref: "."', 'severity: "CRITICAL,HIGH,MEDIUM"', 'exit-code: "1"'):
+            self.assertIn(setting, trivy)
+        self.assertNotIn("skip", trivy)
+        self.assertNotIn("ignore", trivy)
+        self.assertFalse(list(root.glob(".trivyignore*")) + list(root.glob("trivy.y*ml")))
+        self.assertTrue(all((root / name).is_file() for name in e.GO_TEST_MODULES))
+
     def test_unhashed_requirement_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
