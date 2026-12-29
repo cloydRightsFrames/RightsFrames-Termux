@@ -1,12 +1,13 @@
 # rf-node-pins
 
-Written only by `termux/rf-daily.sh` on the RightsFrames Termux node. Every day the
-node signs a new ledger anchor (Ed25519 + ML-DSA-65, or with signature suite v6
-Ed25519 + ML-DSA-87 + SLH-DSA-SHA2-256s), pins it here, and publishes the proof that
-the ledger it signs is the previous day's ledger with entries appended.
+Written only by `termux/rf-daily.sh` on the RightsFrames Termux node. Every day, and when
+a recorded run of an AI agent starts and ends, the node signs a new ledger anchor
+(Ed25519 + ML-DSA-65, or with signature suite v6 Ed25519 + ML-DSA-87 +
+SLH-DSA-SHA2-256s), pins it here, and publishes the proof that the ledger it signs is
+the one before it with entries appended.
 
-- `node-pins.jsonl`: one line per daily anchor (seq, anchor_hash, ledger_count,
-  key_id, times). Lines are only ever appended.
+- `node-pins.jsonl`: one line per anchor (seq, anchor_hash, ledger_count, key_id,
+  times). Lines are only ever appended.
 - `proofs/AAAAAAAA-BBBBBBBB.json`: an rf.consistency.v1 append-only proof from pinned
   anchor A to pinned anchor B: two signed anchors and their public keys, no ledger
   entry. A published proof is never changed or removed.
