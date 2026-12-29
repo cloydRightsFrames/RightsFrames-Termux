@@ -1936,14 +1936,14 @@
    ]
   }
  ],
- "origin": "rightsframes/anchor-log/ca7c7a077b0be82d477741012b7afe40804b9c13667cb81e0f27e9e207dd1fee",
+ "origin": "rightsframes.online/anchor-log/ca7c7a077b0be82d477741012b7afe40804b9c13667cb81e0f27e9e207dd1fee",
  "log_seed": "59d1b346fcc3c712da503623c40ec78601076ac873060bec4df8fcb5780ed6bc",
- "log_vkey": "rightsframes/anchor-log/ca7c7a077b0be82d477741012b7afe40804b9c13667cb81e0f27e9e207dd1fee+9ae14cfa+ATb72ijDD+FJ1oWPBzKZj1R3PjdVf3+2d0FyulS0ZeuH",
+ "log_vkey": "rightsframes.online/anchor-log/ca7c7a077b0be82d477741012b7afe40804b9c13667cb81e0f27e9e207dd1fee+dc462f10+ATb72ijDD+FJ1oWPBzKZj1R3PjdVf3+2d0FyulS0ZeuH",
  "witness_name": "witness.example.org/w1",
  "witness_seed": "e5477e08cbde79f3e7363fd56f62416a156b59efd3a9ddb9c4e938e5b54e7cf0",
  "witness_vkey": "witness.example.org/w1+d4edcfd8+BHa0Rs1hXeXMA9paxWgr/ACEQP1Jq5n3LUyhblJIINQz",
  "checkpoint_size": 13,
- "checkpoint_text": "rightsframes/anchor-log/ca7c7a077b0be82d477741012b7afe40804b9c13667cb81e0f27e9e207dd1fee\n13\nVNEgNQtFEMrY8zPLINdYnQwnylCcM/fy7Vum7JLcRX0=\n",
- "signed_note": "rightsframes/anchor-log/ca7c7a077b0be82d477741012b7afe40804b9c13667cb81e0f27e9e207dd1fee\n13\nVNEgNQtFEMrY8zPLINdYnQwnylCcM/fy7Vum7JLcRX0=\n\n— rightsframes/anchor-log/ca7c7a077b0be82d477741012b7afe40804b9c13667cb81e0f27e9e207dd1fee muFM+hMF3IKG7hfF5TWV7fd/cTdPrbhtw1HD/YOs4S2HoveBus43e2ghnHpm9GNREYSev6zo4HPKZI1JFNE4rV37jA8=\n",
- "cosigned_note": "rightsframes/anchor-log/ca7c7a077b0be82d477741012b7afe40804b9c13667cb81e0f27e9e207dd1fee\n13\nVNEgNQtFEMrY8zPLINdYnQwnylCcM/fy7Vum7JLcRX0=\n\n— rightsframes/anchor-log/ca7c7a077b0be82d477741012b7afe40804b9c13667cb81e0f27e9e207dd1fee muFM+hMF3IKG7hfF5TWV7fd/cTdPrbhtw1HD/YOs4S2HoveBus43e2ghnHpm9GNREYSev6zo4HPKZI1JFNE4rV37jA8=\n— witness.example.org/w1 1O3P2AAAAABrEoVWZ67qUAM4dkg9Wb5vlO74cqNWNN5uipH+LonkvWSHkkYjCrF9RoZt215jYWCDQ99OlCGkwkZKAGQrw5ewnwffDQ==\n"
+ "checkpoint_text": "rightsframes.online/anchor-log/ca7c7a077b0be82d477741012b7afe40804b9c13667cb81e0f27e9e207dd1fee\n13\nVNEgNQtFEMrY8zPLINdYnQwnylCcM/fy7Vum7JLcRX0=\n",
+ "signed_note": "rightsframes.online/anchor-log/ca7c7a077b0be82d477741012b7afe40804b9c13667cb81e0f27e9e207dd1fee\n13\nVNEgNQtFEMrY8zPLINdYnQwnylCcM/fy7Vum7JLcRX0=\n\n— rightsframes.online/anchor-log/ca7c7a077b0be82d477741012b7afe40804b9c13667cb81e0f27e9e207dd1fee 3EYvEDQfRwO3X/FrQfSQl3V7WuBP+ni+Pgm1CbTJdYxZCnsqXIXcuKbIPtDbQ1WIHes8x/jy1E9Eu+AuQIg4CTe5bAY=\n",
+ "cosigned_note": "rightsframes.online/anchor-log/ca7c7a077b0be82d477741012b7afe40804b9c13667cb81e0f27e9e207dd1fee\n13\nVNEgNQtFEMrY8zPLINdYnQwnylCcM/fy7Vum7JLcRX0=\n\n— rightsframes.online/anchor-log/ca7c7a077b0be82d477741012b7afe40804b9c13667cb81e0f27e9e207dd1fee 3EYvEDQfRwO3X/FrQfSQl3V7WuBP+ni+Pgm1CbTJdYxZCnsqXIXcuKbIPtDbQ1WIHes8x/jy1E9Eu+AuQIg4CTe5bAY=\n— witness.example.org/w1 1O3P2AAAAABrLSqbaXjCvzEzbYPPdRXb71Jfz8Y0/jWXwfoCYRH/8WY7X4DZabL3MCiHIU6+BZTIQQ71ZU0cbYY1rb3rQ5nR05rRAw==\n"
 }

@@ -102,7 +102,7 @@ func generate() {
 			v.Consistency = append(v.Consistency, c)
 		}
 	}
-	v.Origin = "rightsframes/anchor-log/" + v.Leaves[0]
+	v.Origin = "rightsframes.online/anchor-log/" + v.Leaves[0]
 	logSeed, witnessSeed := seed("rightsframes test log key"), seed("rightsframes test witness key")
 	v.LogSeed, v.WitnessSeed = hex.EncodeToString(logSeed), hex.EncodeToString(witnessSeed)
 	v.WitnessName = "witness.example.org/w1"

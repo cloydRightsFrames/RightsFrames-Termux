@@ -19,9 +19,11 @@ RightsFrames node. That includes the public witness network at witness-network.o
 
 - **The log** is the node's anchor log. Leaf *i* is the raw 32-byte `anchor_hash` of
   anchor *i*, in an RFC 6962 / RFC 9162 Merkle tree.
-- **The origin** is `rightsframes/anchor-log/` followed by the anchor hash of anchor 1.
-  It is derived from the ledger and cannot be configured, so one node has exactly one
-  origin. A second origin for the same node is impossible.
+- **The origin** is the log's name: `rightsframes.online/anchor-log/` followed by the
+  anchor hash of anchor 1. The domain is the project's own, as the witness network
+  recommends, and the hash gives every node a name of its own. It is derived from the
+  ledger and cannot be configured, so one node has exactly one origin. A second origin
+  for the same node is impossible.
 - **The checkpoint key** is a separate Ed25519 key, `checkpoint_key.pem` in the data
   directory. It is sealed like the anchor keys (key role `checkpoint`), or it stays in
   a device through `RF_CHECKPOINT_SIGNER_COMMAND` (see EXTERNAL-SIGNERS.md). It does not
@@ -245,6 +247,11 @@ to a witness the node runs.
   be.
 - **Changing the checkpoint key is manual.** Witnesses are configured with the key and
   do not follow changes on their own. A new key means asking every witness again.
+- **A witness configured before the log's name changed has to be asked again too.** Up to
+  v0.7.0 the origin began with `rightsframes/` instead of `rightsframes.online/`. Such a
+  witness answers that it does not know the log until its operator adds the new log
+  verifier key (`show` prints it). A checkpoint it cosigned under the old name is refused,
+  so export evidence with `--no-checkpoint` until it has cosigned the new one.
 - **Not every witness has a post-quantum key yet.** A node can add a witness's ML-DSA-44
   key next to its Ed25519 key at any time (`add-witness` with the second key, same URL).
   Until enough of your witnesses have one, `--pq-only` does not count witness evidence.
