@@ -7,6 +7,13 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Added
+- **One command for everything on the phone** (`rf-all`, also `rf all`; README "Termux Node:
+  One Command"). It makes a backup if one is due, updates Termux's packages, the checkout, its
+  locked Python packages, the commands and an installed `rightsframes-verify`, runs
+  `rf up --full`, and checks the node, the website and the open pull requests. Each step is one
+  line, a step that fails says why while the others still run, and the end is ALL DONE or NOT
+  ALL DONE. Termux's packages are left as they are when the update would remove a program you
+  installed, or move Python or PostgreSQL to a version that cannot use what is on the phone.
 - **A recorded agent run can no longer disappear** (`rf oversight run`, README "Termux Node:
   One Command"). It now goes into the ledger before the command begins, and again when it
   ends. On a node that runs rf-daily, each of the two is sealed at once: anchored, pinned,
@@ -64,8 +71,9 @@ every release is an annotated tag built, reproduced and attested by
   anchor that could not be pushed goes out the same way when GitHub answers again, without a
   second one. A run that never ended is named by the next. On a phone that already has the
   timer, `rf install` adds the catch-up line, and `rf doctor` says so until then. Installing
-  again now keeps the time you chose, and a timer line that is commented out no longer counts
-  as a schedule.
+  again now keeps the time you chose, leaves a timer that is already right as it is without
+  saving one more copy of it, and a timer line that is commented out no longer counts as a
+  schedule.
 - **The nightly backup is made up for as well** (rf-backup 1.2.0). Its timer had the same gap.
   The catch-up line of rf-daily now asks for the backup too, once the day is done: for one that
   the phone slept through or that broke off, and for the copy to a target that was out of

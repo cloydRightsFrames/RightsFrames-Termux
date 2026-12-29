@@ -8,9 +8,11 @@
 #                           services and phone on one screen, and the next command
 #    rf up                  update, verify, attest, anchor, pin, publish, report
 #    rf up --dry-run        what rf up would do; changes nothing
+#    rf all                 everything on this phone updated and checked in one go: a
+#                           backup, Termux's packages, the code, the node (rf-all.sh)
 #    rf doctor              what this phone is missing, and the fix for each
-#    rf install             rf, rf-sync, rf-attest and rf-daily as commands, the
-#                           daily run scheduled with cron, tab completion. An
+#    rf install             rf, rf-all, rf-sync, rf-attest and rf-daily as commands,
+#                           the daily run scheduled with cron, tab completion. An
 #                           rf that is already yours (a launcher, an alias) is
 #                           never replaced: this one is then installed as rfn
 #    rf tailscale [renew]   Tailscale's state and node key expiry; renew the key
@@ -1120,7 +1122,7 @@ cmd_install() {
   [[ $name == rf ]] || note "$name" "this command is $name here: $name up, $name doctor, $name tailscale, ..."
   [[ :$PATH: == *":$dir:"* ]] || warn "PATH" "add $dir to PATH"
   local tool rc=0
-  for tool in rf-sync rf-attest; do
+  for tool in rf-all rf-sync rf-attest; do
     taken="$(name_taken_by "$tool" "$TERMUX_DIR/$tool.sh")"
     if [[ -n $taken ]]; then warn "$tool" "taken by $taken: left alone"; continue; fi
     rc=0
@@ -1156,11 +1158,12 @@ cmd_completion() {
 _rf() {
   local cur=${COMP_WORDS[COMP_CWORD]} cmd=${COMP_WORDS[1]:-}
   if ((COMP_CWORD == 1)); then
-    COMPREPLY=($(compgen -W "status up doctor install tailscale sync attest daily pinnacle reclaim backup verify receipt proof evidence demo check rotate kit oversight seal witness repair pin logs completion version help" -- "$cur"))
+    COMPREPLY=($(compgen -W "status up all doctor install tailscale sync attest daily pinnacle reclaim backup verify receipt proof evidence demo check rotate kit oversight seal witness repair pin logs completion version help" -- "$cur"))
     return
   fi
   case $cmd in
     up) COMPREPLY=($(compgen -W "--dry-run --anchor --no-anchor --no-sync --heal --full --force --restart --verbose --quiet" -- "$cur")) ;;
+    all) COMPREPLY=($(compgen -W "--no-packages --install --help" -- "$cur")) ;;
     logs) COMPREPLY=($(compgen -W "up sync daily attest pinnacle" -- "$cur")) ;;
     doctor|status) COMPREPLY=($(compgen -W "--strict" -- "$cur")) ;;
     install) COMPREPLY=($(compgen -W "--no-cron --name" -- "$cur")) ;;
@@ -1537,7 +1540,7 @@ cmd_logs() {
 cmd_version() {
   printf 'rf %s\n' "$RF_CLI_VERSION"
   local tool
-  for tool in rf-sync rf-attest rf-daily; do
+  for tool in rf-all rf-sync rf-attest rf-daily; do
     "$BASH" "$TERMUX_DIR/$tool.sh" --version 2>/dev/null | sed 's/^/  /' || true
   done
   printf '  checkout %s at %s\n' "$(tilde "$RF_REPO_DIR")" "$(g rev-parse --short=10 HEAD 2>/dev/null || printf 'unknown')"
@@ -1553,6 +1556,7 @@ main() {
       [[ ${1:-} == --strict ]] && strict=1
       local rc=0; dashboard "$strict" || rc=$?; exit "$rc" ;;
     up) cmd_up "$@" ;;
+    all) exec "$BASH" "$TERMUX_DIR/rf-all.sh" "$@" ;;
     doctor) cmd_doctor "$@" ;;
     install|--install) cmd_install "$@" ;;
     sync) exec "$BASH" "$TERMUX_DIR/rf-sync.sh" "$@" ;;
