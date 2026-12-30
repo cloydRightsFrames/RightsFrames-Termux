@@ -6,6 +6,10 @@
   status [--json]  what was done when, and what is wrong: exit 0 if nothing is, else 4
   drill            restore the newest backup of every target into a folder that is thrown away
   restore SOURCE   put the node back from a backup, into a data directory that is still empty
+  prepare          before the server starts: where the data directory is empty, restore the node from
+                   RF_RESTORE_FROM. Without that setting a new node may begin, but not where the
+                   record of an older one is published: then its data were lost. The database gets a
+                   folder of its own, ledger/, the only one that the server beside this needs to write
 
 What a round does, in an order in which a failure cannot harm the record:
 
@@ -39,6 +43,7 @@ environment variables, checked before anything starts:
                           the newest backups and last ones of a day that stay (14), and the first
                           ones of a month (12)
   RF_BACKUP_TMP           a folder with room for two copies of the record (tmp in the data directory)
+  RF_RESTORE_FROM         a backup, or a place with backups, for prepare
   RF_ANCHOR_EVERY         how often to sign when there are new entries (24h; 15m, 1h, ...). A day
                           without new entries gets an anchor too
   RF_DRILL_EVERY          how often to restore for practice (30d)
@@ -62,6 +67,7 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -828,10 +834,73 @@ def restore(settings: Settings, source: str) -> int:
     return code
 
 
+def _separate(data: Path) -> None:
+    """Put ledger.db into a folder of its own, a link in its place, and see that its tables are there.
+
+    The server beside this program writes nothing else, so that it can get the rest of the data
+    directory read-only (deploy/). Whoever breaks into it can then not touch the anchors, the keys,
+    the pins or the published record, and the operator signs nothing that contradicts them."""
+    import rf_auth
+    import rf_core
+    here, folder = data / 'ledger.db', data / rf_core.LEDGER_FOLDER
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not here.is_symlink():
+        if here.exists():
+            if (folder / here.name).exists():
+                raise FileExistsError(f'{here} and {folder / here.name} are two ledgers: which one is it?')
+            with contextlib.closing(rf_core._connect()) as conn:
+                rf_core.empty_log(conn)
+            if here.with_name(here.name + '-wal').exists():  # SQLite removes it with the last connection
+                raise RuntimeError(f'another program uses {here}: end it first')
+            os.replace(here, folder / here.name)
+        here.symlink_to(os.path.join(folder.name, here.name))
+    rf_core.init_db()
+    rf_auth.prepare()
+
+
+def prepare(settings: Settings, source: str) -> int:
+    """See to it that the server beside this one does not begin a new ledger where one was lost, and
+    has to write nothing but the ledger."""
+    code = _node_or_new(settings, source)
+    if code == 0:
+        try:
+            _separate(settings.data)
+        except (OSError, RuntimeError, sqlite3.Error) as exc:
+            _say('bad', 'prepare', str(exc))
+            return 1
+    return code
+
+
+def _node_or_new(settings: Settings, source: str) -> int:
+    import rf_backup
+    import rf_record
+    if not rf_backup._is_new(settings.data):
+        _say('ok', 'prepare', f'{settings.data} holds a node')
+        return 0
+    if source:
+        return restore(settings, source)
+    if settings.publish_to and not rf_record.is_new_folder(settings.publish_to):
+        settings.temp.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            with tempfile.TemporaryDirectory(prefix='prepare-', dir=settings.temp) as folder:
+                record = _record(settings, Path(folder) / 'record.git')
+                record.fetch(make=False)
+                published = record.published_pins().count(b'\n')
+        except (rf_record.Unpublished, rf_record.Conflict) as exc:
+            _say('bad', 'prepare', f'{settings.data} is empty, and whether a node was here before cannot be seen: {exc}')
+            return 4
+        if published:
+            _say('bad', 'prepare', f'{settings.data} is empty, but {published} anchor(s) of a node are published in '
+                 f'{settings.publish_to}: set RF_RESTORE_FROM to where its backups are, or let a new node publish elsewhere')
+            return 4
+    _say('ok', 'prepare', f'{settings.data} is empty: a new node may begin')
+    return 0
+
+
 def main(argv: list[str]) -> int:
     command, *rest = argv or ['run']
-    if command not in ('run', 'once', 'anchor', 'status', 'drill', 'restore') or len(rest) != (command == 'restore') \
-            and not (command == 'status' and rest == ['--json']):
+    if command not in ('run', 'once', 'anchor', 'status', 'drill', 'restore', 'prepare') \
+            or len(rest) != (command == 'restore') and not (command == 'status' and rest == ['--json']):
         print((__doc__ or '').split('\n\n')[1], file=sys.stderr)
         return 2
     try:
@@ -848,6 +917,8 @@ def main(argv: list[str]) -> int:
     signal.signal(signal.SIGTERM, _leave)
     if command in ('once', 'anchor'):
         return once(settings, command == 'anchor')
+    if command == 'prepare':
+        return prepare(settings, os.environ.get('RF_RESTORE_FROM', '').strip())
     return drill(settings) if command == 'drill' else restore(settings, rest[0])
 
 

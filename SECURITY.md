@@ -50,8 +50,8 @@ In scope:
 - The node on a phone (`termux/`): the daily run, publishing, backups, recovery, kits
 - Releases: `tools/verify_release_external.sh`, `tools/rf_release_sbom.py`,
   `tools/verify_supply_chain_policy.py` and the workflows that build and attest them
-- The container image and its runtime hardening (`core/Dockerfile`,
-  `core/docker-compose.yml`)
+- The container images and their runtime hardening (`core/Dockerfile`,
+  `core/docker-compose.yml`, `deploy/`)
 - The website's Worker (`site/worker.mjs`)
 
 Out of scope: flaws of FastAPI, Starlette or other packages themselves (report those

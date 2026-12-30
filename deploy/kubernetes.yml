@@ -1,0 +1,197 @@
+# A node on Kubernetes: the API and its operator (core/operate.py) in one pod, because both work on
+# one volume. docs/OPERATIONS.md goes through it step by step.
+#
+#   kubectl apply -f kubernetes.yml
+#   kubectl -n rightsframes create secret generic rightsframes --from-file=secrets/
+#
+# Before that, fill in the ConfigMap and name the two images: build them from core/Dockerfile
+# (targets api and operator) and push them to your registry. The pod waits for the secret.
+#
+# The API can write only the folder with the database in it, and only the operator sees the secrets.
+# So whoever takes over the API can add entries, and damage the ledger, but can neither sign nor
+# publish, nor touch what is signed: the operator compares the ledger with its own anchors before it
+# signs the next one.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rightsframes
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rightsframes
+  namespace: rightsframes
+data:
+  # core/operate.py, core/serve.py and core/app.py say what can stand here.
+  RF_DATA_DIR: /data/node  # not /data: the volume itself belongs to root, and a node wants a folder of its own
+  RF_ALLOWED_HOSTS: rightsframes.example.com,rightsframes,localhost
+  RF_PUBLISH_TO: https://git.example.com/audit/record.git
+  RF_BACKUP_TO: s3:bucket/rightsframes
+  RF_ANCHOR_EVERY: 1h
+  # After the volume was lost: the place of the backups. The next start restores the newest one.
+  RF_RESTORE_FROM: ""
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rightsframes
+  namespace: rightsframes
+spec:
+  selector:
+    app.kubernetes.io/name: rightsframes
+  ports:
+    - name: http  # inside the cluster; an Ingress or a gateway in front of it adds TLS
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rightsframes
+  namespace: rightsframes
+spec:
+  serviceName: rightsframes
+  replicas: 1  # never more: a ledger has one writer
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rightsframes
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rightsframes
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60  # a backup that is under way gets time to stop
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # An empty volume gets the node from RF_RESTORE_FROM, and does not become a new node where
+        # the record of a lost one is published. The database gets its own folder.
+        - name: prepare
+          image: registry.example.com/rightsframes-operator:0.9.0
+          command: [python, -m, core.operate, prepare]
+          envFrom: &settings
+            - configMapRef:
+                name: rightsframes
+          env: &secrets
+            - name: RF_KEY_PASSPHRASE_FILE
+              value: /secrets/key_passphrase
+            - name: RCLONE_CONFIG
+              value: /secrets/rclone.conf
+            - name: RF_PUBLISH_TOKEN_FILE  # with ssh: RF_PUBLISH_KEY_FILE and RF_PUBLISH_KNOWN_HOSTS
+              value: /secrets/publish_token
+          securityContext: &hardened
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources: &operator_resources
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          volumeMounts: &operator_volumes
+            - {name: data, mountPath: /data}
+            - {name: operator-tmp, mountPath: /tmp}
+            - {name: secrets, mountPath: /secrets, readOnly: true}
+      containers:
+        - name: api
+          image: registry.example.com/rightsframes-api:0.9.0
+          envFrom: *settings
+          env:
+            - name: RF_SIGNING
+              value: "off"
+            - name: RF_EXPORT_DIR
+              value: /data/node/ledger/exports
+          ports:
+            - name: http
+              containerPort: 8000
+          startupProbe:
+            httpGet: &ready
+              path: /readyz
+              port: http
+              httpHeaders:
+                - {name: Host, value: localhost}  # stays in RF_ALLOWED_HOSTS for this
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: *ready
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+              httpHeaders:
+                - {name: Host, value: localhost}
+            periodSeconds: 30
+            timeoutSeconds: 10
+          securityContext: *hardened
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - {name: data, mountPath: /data, readOnly: true}
+            - {name: data, mountPath: /data/node/ledger, subPath: node/ledger}
+            - {name: api-tmp, mountPath: /tmp}
+        # No probe here: an operator that has something to report would take the API out of service.
+        # Ask it with: kubectl exec rightsframes-0 -c operator -- python -m core.operate status
+        - name: operator
+          image: registry.example.com/rightsframes-operator:0.9.0
+          envFrom: *settings
+          env: *secrets
+          securityContext: *hardened
+          resources: *operator_resources
+          volumeMounts: *operator_volumes
+      volumes:
+        - name: api-tmp
+          emptyDir: &tmp
+            sizeLimit: 64Mi
+        - name: operator-tmp
+          emptyDir: *tmp
+        - name: secrets
+          secret:
+            secretName: rightsframes
+            defaultMode: 0440
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        # Block storage that one pod uses at a time. Never NFS or other network folders: SQLite's
+        # locks do not hold there.
+        accessModes: [ReadWriteOncePod]
+        resources:
+          requests:
+            storage: 20Gi
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rightsframes
+  namespace: rightsframes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: rightsframes
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Pods of this namespace. Add the namespace of your Ingress controller and of Prometheus.
+    - from:
+        - podSelector: {}
+      ports:
+        - {protocol: TCP, port: http}
+  egress:
+    - ports:  # names
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - ports:  # git over HTTPS or SSH, storage, and time-stamp authorities (http: their answers are signed)
+        - {protocol: TCP, port: 443}
+        - {protocol: TCP, port: 22}
+        - {protocol: TCP, port: 80}

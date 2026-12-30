@@ -45,5 +45,5 @@ stops itself before that, which leaves it as "cancelled", and `mac-again.yml` as
 23 times at most. A test that fails on a Mac fails the run.
 
 Dependabot proposes new versions seven days after their release: for the node's packages and the
-container image every day, for the tools of the checks, the actions and the programs in
-`tests/outside/` on Mondays.
+container images every day, for the tools of the checks, the actions, rclone in the operator's
+image and the programs in `tests/outside/` on Mondays.

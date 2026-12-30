@@ -1,0 +1,96 @@
+# Alarms for Prometheus on what /v1/metrics says (scope metrics:read). docs/OPERATIONS.md has the
+# settings for Prometheus, and says what to do about each alarm.
+# tests/prometheus-rules.test.yml lets each one go off.
+groups:
+  - name: rightsframes
+    rules:
+      # --- the record ---
+      - alert: RightsFramesRecordDamaged
+        expr: rightsframes_ledger_ok == 0 or rightsframes_anchors_ok == 0
+        labels: {severity: critical}
+        annotations:
+          summary: The full check of the record on {{ $labels.instance }} fails
+          description: An entry or an anchor is not what it was. Stop the writers, change nothing on the volume, and restore into a new one.
+      - alert: RightsFramesNotChecked
+        expr: time() - rightsframes_check_timestamp_seconds > 3600 + 20 * rightsframes_check_duration_seconds
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: The record on {{ $labels.instance }} has not been checked for {{ $value | humanizeDuration }}
+      - alert: RightsFramesNothingSigned
+        expr: rightsframes_unanchored_entries > 0 and time() - rightsframes_newest_anchor_timestamp_seconds > 26 * 3600
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} has entries that no anchor covers, and signed nothing for more than 26 hours"
+
+      # --- the operator ---
+      - alert: RightsFramesOperatorSilent
+        expr: time() - rightsframes_operator_looked_timestamp_seconds > 2 * 3600
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: The operator of {{ $labels.instance }} has not looked after its node for {{ $value | humanizeDuration }}
+      - alert: RightsFramesOperatorProblem
+        expr: time() - rightsframes_operator_problem_since_timestamp_seconds > 3600
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: The operator of {{ $labels.instance }} has a problem with {{ $labels.problem }} for {{ $value | humanizeDuration }}
+          description: "`python -m core.operate status` says what it is."
+      - alert: RightsFramesNotPublished
+        expr: rightsframes_anchors > rightsframes_published_anchor
+        for: 14h  # an anchor waits up to 12 hours for its backup (RF_BACKUP_FIRST)
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} has anchors that nobody outside can see"
+      - alert: RightsFramesNoBackup
+        expr: rightsframes_backup_anchor < on (job, instance) group_left () rightsframes_anchors
+        for: 26h
+        labels: {severity: critical}
+        annotations:
+          summary: The newest backup of {{ $labels.instance }} in {{ $labels.target }} is behind the record
+      - alert: RightsFramesDrillFailed
+        expr: rightsframes_drill_ok == 0 or time() - rightsframes_drill_timestamp_seconds > 45 * 86400
+        for: 1h
+        labels: {severity: critical}
+        annotations:
+          summary: No backup of {{ $labels.instance }} could be restored for practice
+
+      # --- the server ---
+      - alert: RightsFramesDown
+        expr: up{job="rightsframes"} == 0 or absent(up{job="rightsframes"})
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: The API of {{ $labels.instance }} does not answer
+      - alert: RightsFramesErrors
+        expr: sum by (job, instance, route) (increase(rightsframes_http_requests_total{status="500"}[15m])) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.route }} on {{ $labels.instance }} ends with an error of its own"
+          description: The log has a line with the request's number and the reason.
+      - alert: RightsFramesOverloaded
+        expr: rate(rightsframes_busy_total[10m]) > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} turns requests away because too many come at once"
+      - alert: RightsFramesTokensTried
+        expr: rate(rightsframes_authentication_throttled_total[10m]) > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: Somebody keeps trying wrong tokens on {{ $labels.instance }}
+      - alert: RightsFramesDiskFull
+        expr: rightsframes_free_disk_bytes < 1e9 + 2 * (rightsframes_database_bytes + rightsframes_anchor_log_bytes)
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} has {{ $value | humanize1024 }}B left: soon too little for a backup"
+      - alert: RightsFramesPrivateOverdue
+        expr: rightsframes_private_parts_due > 0
+        for: 26h
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} still has {{ $value }} private part(s) that should be erased"

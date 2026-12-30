@@ -1,10 +1,15 @@
 name: Container Verification
 
-# Builds and starts the API exactly as the README Quick Start does
+# image: builds and starts the API exactly as the README Quick Start does
 # (docker compose from core/), proves the running container is healthy,
 # non-root, read-only, capability-free and enforcing authentication,
 # that the ledger survives a restart and that pip is absent, then scans
 # the built image.
+#
+# server-edition: runs a whole node, the API and its operator, with
+# deploy/compose.yml and with deploy/kubernetes.yml in a cluster of its own
+# (tests/server_edition.py), lets every alarm of deploy/prometheus-rules.yml
+# go off, and scans the operator's image.
 
 on:
   push:
@@ -133,3 +138,72 @@ jobs:
         run: |
           cd core
           docker compose down --volumes || true
+
+  server-edition:
+    name: Server edition from end to end
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install the hash-locked packages of the buyer check
+        run: python -m pip install --disable-pip-version-check --require-hashes -r tools/requirements-buyer-check.txt
+
+      - name: With Docker Compose
+        run: python tests/server_edition.py compose
+
+      - name: With Kubernetes
+        env:
+          RF_API_IMAGE: rightsframes-api:test
+          RF_OPERATOR_IMAGE: rightsframes-operator:test
+        run: |
+          docker tag rightsframes-api "${RF_API_IMAGE}"
+          docker tag rightsframes-operator "${RF_OPERATOR_IMAGE}"
+          kind create cluster --wait 180s
+          kind load docker-image "${RF_API_IMAGE}" "${RF_OPERATOR_IMAGE}"
+          python tests/server_edition.py kubernetes
+
+      - name: Let every alarm go off
+        env:
+          PROMETHEUS: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+        run: |
+          promtool() { docker run --rm --volume "${PWD}:/repo:ro" --workdir /repo --entrypoint promtool "${PROMETHEUS}" "$@"; }
+          promtool check rules --lint=all deploy/prometheus-rules.yml
+          promtool test rules tests/prometheus-rules.test.yml
+
+      - name: List image findings (all severities, readable)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          scan-type: image
+          image-ref: rightsframes-operator
+          scanners: vuln
+          format: table
+          ignore-unfixed: true
+          exit-code: '0'
+
+      - name: Gate on fixed CRITICAL and HIGH image vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          scan-type: image
+          image-ref: rightsframes-operator
+          scanners: vuln,secret
+          format: sarif
+          output: trivy-operator.sarif
+          severity: CRITICAL,HIGH
+          limit-severities-for-sarif: true
+          ignore-unfixed: true
+          exit-code: '1'
+          skip-setup-trivy: true
+
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        if: always() && hashFiles('trivy-operator.sarif') != ''
+        with:
+          sarif_file: trivy-operator.sarif
+          category: trivy-operator-image

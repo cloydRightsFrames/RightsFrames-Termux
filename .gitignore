@@ -16,3 +16,8 @@ fuzz-artifacts/
 
 # tools/rf-buyer-check.ps1 and tools/rf_buyer_check.py: private venv and reports
 .rf-buyer-check/
+
+# deploy/compose.yml: settings, secrets and folders of one machine
+/deploy/.env
+/deploy/secrets/
+/deploy/places/

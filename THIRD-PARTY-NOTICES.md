@@ -22,9 +22,12 @@ others published:
 `tests/data/c2sp/vectors.json` was written by this project's own program with Go libraries of
 others (named in the README there) and holds none of their code.
 
-The container image is not published. Whoever builds it from `core/Dockerfile` gets Python and
-Debian from the official `python` image, and the packages below from PyPI, from their
-publishers and under their terms.
+The container images are not published. Whoever builds them from `core/Dockerfile` gets Python
+and Debian from the official `python` image, and the packages below from PyPI, from their
+publishers and under their terms. The operator's image (`--target operator`) also has git
+(GPL-2.0) and OpenSSH (BSD) from Debian, and rclone (MIT), which is compiled with the
+official `golang` image from the sources that `deploy/rclone/go.sum` names by hash.
+RightsFrames starts these three as programs of their own.
 
 ## Python packages the software and its tests install
 
@@ -102,4 +105,5 @@ standard claims no validation or certification.
 
 It compared license texts by their wording, package by package, and did not search the
 repository for copied snippets, nor for patents. The operating-system packages inside the
-Python base image were not reviewed, because no image is distributed.
+Python base image and rclone's own libraries were not reviewed, because no image is
+distributed.

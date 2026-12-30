@@ -79,6 +79,11 @@ def _is_folder(url: str) -> bool:
     return '://' not in url and not re.match(r'[^/\\]{2,}:', url)  # host:path is ssh, C:\ a drive
 
 
+def is_new_folder(url: str) -> bool:
+    """Whether it is a folder that is not there yet and can be made: fetch() makes a repository of it."""
+    return _is_folder(url) and not Path(url).exists() and Path(url).parent.is_dir()
+
+
 def _said(exc: subprocess.CalledProcessError) -> str:
     """Why git failed, in one line. When ssh did not get through, git itself says nothing of use."""
     lines = [line.strip() for line in exc.stderr.decode('utf-8', 'replace').splitlines() if line.strip()]
@@ -171,17 +176,18 @@ class Record:
     def fetch(self, make: bool = True) -> bool:
         """Bring here what is published. True if the branch was there before and is gone now.
 
-        A folder that is not there yet becomes a repository, unless `make` is False. What this node added and could not push stays in front of it, unless something else was
+        A folder that is not there yet becomes a repository, unless `make` is False. What this node
+        added and could not push stays in front of what is published, unless something else was
         published meanwhile: then that counts, the pins say whether it is the same history, and the
         next add() brings the files that were not published yet.
         """
         if not self.url:
             self._start({})
             return False
-        if make and _is_folder(self.url) and not (place := Path(self.url)).exists() and place.parent.is_dir():
-            self._run('init', '--quiet', '--bare', '--template=', '--object-format=sha1', str(place))
+        if make and is_new_folder(self.url):
+            self._run('init', '--quiet', '--bare', '--template=', '--object-format=sha1', self.url)
             for option in ('receive.denyNonFastForwards', 'receive.denyDeletes'):
-                self._run(f'--git-dir={place}', 'config', option, 'true')
+                self._run(f'--git-dir={self.url}', 'config', option, 'true')
         listed = [line.split('\t') for line in self._net('ls-remote', self.url, repo=False).decode().splitlines()]
         refs = {name: commit for commit, name in listed}
         self._start(refs)

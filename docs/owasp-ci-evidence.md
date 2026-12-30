@@ -8,13 +8,14 @@ lines as packages and ensures the test lock is included. Original locks and
 their SHA-256 hashes are retained as evidence.
 
 Two kinds of files are left out of the scanner's copy, and input.json names each one.
-Neither belongs to the product, and another check on the same change reads them:
+Another check on the same change reads them:
 
 - The locks of the CI tools (.github/**/requirements*.txt): "Dependency audit
   (pip-audit)" checks them against PyPI's advisories.
-- The Go modules of the programs that the tests run RightsFrames against
-  (tests/outside/go.mod and go.sum): "Trivy Container & IaC Scan" checks them by their
-  exact names and fails from a medium finding on. Dependency-Check matches Go modules
+- The Go modules of programs written by others: those that the tests run RightsFrames
+  against (tests/outside), and rclone in the operator's image (deploy/rclone). "Trivy
+  Container & IaC Scan" checks them by their exact names and fails from a medium finding
+  on; the finished image is scanned too. Dependency-Check matches Go modules
   by parts of their names. On 29 December 2026 it reported 15 of them, for example
   Google's module cloud.google.com/go/auth 0.23.2 as the Go language 0.23.2; the
   Go vulnerability database and GitHub's advisories had no entry for any of the 15.

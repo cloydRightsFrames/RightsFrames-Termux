@@ -83,7 +83,7 @@ def _repair_torn_anchor_log() -> None:
     progress in another process is waited for, never mistaken for a torn one. A failure is
     logged and the service still starts: /health then reports it as degraded.
     """
-    if not ANCHOR_AUTO_REPAIR:
+    if not ANCHOR_AUTO_REPAIR or not _rf_core.signing():  # then the operator does it (core/operate.py)
         return
     try:
         # Look before taking the lock, so a clean start writes nothing at all.

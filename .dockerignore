@@ -1,10 +1,28 @@
-# Allowlist: the image needs only the API package, the evidence exporter, SLH-DSA
-# and the witnessed-checkpoint checks.
+# Allowlist: what the two images of core/Dockerfile are made of.
 *
 !core/
+!deploy/rclone/go.mod
+!deploy/rclone/go.sum
+!tools/rf_backup.py
+!tools/rf_checkpoint.py
+!tools/rf_cose_roots.py
+!tools/rf_export_consistency.py
 !tools/rf_export_evidence.py
+!tools/rf_export_receipt.py
+!tools/rf_pin_anchor.py
+!tools/rf_pin_proofs.py
+!tools/rf_principal.py
+!tools/rf_private.py
+!tools/rf_repair_anchor_log.py
+!tools/rf_rotate_keys.py
+!tools/rf_seal_keys.py
+!tools/rf_timestamp_anchor.py
+!verifier/rf_cose.py
 !verifier/rf_slhdsa.py
+!verifier/rf_timestamp.py
+!verifier/rf_verify.py
 !verifier/rf_witness.py
+!verifier/tsa-roots.pem
 core/**/__pycache__
 core/**/*.py[cod]
 core/requirements-test.*

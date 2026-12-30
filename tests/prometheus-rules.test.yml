@@ -1,0 +1,110 @@
+# Lets every alarm of deploy/prometheus-rules.yml go off, and none on a node that is well:
+#   promtool test rules tests/prometheus-rules.test.yml
+rule_files:
+  - ../deploy/prometheus-rules.yml
+evaluation_interval: 5m
+
+tests:
+  - name: a node that is well for three days, with an anchor and a backup a day
+    interval: 5m
+    input_series:
+      - {series: 'up{job="rightsframes", instance="node"}', values: '1x864'}
+      - {series: 'rightsframes_ledger_ok{job="rightsframes", instance="node"}', values: '1x864'}
+      - {series: 'rightsframes_anchors_ok{job="rightsframes", instance="node"}', values: '1x864'}
+      - {series: 'rightsframes_check_timestamp_seconds{job="rightsframes", instance="node"}', values: '0+300x864'}
+      - {series: 'rightsframes_check_duration_seconds{job="rightsframes", instance="node"}', values: '4x864'}
+      - {series: 'rightsframes_unanchored_entries{job="rightsframes", instance="node"}', values: '7x864'}
+      - {series: 'rightsframes_newest_anchor_timestamp_seconds{job="rightsframes", instance="node"}', values: '0x287 86400x287 172800x288'}
+      - {series: 'rightsframes_anchors{job="rightsframes", instance="node"}', values: '1x287 2x287 3x288'}
+      - {series: 'rightsframes_published_anchor{job="rightsframes", instance="node"}', values: '1x292 2x287 3x283'}
+      - {series: 'rightsframes_backup_anchor{job="rightsframes", instance="node", target="s3:a/b"}', values: '1x292 2x287 3x283'}
+      - {series: 'rightsframes_operator_looked_timestamp_seconds{job="rightsframes", instance="node"}', values: '0+300x864'}
+      - {series: 'rightsframes_drill_ok{job="rightsframes", instance="node"}', values: '1x864'}
+      - {series: 'rightsframes_drill_timestamp_seconds{job="rightsframes", instance="node"}', values: '0x864'}
+      - {series: 'rightsframes_http_requests_total{job="rightsframes", instance="node", route="/v1/entries", status="201"}', values: '0+300x864'}
+      - {series: 'rightsframes_free_disk_bytes{job="rightsframes", instance="node"}', values: '1e10x864'}
+      - {series: 'rightsframes_database_bytes{job="rightsframes", instance="node"}', values: '1e9x864'}
+      - {series: 'rightsframes_anchor_log_bytes{job="rightsframes", instance="node"}', values: '1e8x864'}
+      - {series: 'rightsframes_private_parts_due{job="rightsframes", instance="node"}', values: '0x864'}
+    promql_expr_test:
+      - {expr: 'count(ALERTS) or vector(0)', eval_time: 23h, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: 'count(ALERTS{alertstate="firing"}) or vector(0)', eval_time: 24h20m, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: 'count(ALERTS) or vector(0)', eval_time: 71h, exp_samples: [{labels: '{}', value: 0}]}
+
+  - name: the record is damaged, and that is told at once
+    interval: 5m
+    input_series:
+      - {series: 'rightsframes_ledger_ok{instance="node"}', values: '1 0x10'}
+      - {series: 'rightsframes_anchors_ok{instance="other"}', values: '1 0x10'}
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RightsFramesRecordDamaged
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: node}
+            exp_annotations:
+              summary: The full check of the record on node fails
+              description: An entry or an anchor is not what it was. Stop the writers, change nothing on the volume, and restore into a new one.
+          - exp_labels: {severity: critical, instance: other}
+            exp_annotations:
+              summary: The full check of the record on other fails
+              description: An entry or an anchor is not what it was. Stop the writers, change nothing on the volume, and restore into a new one.
+
+  - name: everything stands still from the first minute on
+    interval: 5m
+    input_series:
+      - {series: 'up{job="rightsframes", instance="node"}', values: '0x700'}
+      - {series: 'rightsframes_check_timestamp_seconds{job="rightsframes", instance="node"}', values: '0x700'}
+      - {series: 'rightsframes_check_duration_seconds{job="rightsframes", instance="node"}', values: '4x700'}
+      - {series: 'rightsframes_unanchored_entries{job="rightsframes", instance="node"}', values: '7x700'}
+      - {series: 'rightsframes_newest_anchor_timestamp_seconds{job="rightsframes", instance="node"}', values: '0x700'}
+      - {series: 'rightsframes_anchors{job="rightsframes", instance="node"}', values: '5x700'}
+      - {series: 'rightsframes_published_anchor{job="rightsframes", instance="node"}', values: '4x700'}
+      - {series: 'rightsframes_backup_anchor{job="rightsframes", instance="node", target="s3:a/b"}', values: '4x700'}
+      - {series: 'rightsframes_backup_anchor{job="rightsframes", instance="node", target="/places/b"}', values: '5x700'}
+      - {series: 'rightsframes_operator_looked_timestamp_seconds{job="rightsframes", instance="node"}', values: '0x700'}
+      - {series: 'rightsframes_operator_problem_since_timestamp_seconds{job="rightsframes", instance="node", problem="publish"}', values: '0x700'}
+      - {series: 'rightsframes_drill_ok{job="rightsframes", instance="node"}', values: '0x700'}
+      - {series: 'rightsframes_http_requests_total{job="rightsframes", instance="node", route="/v1/entries", status="500"}', values: '0+1x700'}
+      - {series: 'rightsframes_busy_total{job="rightsframes", instance="node"}', values: '0+3x700'}
+      - {series: 'rightsframes_authentication_throttled_total{job="rightsframes", instance="node"}', values: '0+3x700'}
+      - {series: 'rightsframes_free_disk_bytes{job="rightsframes", instance="node"}', values: '1.5e9x700'}
+      - {series: 'rightsframes_database_bytes{job="rightsframes", instance="node"}', values: '1e9x700'}
+      - {series: 'rightsframes_anchor_log_bytes{job="rightsframes", instance="node"}', values: '1e8x700'}
+      - {series: 'rightsframes_private_parts_due{job="rightsframes", instance="node"}', values: '2x700'}
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 1h
+        exp_samples:
+          - {labels: '{alertname="RightsFramesDown"}', value: 1}
+          - {labels: '{alertname="RightsFramesErrors"}', value: 1}
+          - {labels: '{alertname="RightsFramesOverloaded"}', value: 1}
+          - {labels: '{alertname="RightsFramesTokensTried"}', value: 1}
+          - {labels: '{alertname="RightsFramesDiskFull"}', value: 1}
+          - {labels: '{alertname="RightsFramesDrillFailed"}', value: 1}
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 27h
+        exp_samples:
+          - {labels: '{alertname="RightsFramesDown"}', value: 1}
+          - {labels: '{alertname="RightsFramesErrors"}', value: 1}
+          - {labels: '{alertname="RightsFramesOverloaded"}', value: 1}
+          - {labels: '{alertname="RightsFramesTokensTried"}', value: 1}
+          - {labels: '{alertname="RightsFramesDiskFull"}', value: 1}
+          - {labels: '{alertname="RightsFramesDrillFailed"}', value: 1}
+          - {labels: '{alertname="RightsFramesNotChecked"}', value: 1}
+          - {labels: '{alertname="RightsFramesNothingSigned"}', value: 1}
+          - {labels: '{alertname="RightsFramesNotPublished"}', value: 1}
+          - {labels: '{alertname="RightsFramesNoBackup"}', value: 1}
+          - {labels: '{alertname="RightsFramesOperatorSilent"}', value: 1}
+          - {labels: '{alertname="RightsFramesOperatorProblem"}', value: 1}
+          - {labels: '{alertname="RightsFramesPrivateOverdue"}', value: 1}
+
+  - name: a drill that was not repeated, and no node that Prometheus knows of
+    interval: 5m
+    input_series:
+      - {series: 'rightsframes_drill_timestamp_seconds{job="rightsframes", instance="node"}', values: '0x14000'}
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 47d
+        exp_samples:
+          - {labels: '{alertname="RightsFramesDown"}', value: 1}
+          - {labels: '{alertname="RightsFramesDrillFailed"}', value: 1}

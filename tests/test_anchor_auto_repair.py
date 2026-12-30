@@ -103,6 +103,17 @@ def test_off_switch_and_bad_value(node, monkeypatch):
         appmod._auto_repair_enabled()
 
 
+def test_a_server_that_does_not_sign_leaves_the_repair_to_its_operator(node, monkeypatch):
+    _tear()
+    torn = rf_core.ANCHOR_PATH.read_bytes()
+    monkeypatch.setenv('RF_SIGNING', 'off')  # deploy/ gives it the anchor log read-only
+    _start()
+    assert rf_core.ANCHOR_PATH.read_bytes() == torn and _repairs() == []
+    monkeypatch.setenv('RF_SIGNING', 'on')
+    _start()
+    assert rf_core.ANCHOR_PATH.read_bytes() != torn and len(_repairs()) == 1
+
+
 def test_a_failed_repair_is_logged_and_the_service_still_starts(node, monkeypatch, caplog):
     _tear()
     torn = rf_core.ANCHOR_PATH.read_bytes()

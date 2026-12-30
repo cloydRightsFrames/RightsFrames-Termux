@@ -6,6 +6,7 @@ node, the clock. Time-stamp authorities and witnesses are the stand-ins of their
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import logging
@@ -32,6 +33,7 @@ from test_rf_buyer_check import Buyer, WitnessService  # noqa: E402
 
 pytestmark = pytest.mark.skipif(shutil.which('git') is None, reason='needs git')
 HOUR, DAY = dt.timedelta(hours=1), dt.timedelta(days=1)
+needs_links = pytest.mark.skipif(os.name == 'nt', reason='a link needs a right of its own on Windows')
 
 
 def git(repo: Path, *args: str, data: bytes | None = None) -> str:
@@ -114,7 +116,7 @@ class Server:
         return [int(name[-12:-4]) for name in sorted(os.listdir(self.backups))] if self.backups.is_dir() else []
 
     def types(self) -> list[str]:
-        with sqlite3.connect(self.data / 'ledger.db') as conn:
+        with contextlib.closing(sqlite3.connect(self.data / 'ledger.db')) as conn:
             return [row[0] for row in conn.execute('SELECT entry_type FROM ledger_entries ORDER BY id')]
 
     def buyer_check(self) -> tuple[int, str]:
@@ -445,14 +447,107 @@ def test_a_restore_replaces_nothing_and_needs_to_know_what_is_published(server, 
     assert not (server.data / 'ledger.db').exists()
 
 
-def test_a_record_that_does_not_verify_is_neither_signed_nor_published_nor_saved(server):
+@needs_links
+def test_an_empty_data_directory_does_not_begin_a_new_record_where_one_was_lost(server, capsys):
+    def prepare(source: str = '') -> tuple[int, str]:
+        return operate.prepare(server.settings(), source), capsys.readouterr().out
+
+    assert prepare() == (0, f'ok   prepare     {server.data} is empty: a new node may begin\n')
+    assert os.readlink(server.data / 'ledger.db') == os.path.join('ledger', 'ledger.db')
+    server.write()
+    assert server.round() == 0
+    assert prepare() == (0, f'ok   prepare     {server.data} holds a node\n')
+    entries = server.types()
+    shutil.rmtree(server.data)
+    code, said = prepare()
+    assert code == 4 and '1 anchor(s) of a node are published' in said and 'RF_RESTORE_FROM' in said
+    server.bare.rename(server.tmp / 'away')
+    server.bare.write_text('out of reach')
+    code, said = prepare()
+    assert code == 4 and 'whether a node was here before cannot be seen' in said
+    assert [path.name for path in server.data.iterdir()] == ['tmp']
+    server.bare.unlink()
+    (server.tmp / 'away').rename(server.bare)
+    assert prepare(str(server.backups))[0] == 0 and server.types() == entries[:len(server.types())]
+    assert (server.data / 'ledger.db').is_symlink()
+    assert prepare(str(server.backups)) == (0, f'ok   prepare     {server.data} holds a node\n')
+    server.write()
+    assert server.round(DAY) == 0 and server.pins() == [1, 2] and server.saved() == [1, 2]
+
+
+@needs_links
+def test_the_ledger_of_a_node_moves_into_the_folder_that_the_server_may_write(server, capsys):
+    server.write()
+    assert server.round() == 0  # a node as on a phone, with ledger.db among the other files
+    entries, name = server.types(), Path('ledger', 'ledger.db')
+    with contextlib.closing(sqlite3.connect(server.data / 'ledger.db')) as reader:
+        reader.execute('BEGIN')
+        reader.execute('SELECT * FROM ledger_entries LIMIT 1').fetchall()
+        rf_core.append_entry('agent.action', {'n': 'while somebody reads'})
+        assert operate.prepare(server.settings(), '') == 1
+    assert 'another program uses' in capsys.readouterr().out and not (server.data / 'ledger.db').is_symlink()
+
+    (server.data / name).write_bytes(b'')
+    assert operate.prepare(server.settings(), '') == 1 and 'are two ledgers' in capsys.readouterr().out
+    (server.data / name).unlink()
+    with contextlib.closing(rf_core._connect()) as conn:
+        assert rf_core.empty_log(conn)
+    os.replace(server.data / 'ledger.db', server.data / name)  # as if it had been ended between these two steps
+    for _ in range(2):
+        assert operate.prepare(server.settings(), '') == 0
+        assert server.types() == [*entries, 'agent.action'] and (server.data / 'ledger.db').resolve() == server.data / name
+    assert server.round(DAY) == 0 and server.pins() == [1, 2]
+    assert not [path.name for path in server.data.glob('ledger.db-*')]  # SQLite's own files are beside the real one
+
+
+@needs_links
+def test_the_server_beside_it_writes_nothing_but_the_ledger(server, monkeypatch):
+    """deploy/ gives it the rest of the data directory read-only."""
+    pytest.importorskip('httpx2')
+    import test_api_server
+    from fastapi.testclient import TestClient
+
+    def rest() -> dict[str, tuple[int, int, int]]:
+        found = [server.data, *server.data.rglob('*')]
+        return {str(path): (path.lstat().st_mtime_ns, path.lstat().st_size, path.lstat().st_mode) for path in found
+                if server.data / 'ledger' not in (path, *path.parents)}
+
+    assert operate.prepare(server.settings(), '') == 0
+    server.write()
+    assert server.round() == 0
+    before = rest()
+    assert len(before) > 12
+    test_api_server._point(monkeypatch, server.data)
+    monkeypatch.setenv('RF_SIGNING', 'off')
+    monkeypatch.setenv('RF_EXPORT_DIR', str(server.data / 'ledger' / 'exports'))
+    monkeypatch.delenv('RF_KEY_PASSPHRASE_FILE')
+    token = test_api_server.rf_auth.create_principal('writer', test_api_server.SCOPES, 'test', 'test')
+    with TestClient(test_api_server.appmod.app, base_url='http://localhost') as http:
+        api = test_api_server.Client(http, token)
+        assert api('POST', '/v1/entries/batch', {'entries': [{'entry_type': 'evt', 'payload': {'n': n}} for n in range(9)]}).status_code == 201
+        for path in ('/v1/entries/1/receipt', '/v1/evidence/export', '/v1/metrics', '/v1/ledger/verify', '/v1/anchors', '/health', '/readyz'):
+            assert api('GET', path).status_code == 200, path
+        assert api('POST', '/v1/anchors').status_code == 409
+    assert rest() == before
+
+
+@pytest.mark.parametrize('change, why', [
+    ("UPDATE ledger_entries SET payload = '{\"n\":9}' WHERE id = 2", 'hash mismatch at 2'),
+    ("CREATE TRIGGER quiet AFTER INSERT ON ledger_entries BEGIN DELETE FROM private_parts; END", "the trigger 'quiet'"),
+    ('ALTER TABLE ledger_entries RENAME TO x; CREATE VIEW ledger_entries AS SELECT * FROM x', "the view 'ledger_entries'"),
+    ('ALTER TABLE ledger_entries RENAME TO x; CREATE VIRTUAL TABLE ledger_entries USING fts5(id, ts, entry_type, payload, '
+     'prev_hash, entry_hash)', "the table 'ledger_entries'")])
+def test_a_record_that_does_not_verify_is_neither_signed_nor_published_nor_saved(server, change, why):
     server.write()
     assert server.round() == 0
     server.write()
-    with sqlite3.connect(server.data / 'ledger.db') as conn:
-        conn.execute("UPDATE ledger_entries SET payload = '{\"n\":9}' WHERE id = 2")
-    assert server.round(DAY) == 4 and 'does not verify' in server.problems['record'], server.said
-    assert server.anchors() == 1 and server.pins() == [1] and server.saved() == [1]
+    with contextlib.closing(sqlite3.connect(server.data / 'ledger.db')) as conn:
+        conn.executescript(change)
+    assert server.round(DAY) == 4 and server.anchors() == 1 and server.pins() == [1] and server.saved() == [1]
+    if 'RENAME' not in change:  # otherwise the round ends earlier: its own entry cannot be added
+        assert 'does not verify' in server.problems['record'] and why in server.problems['record'], server.said
+    chain, _ = rf_core.verify_existing_ledger()
+    assert not chain[0] and why in chain[1] and why in rf_core.verify_chain()[1]
 
 
 def test_lines_that_a_power_failure_cut_short_are_mended(server):

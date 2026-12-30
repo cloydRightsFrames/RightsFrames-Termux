@@ -1,0 +1,86 @@
+# A node on a server: the API and, beside it, the operator, which signs, backs up and publishes
+# (core/operate.py). docs/OPERATIONS.md goes through it step by step.
+#
+#   cd deploy
+#   cp settings.example .env            and fill it in
+#   docker compose up --build --detach --wait
+#
+# It needs Docker 26 or newer. The two share one volume, and the API can write only the folder with
+# the database in it. Only the operator has the passphrase and the logins. So whoever takes over the
+# API can add entries, and damage the ledger, but can neither sign nor publish, nor touch what is
+# signed: the operator compares the ledger with its own anchors before it signs the next one.
+name: rightsframes
+
+x-hardened: &hardened
+  env_file: ${RF_SETTINGS:-.env}  # core/operate.py, core/serve.py and core/app.py say what can stand there
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: 20m
+      max-file: "10"
+
+x-operator: &operator
+  image: ${RF_OPERATOR_IMAGE:-rightsframes-operator}
+  build:
+    context: ..
+    dockerfile: core/Dockerfile
+    target: operator
+  environment:
+    RF_KEY_PASSPHRASE_FILE: /secrets/key_passphrase
+    RCLONE_CONFIG: /secrets/rclone.conf
+  volumes:
+    - data:/data
+    - ${RF_SECRETS:-./secrets}:/secrets:ro
+    - ${RF_PLACES:-./places}:/places
+
+services:
+  # First: an empty volume gets the node from RF_RESTORE_FROM, and does not become a new node where
+  # the record of a lost one is published. The database gets its own folder.
+  prepare:
+    <<: [*hardened, *operator]
+    command: [python, -m, core.operate, prepare]
+    restart: "no"
+    healthcheck:
+      disable: true
+
+  api:
+    <<: *hardened
+    image: ${RF_API_IMAGE:-rightsframes-api}
+    build:
+      context: ..
+      dockerfile: core/Dockerfile
+      target: api
+    environment:
+      RF_SIGNING: "off"
+      RF_EXPORT_DIR: /data/ledger/exports
+    ports:
+      - "${RF_LISTEN:-127.0.0.1:8000}:8000"
+    volumes:
+      - data:/data:ro
+      - type: volume
+        source: data
+        target: /data/ledger
+        volume:
+          subpath: ledger
+    depends_on:
+      prepare:
+        condition: service_completed_successfully
+
+  operator:
+    <<: [*hardened, *operator]
+    depends_on:
+      prepare:
+        condition: service_completed_successfully
+    # A backup that is under way gets time to stop.
+    stop_grace_period: 60s
+
+volumes:
+  data:

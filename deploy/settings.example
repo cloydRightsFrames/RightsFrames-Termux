@@ -1,0 +1,35 @@
+# Copy this file to .env beside compose.yml and fill it in. docs/OPERATIONS.md explains each step;
+# core/operate.py lists every setting of the operator, core/serve.py those of the API.
+
+# Where the record is published: a git repository of its own, on a server that refuses forced pushes.
+# https://git.example.com/audit/record.git needs RF_PUBLISH_TOKEN_FILE,
+# ssh://git@git.example.com/audit/record.git the other two. none publishes nowhere.
+RF_PUBLISH_TO=
+#RF_PUBLISH_TOKEN_FILE=/secrets/publish_token
+#RF_PUBLISH_KEY_FILE=/secrets/publish_key
+#RF_PUBLISH_KNOWN_HOSTS=/secrets/known_hosts
+# The company's own certificate authority, if the git server's certificate comes from it.
+#GIT_SSL_CAINFO=/secrets/ca.pem
+
+# Where backups go, not on this machine: a remote of secrets/rclone.conf, such as s3:bucket/rightsframes,
+# or a folder in /places. Several are separated by spaces. none makes no backup.
+RF_BACKUP_TO=
+#RF_BACKUP_KEEP=14
+#RF_BACKUP_MONTHS=12
+
+# The folder of this machine that is /places in the operator: a mounted share, for example.
+#RF_PLACES=/mnt/share
+
+# How often to sign when there are new entries.
+#RF_ANCHOR_EVERY=1h
+
+# More places for the published files, such as a bucket whose objects are locked.
+#RF_PUBLISH_COPIES=s3:locked-bucket/record
+
+# The names by which clients call the API, and the proxies in front of it.
+#RF_ALLOWED_HOSTS=rightsframes.example.com,127.0.0.1,localhost
+#RF_TRUSTED_PROXIES=172.16.0.0/12
+#RF_LISTEN=127.0.0.1:8000
+
+# After the volume was lost: the place of the backups. The next start restores the newest one.
+#RF_RESTORE_FROM=s3:bucket/rightsframes

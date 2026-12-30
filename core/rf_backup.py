@@ -84,7 +84,9 @@ MEMBER = re.compile(r'(data|home)(/(?!\.\.?(/|$))[^/\x00-\x1f\x7f]+)+')
 # Never in a backup: the passphrase, what rf-backup keeps for itself except the list of what else to
 # take, locks and files half written, SQLite's side files (its databases are copied as a whole),
 # bundles that a client is still fetching, and what lies in the data directory only for a while.
-SKIP = re.compile(r'^home/(secrets|backup(?!/also$)|pinnacle)/|^data/(exports|tmp)/|\.(lock|part)$|-(wal|shm|journal)$')
+# On a server, ledger.db is a link into data/ledger (core/operate.py) and is saved under its own name.
+SKIP = re.compile(r'^home/(secrets|backup(?!/also$)|pinnacle)/|^data/(exports|ledger|tmp)/|\.(lock|part)$'
+                  r'|-(wal|shm|journal)$')
 # What the node's own tools keep in ~/.rightsframes. Another tool's folders there (archives, virtual
 # environments, a database server) stay out: they are not the node's, and must never keep the ledger
 # from being saved.
@@ -308,7 +310,7 @@ def _names(settings: Settings, roots: dict[str, str]) -> Iterator[tuple[str, str
             for path in sorted(os.path.join(folder, name) for name in names):
                 name = f'{top}/{os.path.relpath(path, root)}'.replace(os.sep, '/')
                 try:
-                    status = os.lstat(path)
+                    status = os.stat(path) if name == 'data/ledger.db' else os.lstat(path)
                 except FileNotFoundError:
                     continue
                 if SKIP.search(name) or os.path.realpath(path) == hidden or not stat.S_ISREG(status.st_mode):

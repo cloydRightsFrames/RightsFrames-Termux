@@ -42,7 +42,8 @@ except ImportError:
 LOG = logging.getLogger('rightsframes.core')
 
 DATA_DIR = Path(os.environ.get('RF_DATA_DIR', '/data')).absolute()
-DB_PATH = DATA_DIR / 'ledger.db'
+DB_PATH = DATA_DIR / 'ledger.db'  # on a server a link into LEDGER_FOLDER (core/operate.py prepare)
+LEDGER_FOLDER = 'ledger'
 PRIVATE_KEY_PATH = DATA_DIR / 'signing_key.pem'
 PUBLIC_KEY_PATH = DATA_DIR / 'signing_key.pub.pem'
 KEY_ID_PATH = DATA_DIR / 'signing_key.id'
@@ -134,8 +135,11 @@ def _secure_directory() -> None:
     try:
         info = os.fstat(fd)
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
-            raise PermissionError("Unsafe data directory ownership")
-        os.fchmod(fd, stat.S_IRWXU)
+            raise PermissionError(
+                f"Unsafe data directory ownership: {DATA_DIR} belongs to user {info.st_uid}, and this process is user "
+                f"{os.geteuid()}. Give it to that user, or name a new folder inside it in RF_DATA_DIR")
+        if stat.S_IMODE(info.st_mode) != stat.S_IRWXU:  # it may be read-only here, and is right then
+            os.fchmod(fd, stat.S_IRWXU)
         verified = os.fstat(fd)
         current = DATA_DIR.lstat()
         if stat.S_IMODE(verified.st_mode) != stat.S_IRWXU:
@@ -674,6 +678,11 @@ def _connect() -> sqlite3.Connection:
         conn.execute('PRAGMA synchronous=FULL')
         # What is deleted is overwritten with zeros (core/rf_private.py): off in some builds.
         conn.execute('PRAGMA secure_delete=ON')
+        # Another process may write this file too: the server beside the operator that signs. Pages
+        # that are not in order are refused, and nothing in the schema calls a function that does
+        # more than compute (sqlite.org/security.html).
+        conn.execute('PRAGMA cell_size_check=ON')
+        conn.execute('PRAGMA trusted_schema=OFF')
     except Exception:
         conn.close()
         raise
@@ -875,8 +884,25 @@ def _ledger_snapshot() -> Iterator[sqlite3.Cursor]:
     under concurrent appends)."""
     # The rows are closed by themselves: a cursor that was not read to its end, and that somebody
     # still refers to, keeps the snapshot, and with it SQLite's log, even when conn is closed.
-    with contextlib.closing(_connect()) as conn, contextlib.closing(_ledger_rows(conn)) as rows:
-        yield rows
+    with contextlib.closing(_connect()) as conn:
+        _refuse_code(conn)
+        with contextlib.closing(_ledger_rows(conn)) as rows:
+            yield rows
+
+
+class CodeInLedger(sqlite3.DatabaseError):
+    """ledger.db holds something that runs by itself."""
+
+
+def _refuse_code(conn: sqlite3.Connection) -> None:
+    """RightsFrames puts no trigger into ledger.db, and its entries are in a table. Somebody else's
+    trigger, or a view in the table's place, could change every entry on its way in, with hashes
+    that fit, long after they have lost their access."""
+    found = conn.execute("SELECT type, name FROM sqlite_master WHERE type = 'trigger' OR name = 'ledger_entries' "
+                         "AND (type = 'view' OR sql LIKE 'CREATE VIRTUAL%') LIMIT 1").fetchone()
+    if found is not None:
+        raise CodeInLedger(f'ledger.db has the {found[0]} {found[1]!r}, which is not of RightsFrames and could change '
+                           'what is written')
 
 
 class _LedgerStates:
@@ -933,6 +959,8 @@ def _check_chain(states: _LedgerStates | None = None) -> tuple[bool, str]:
     try:
         with _ledger_snapshot() as rows:
             return _check_chain_rows(rows, states)
+    except CodeInLedger as exc:
+        return False, str(exc)
     except sqlite3.DatabaseError as exc:
         LOG.warning('the ledger cannot be read: %s', exc)
         return False, LEDGER_UNREADABLE
@@ -1395,6 +1423,10 @@ def verify_existing_ledger() -> tuple[tuple[bool, str], tuple[bool, str]]:
     states = _LedgerStates(survey.sizes)
     uri = DB_PATH.as_uri() + '?mode=ro'
     with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
+        try:
+            _refuse_code(conn)
+        except CodeInLedger as exc:
+            return (False, str(exc)), (False, 'anchor checks skipped after chain failure')
         chain = _check_chain_rows(_ledger_rows(conn), states)
     if not chain[0]:
         return chain, (False, 'anchor checks skipped after chain failure')
