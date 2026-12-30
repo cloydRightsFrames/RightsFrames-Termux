@@ -143,7 +143,7 @@ def test_a_stolen_phone_cannot_go_on_once_the_owner_rotates_with_the_kit(phone):
 
 def test_a_backup_behind_the_public_record_forks_nothing(phone):
     """The one loss that ends a record: a public anchor that no backup holds."""
-    assert phone.run().returncode == 0  # anchor #3 is public, and the backup ends at #2
+    assert phone.run(RF_BACKUP_FIRST='off').returncode == 0  # anchor #3 is public, and the backup ends at #2
     published = phone.tip()
     new = replace(phone)
     proc = backup(new, 'restore', str(phone.card))
@@ -155,17 +155,29 @@ def test_a_backup_behind_the_public_record_forks_nothing(phone):
     assert check(new, '--since', phone.checked)['verdict'] == 'VERIFIED'
 
 
-def test_the_backup_after_the_daily_run_leaves_no_such_gap(phone):
-    home = phone.home / '.rightsframes' / 'backup'
-    (home / 'targets').write_text(f'{phone.card}\n')
+@pytest.mark.parametrize('lost', ['after it was published', 'before it was published', 'before it was saved'])
+def test_the_backup_before_an_anchor_is_published_leaves_no_such_gap(phone, lost):
+    """Whenever the phone is lost, the newest backup holds every public anchor."""
+    (phone.home / '.rightsframes' / 'backup' / 'targets').write_text(f'{phone.card}\n')
     phone.crontab.write_text('23 5 * * * rf-backup # RightsFrames-Termux rf-backup\n')
-    assert phone.run().returncode == 0
-    assert archives(phone.card)[-1].name.endswith('-a00000003.rfb')
+    away = {'after': None, 'before it was published': phone.bare, 'before it was saved': phone.card.parent}.get(lost)
+    if away is not None:
+        away.rename(phone.tmp / 'away')
+    proc = phone.run()
+    assert proc.returncode == (0 if away is None else 5) and phone.pin_seqs() == [1, 2, 3], proc.out
     new = replace(phone)
     shutil.rmtree(phone.home)
-    assert backup(new, 'restore', str(phone.card)).returncode == 0
-    assert new.run().returncode == 0
-    assert check(new, '--since', phone.checked)['record']['pins'] == 4
+    if away is not None:
+        (phone.tmp / 'away').rename(away)
+    saved = 2 if lost == 'before it was saved' else 3
+    assert archives(phone.card)[-1].name.endswith(f'-a{saved:08d}.rfb')
+    proc = backup(new, 'restore', str(phone.card))
+    assert proc.returncode == 0, proc.out
+    proc = new.run()
+    assert proc.returncode == 0, proc.out
+    # The anchor that nobody has seen is made anew if no backup held it, and nothing contradicts anything.
+    record = check(new, '--since', phone.checked)['record']
+    assert record['pins'] == new.pin_seqs()[-1] == saved + 1
 
 
 def plan() -> list[str]:

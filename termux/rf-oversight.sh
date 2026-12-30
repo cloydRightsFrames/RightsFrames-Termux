@@ -11,7 +11,8 @@
 #  On a node that publishes its anchors, each of the two is sealed at once: anchored,
 #  pinned, time-stamped and pushed to GitHub (rf-daily anchor). The start is sealed
 #  BEFORE the command begins, so not even the command itself can make the run disappear.
-#  That takes up to a minute each time and adds two anchors (about 0.2 MB) to the public
+#  That takes up to a minute each time, and about as long again for the backup that holds
+#  the anchor, if rf-backup is set up. It adds two anchors (about 0.2 MB) to the public
 #  record, which show when a run took place, never what it was.
 #
 #    rf oversight run [--label NAME] [--no-seal] -- COMMAND [ARGS]

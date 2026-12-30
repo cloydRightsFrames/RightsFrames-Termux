@@ -385,7 +385,8 @@ cmd_take() {
 publish() {
   say "Publishing the rotation now (rf-daily), so it is time-stamped and pinned today..."
   local rc=0
-  $PUBLISH || rc=$?
+  # A backup first, but a rotation never waits for one: whoever has the old keys could be faster.
+  RF_BACKUP_FIRST="${RF_BACKUP_FIRST:-0}" $PUBLISH || rc=$?
   if ((rc == 0)); then say "rf-daily published it."; else say "rf-daily exit code $rc: the rotation is done, but send me its output."; fi
 }
 

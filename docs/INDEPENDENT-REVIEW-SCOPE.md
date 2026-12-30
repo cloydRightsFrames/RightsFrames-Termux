@@ -163,8 +163,11 @@ Each claim is falsifiable. A finding is any input that violates one.
     phone's. It only adds to the `rf-node-pins` branch and never forces a push. A run that
     broke off or was slept through is made up for later, an anchor that could not be pushed
     goes out with the next run, and a run whose anchor is not on GitHub does not end with
-    exit code 0.
-21. **Backups.** A backup is recorded as proven for a target only after the archive was
+    exit code 0. Where a backup target is set up, nothing about a new anchor leaves the phone
+    (to GitHub, a time-stamp service or a witness) before a proven backup holds it, unless
+    backups have failed for longer than `RF_BACKUP_FIRST` allows; the run then reports that.
+21. **Backups.** An archive that was changed, cut short, reordered or put together from
+    several does not open. A backup is recorded as proven for a target only after the archive was
     unpacked, every key in it opened and its ledger accepted by the independent verifier
     against the public pins, and after the copy read back from that target was the same,
     byte for byte. Older copies go only after that. Without the passphrase an archive shows

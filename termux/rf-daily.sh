@@ -26,23 +26,32 @@
 #       unless the ledger verifies against every pin
 #    4  runs rf-attest --record (a failing check is reported, not fatal)
 #    5  appends an audit entry, signs a new anchor and pins it
-#    6  exports the append-only proof from the previous pin to the new one
+#    6  has rf-backup save the new anchor and prove the copy, if a backup target is
+#       set up; until then nothing about the anchor leaves the phone (see below)
+#    7  exports the append-only proof from the previous pin to the new one
 #       (two signed anchors and two public keys, no ledger entry) and checks it
 #       with the independent verifier; published proofs are never redone
-#    7  asks independent time-stamping authorities (DigiCert, Sectigo) to
+#    8  asks independent time-stamping authorities (DigiCert, Sectigo) to
 #       time-stamp the new anchor's hash, and verifies each token against the
 #       pinned TSA roots; only the hash leaves the phone
-#    8  when witnesses are configured ($RF_DATA_DIR/witnesses.conf, written by
+#    9  when witnesses are configured ($RF_DATA_DIR/witnesses.conf, written by
 #       tools/rf_checkpoint.py), signs a checkpoint of the anchor log and asks
 #       each witness to cosign it with the proof that it extends what that
 #       witness cosigned before; with the quorum met, the cosigned checkpoint and
 #       the anchor hashes it adds are published (docs/WITNESSING.md); while the
 #       witnesses have not listed a new log yet, the run only warns
-#    9  commits the pins file, the proofs, the time-stamps, the checkpoints and
+#   10  commits the pins file, the proofs, the time-stamps, the checkpoints and
 #       a README to rf-node-pins as a fast-forward (never forced) and pushes it,
 #       retrying; anything that could not be pushed goes out with the next run
 #
-#  rf-daily anchor is a run without steps 4 and 8. It does not stand in for the day's
+#  A phone lost with a public anchor that no backup holds ends the record: whatever is
+#  restored is behind it, and could only contradict it. Hence step 6. If the backup fails
+#  (its target is out of reach, say), the anchor stays on the phone, signed and pinned, and
+#  catch-up tries again every two hours. Once it has waited 12 hours (RF_BACKUP_FIRST), it is
+#  published without a backup, and the run says that this needs attention.
+#
+#  rf-daily anchor is a run without steps 4 and 9, and its anchor never waits for a backup
+#  that fails. It does not stand in for the day's
 #  attestation, so it leaves last-run.json and the notification alone and writes
 #  last-anchor.json. rf oversight seals each recorded run with it, before the run's
 #  command starts and after it ends. Witnesses are asked once a day, by the daily run:
@@ -53,11 +62,10 @@
 #  too, and cron asks rf-daily catch-up twice an hour. That does nothing until the last
 #  run is more than a day old (the phone slept through the night, or the run broke off),
 #  or failed two hours ago. Then it runs the day, or publishes the anchor that the last run
-#  signed and could not push. Once the day is public, the run asks rf-backup catch-up for
-#  the backup that holds it, and with nothing to do itself, catch-up asks it the same for
-#  any other anchor: a phone lost before its newest public anchor is in a backup could not
-#  continue the record. Let Termux run in the background: Android asks during --install, or
-#  Android's settings, Apps, Termux, Battery, Unrestricted.
+#  signed and could not push. With nothing to do itself, it asks rf-backup catch-up for a
+#  backup, in case the last one is overdue or an anchor is still in none. Let Termux run in
+#  the background: Android asks during --install, or Android's settings, Apps, Termux,
+#  Battery, Unrestricted.
 #
 #  Anyone can check the published record: python3 tools/rf_buyer_check.py
 #  (Windows: tools\rf-buyer-check.ps1).
@@ -71,6 +79,8 @@
 #    RF_DAILY_BRANCH         published branch       default rf-node-pins
 #    RF_DAILY_SCHEDULE       cron schedule          default "17 3 * * *" (03:17 every day)
 #    RF_DAILY_RETRY_DELAYS   seconds between pushes default "30 120 600"
+#    RF_BACKUP_FIRST         how many hours an anchor waits for a backup that fails, default 12;
+#                            always: until there is one; 0: not at all; off: publish first
 #    RF_DAILY_WAKE_LOCK      keep the phone awake   default on; off (a line of its own above
 #                                                   the job in crontab -e): leave the lock alone
 #    RF_TSA_URLS             time-stamp services    default "http://timestamp.digicert.com
@@ -86,7 +96,7 @@
 #  Exit codes: 0 done; 4 needs attention (pins or ledger refused, a failing
 #  attestation check, no time-stamp for the new anchor, or too few witness
 #  cosignatures once the witnesses list the log); 5 anchored and pinned on the
-#  phone but not pushed;
+#  phone but not pushed (GitHub out of reach, or no backup holds the anchor yet);
 #  1 usage or setup error. A non-zero run also posts a Termux:API notification.
 #  Log: ~/.rightsframes/daily/rf-daily.log  Last run: ~/.rightsframes/daily/last-run.json
 # =============================================================================
@@ -110,7 +120,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-readonly RF_DAILY_VERSION="1.7.0"
+readonly RF_DAILY_VERSION="1.8.0"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly PINS_NAME="node-pins.jsonl"
 # Marks the cron and ~/.bashrc lines this script owns. Other tools also tag lines
@@ -146,6 +156,7 @@ RF_DAILY_BRANCH="${RF_DAILY_BRANCH:-rf-node-pins}"
 RF_DAILY_SCHEDULE="${RF_DAILY_SCHEDULE:-}"
 RF_DAILY_WAKE_LOCK="${RF_DAILY_WAKE_LOCK:-on}"
 RF_DAILY_RETRY_DELAYS="${RF_DAILY_RETRY_DELAYS-30 120 600}"
+RF_BACKUP_FIRST="${RF_BACKUP_FIRST:-12}"
 RF_DAILY_HOME="${RF_DAILY_HOME:-$HOME/.rightsframes/daily}"
 RF_TSA_URLS="${RF_TSA_URLS-http://timestamp.digicert.com https://timestamp.sectigo.com}"
 RF_TSA_ROOTS="${RF_TSA_ROOTS:-}"
@@ -155,7 +166,7 @@ STATUS_FILE="$RF_DAILY_HOME/last-run.json"
 CRON_OUT="$RF_DAILY_HOME/cron.out"
 AWAKE_FILE="$RF_DAILY_HOME/awake"
 readonly MAX_LOG_BYTES=1048576
-readonly LOCK_WAIT=120
+readonly LOCK_WAIT=900
 # When catch-up steps in, in seconds: a day and five minutes after the last run, or two
 # hours after one that published no anchor or broke off.
 readonly OVERDUE_AFTER=86700 RETRY_AFTER=7200
@@ -221,6 +232,7 @@ if [[ $MODE == anchor ]]; then STATUS_FILE="$RF_DAILY_HOME/last-anchor.json"; fi
 [[ -z $RF_DAILY_SCHEDULE || $RF_DAILY_SCHEDULE =~ $CRON_FIELDS_RE ]] \
   || die "RF_DAILY_SCHEDULE must be five cron fields, e.g. \"17 3 * * *\""
 [[ $RF_DAILY_RETRY_DELAYS =~ ^[0-9\ ]*$ ]] || die "RF_DAILY_RETRY_DELAYS must be whole seconds separated by spaces"
+[[ $RF_BACKUP_FIRST =~ ^(off|always|0|[1-9][0-9]{0,3})$ ]] || die "RF_BACKUP_FIRST must be a number of hours, always or off"
 declare -A tsa_seen=()
 for tsa_url in $RF_TSA_URLS; do
   [[ $tsa_url =~ ^https?://([a-z0-9.-]+)(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]] \
@@ -371,8 +383,9 @@ finish() {
 # Without this script's lock, since sending a backup can take a while.
 ask_for_backup() {
   [[ -z ${lock_fd:-} ]] || exec {lock_fd}>&-
-  "$BASH" "$CODE_DIR/termux/rf-backup.sh" catch-up
+  rf_backup catch-up
 }
+rf_backup() { RF_PINS_FILE="$RF_PINS_FILE" RF_REPO_DIR="$RF_REPO_DIR" "$BASH" "$CODE_DIR/termux/rf-backup.sh" "$@"; }
 
 stop() { bad "$2" "$3"; finish "$1" "$3"; }
 
@@ -398,7 +411,7 @@ acquire_lock() {
   flock -n "$lock_fd" && return 0
   # The run that catch-up looks for is under way.
   [[ $MODE != catch-up ]] || exit 0
-  # Another run takes about a minute at most: wait for it instead of giving up at once.
+  # Another run takes a minute, and more while it makes a backup: wait for it instead of giving up.
   local ended
   ended="$(last_run finished_at)"
   note "lock" "another rf-daily is running; waiting up to ${LOCK_WAIT}s for it"
@@ -632,7 +645,59 @@ cose_roots() {
   ok "cose" "${signed:-0} new root signature(s) for COSE Receipts (RFC 9942)"
 }
 
-# --------------------------------------------------------------- 6 proofs ---
+# --------------------------------------------------------------- 6 backup ---
+# What kept rf-backup from a proven copy, in its own words.
+backup_problem() {
+  printf '%s\n' "$1" | awk '
+    /^ *✖/ { bad = $0 }  /^ *▲/ { warned = $0 }  /^rf-backup: / { stopped = $0 }
+    END { line = stopped != "" ? stopped : bad != "" ? bad : warned
+          sub(/^(rf-backup:| *✖| *▲) */, "", line); gsub(/  +/, " ", line)
+          print line != "" ? line : "unknown error" }'
+}
+# How long the oldest anchor that is not public yet has waited, in seconds.
+waited() {
+  local since
+  since="$(sed -n "$((PINS_GITHUB + 1))"'s/.*"anchor_created_at":"\([^"]*\)".*/\1/p' -- "$RF_PINS_FILE")"
+  since="$(date -d "${since:-now}" +%s 2>/dev/null)" || since="$(date +%s)"
+  printf '%s' "$(($(date +%s) - since))"
+}
+
+back_up_first() {
+  local out rc=0 why age
+  [[ $RF_BACKUP_FIRST != off ]] || return 0
+  if [[ $MODE == anchor ]] && ((!ONLINE)); then
+    note "backup" "left to a later run: without GitHub nothing is published now"
+    return 0
+  fi
+  out="$(rf_backup anchor "$SEQ" 2>&1 </dev/null)" || rc=$?
+  printf '%s\n' "$out" | sed 's/^/  backup: /' >>"$LOG_FILE"
+  if ((rc == 0)); then
+    ok "backup" "anchor #$SEQ is in a proven backup, so that it can be published"
+    return 0
+  fi
+  why="$(backup_problem "$out")"
+  if ((rc == 3)); then
+    why="no backup target is set up"
+    if [[ $RF_BACKUP_FIRST != always ]]; then
+      warn "backup" "$why: if this phone is lost, its record ends (rf-backup --install TARGET)"
+      return 0
+    fi
+  elif [[ $RF_BACKUP_FIRST != always ]]; then
+    age="$(waited)"
+    if [[ $MODE == anchor ]]; then
+      warn "backup" "no backup holds anchor #$SEQ yet, and it is published all the same: $why"
+      return 0
+    elif ((age >= RF_BACKUP_FIRST * 3600)); then
+      ATTENTION+=("no backup holds anchor #$SEQ, which is published all the same after $((age / 3600)) h: $why")
+      bad "backup" "anchor #$SEQ waited $((age / 3600)) h for one and is published without: $why (see $(tilde "$LOG_FILE"))"
+      return 0
+    fi
+  fi
+  ATTENTION+=("no backup holds anchor #$SEQ yet: $why")
+  stop 5 "backup" "anchor #$SEQ is signed and pinned, and is published once a backup holds it: $why"
+}
+
+# --------------------------------------------------------------- 7 proofs ---
 # Scratch space for this run's new proofs and time-stamps; finish() removes it.
 make_work_dir() {
   [[ -n $WORK_DIR ]] || WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rf-daily.XXXXXX")"
@@ -669,7 +734,7 @@ export_proofs() {
   fi
 }
 
-# ----------------------------------------------------------- 7 timestamps ---
+# ----------------------------------------------------------- 8 timestamps ---
 # Tokens published in the last 15 days without revocation evidence, copied out for
 # rf_timestamp_anchor.py to fill in (it looks at tokens made in the last 14).
 recent_tokens_without_evidence() {
@@ -750,7 +815,7 @@ timestamp_anchor() {
   report_evidence "$out"
 }
 
-# ------------------------------------------------------------ 8 witnesses ---
+# ------------------------------------------------------------ 9 witnesses ---
 witness_anchor() {
   local out rc=0 have size cosigned quorum published waiting detail
   if [[ ! -f $RF_DATA_DIR/witnesses.conf ]]; then
@@ -810,7 +875,7 @@ witness_anchor() {
   esac
 }
 
-# -------------------------------------------------------------- 9 publish ---
+# ------------------------------------------------------------- 10 publish ---
 # The branch README. Static, so it changes only with rf-daily itself.
 branch_readme() {
   cat <<'MD'
@@ -976,6 +1041,7 @@ do_run() {
     anchor_and_pin
   fi
   cose_roots
+  back_up_first
   export_proofs
   timestamp_anchor
   witness_anchor

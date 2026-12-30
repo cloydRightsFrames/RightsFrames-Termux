@@ -243,18 +243,19 @@ ALGORITHMS = {a.ref: a for a in (
               'approved (SP 800-132); no transition', 'not applicable: credential storage',
               False, oid='1.2.840.113549.1.5.12'),
     Algorithm('argon2id', 'Argon2id', 'kdf', ('keyderive',), 'RFC 9106', 'protect',
-              'Derives the key that seals private signing keys from the passphrase (t=3, p=4, '
-              'm=64 MiB) when the OpenSSL build provides it.',
+              'Derives the keys that seal private signing keys and backups from the passphrase (t=3, '
+              'p=4, m=64 MiB) when the OpenSSL build provides it.',
               'not NIST-approved (RFC 9106; memory-hard password hashing)',
               'not applicable: local key protection', False),
     Algorithm('scrypt', 'scrypt', 'kdf', ('keyderive',), 'RFC 7914', 'protect',
-              'Fallback key derivation for sealed private keys when Argon2id is unavailable.',
+              'Fallback key derivation for sealed private keys and backups when Argon2id is unavailable.',
               'not NIST-approved (RFC 7914)', 'not applicable: local key protection', False,
               oid='1.3.6.1.4.1.11591.4.11'),
     Algorithm('aes-256-gcm', 'AES-256-GCM', 'ae', ('encrypt', 'decrypt'), 'FIPS 197, NIST SP 800-38D',
               'protect',
               'Encrypts sealed private keys, with the role and KDF header as associated data '
-              '(core/rf_keyseal.py).',
+              '(core/rf_keyseal.py), and backups, in chunks of 1 MiB after the STREAM construction, '
+              'with the header as associated data (core/rf_backup.py).',
               'approved (SP 800-38D); no transition', 'approved (AES-256)', False,
               oid='2.16.840.1.101.3.4.1.46', mode='gcm', parameter_set='256', classical_bits=256,
               quantum_level=5),

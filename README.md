@@ -466,8 +466,11 @@ the files it made itself.
     rf backup restore         # the newest backup, proven, on this phone or a new one
 
 A phone lost while its newest public anchor is in no backup could not continue the record.
-So a backup follows every anchor: the daily run asks for one as soon as the day is public,
-and `rf-daily catch-up` (below) asks twice an hour whether an anchor is in no backup yet,
+So the backup comes first: `rf-daily` publishes an anchor, time-stamps it and shows it to
+witnesses only once a proven backup holds it. If no backup can be made, the anchor waits on
+the phone, signed and pinned, and is tried again every two hours. After 12 hours
+(`RF_BACKUP_FIRST`) it is published without one, and the run says that this needs attention.
+`rf-daily catch-up` (below) also asks twice an hour whether an anchor is in no backup yet,
 the last backup is over a day old, or a target that was out of reach answers again. A cron
 job at 05:23 also saves what came into the ledger after its last anchor. What to do when the
 phone is gone, in two commands:
@@ -489,7 +492,10 @@ independent verifier checks its ledger against the public pins. Every copy is re
 and compared, and the backup is recorded in the ledger. A ledger that lost anchors is
 refused, so it never pushes out a good backup. Old backups go only after a new one is
 proven: the newest 14 stay (`RF_BACKUP_KEEP`), the last one of each of as many days, and the
-first of each month for a year. `rf backup drill` checks the other half: that what a target
+first of each of 12 months (`RF_BACKUP_MONTHS`). A ledger of any size can be saved. Measured
+on a server with 1,000,000 entries (540 MB): 31 seconds with the whole proof, about 100 MB of
+memory, and a sealed file of 119 MB; meanwhile it takes free storage of about twice the
+ledger's size (`RF_BACKUP_TMP` names the folder). `rf backup drill` checks the other half: that what a target
 holds comes back, opens, verifies, and is the history on the phone. It records the result
 in the ledger, and `rf-all` runs it once a month. The passphrase itself is never included:
 **without it no backup opens**, so keep a copy off the phone, but not beside the backups,
@@ -620,12 +626,14 @@ seals. Each run:
 3. runs `rf-attest --record`. A failing check is reported, and the day is still
    anchored;
 4. appends an audit entry, signs a new anchor and pins it;
-5. exports the `rf.consistency.v1` proof from the previous pin to the new one with
+5. has `rf backup` save the anchor and prove the copy, if a backup target is set up (above).
+   Until then nothing about the anchor leaves the phone;
+6. exports the `rf.consistency.v1` proof from the previous pin to the new one with
    `tools/rf_pin_proofs.py` and checks it with the independent verifier, pinned to both
    anchors. A proof holds two signed anchors and two public keys, and no ledger entry.
    Published proofs are never redone. A proof that fails is held back, reported, and
    exported again by the next run. Ed25519-only anchors cannot be proven and are skipped;
-6. asks DigiCert and Sectigo to time-stamp the new anchor's hash with
+7. asks DigiCert and Sectigo to time-stamp the new anchor's hash with
    `tools/rf_timestamp_anchor.py`, and keeps each token only after verifying it against
    the pinned authority roots, the exact anchor hash and the request's nonce. Only the
    hash leaves the phone. Anchors without a token (a day the services were unreachable,
@@ -635,7 +643,7 @@ seals. Each run:
    response from its CA (or the CA's CRL), verified offline before it is kept and produced
    after the token. A CA that pre-generates responses may have none newer than a token
    just made, so later runs look for it for two weeks; missing evidence never fails a run;
-7. commits the pins file, `proofs/`, `timestamps/`, `revocation/` and a README to `rf-node-pins` as a
+8. commits the pins file, `proofs/`, `timestamps/`, `revocation/` and a README to `rf-node-pins` as a
    fast-forward of GitHub's copy, never forced, and pushes it with retries. Anything that
    could not be pushed is kept and goes out with the next run.
 

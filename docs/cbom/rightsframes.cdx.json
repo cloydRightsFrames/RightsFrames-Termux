@@ -87,7 +87,7 @@
       "type": "cryptographic-asset",
       "bom-ref": "crypto/algorithm/aes-256-gcm",
       "name": "AES-256-GCM",
-      "description": "Encrypts sealed private keys, with the role and KDF header as associated data (core/rf_keyseal.py).",
+      "description": "Encrypts sealed private keys, with the role and KDF header as associated data (core/rf_keyseal.py), and backups, in chunks of 1 MiB after the STREAM construction, with the header as associated data (core/rf_backup.py).",
       "cryptoProperties": {
         "assetType": "algorithm",
         "algorithmProperties": {
@@ -111,6 +111,10 @@
       "evidence": {
         "occurrences": [
           {
+            "location": "core/rf_backup.py",
+            "symbol": "AESGCM"
+          },
+          {
             "location": "core/rf_keyseal.py",
             "symbol": "AESGCM"
           }
@@ -127,7 +131,7 @@
         },
         {
           "name": "rightsframes:cbom:role",
-          "value": "Encrypts sealed private keys, with the role and KDF header as associated data (core/rf_keyseal.py)."
+          "value": "Encrypts sealed private keys, with the role and KDF header as associated data (core/rf_keyseal.py), and backups, in chunks of 1 MiB after the STREAM construction, with the header as associated data (core/rf_backup.py)."
         },
         {
           "name": "rightsframes:cbom:nist-status",
@@ -155,7 +159,7 @@
       "type": "cryptographic-asset",
       "bom-ref": "crypto/algorithm/argon2id",
       "name": "Argon2id",
-      "description": "Derives the key that seals private signing keys from the passphrase (t=3, p=4, m=64 MiB) when the OpenSSL build provides it.",
+      "description": "Derives the keys that seal private signing keys and backups from the passphrase (t=3, p=4, m=64 MiB) when the OpenSSL build provides it.",
       "cryptoProperties": {
         "assetType": "algorithm",
         "algorithmProperties": {
@@ -189,7 +193,7 @@
         },
         {
           "name": "rightsframes:cbom:role",
-          "value": "Derives the key that seals private signing keys from the passphrase (t=3, p=4, m=64 MiB) when the OpenSSL build provides it."
+          "value": "Derives the keys that seal private signing keys and backups from the passphrase (t=3, p=4, m=64 MiB) when the OpenSSL build provides it."
         },
         {
           "name": "rightsframes:cbom:nist-status",
@@ -814,6 +818,10 @@
             "symbol": "secrets.token_urlsafe"
           },
           {
+            "location": "core/rf_backup.py",
+            "symbol": "secrets.token_bytes"
+          },
+          {
             "location": "core/rf_honeypot.py",
             "symbol": "secrets.randbelow"
           },
@@ -824,6 +832,10 @@
           {
             "location": "core/rf_keyseal.py",
             "symbol": "secrets.token_bytes"
+          },
+          {
+            "location": "core/rf_private.py",
+            "symbol": "secrets.token_hex"
           },
           {
             "location": "core/rf_signer.py",
@@ -1030,7 +1042,7 @@
       "type": "cryptographic-asset",
       "bom-ref": "crypto/algorithm/scrypt",
       "name": "scrypt",
-      "description": "Fallback key derivation for sealed private keys when Argon2id is unavailable.",
+      "description": "Fallback key derivation for sealed private keys and backups when Argon2id is unavailable.",
       "cryptoProperties": {
         "assetType": "algorithm",
         "algorithmProperties": {
@@ -1065,7 +1077,7 @@
         },
         {
           "name": "rightsframes:cbom:role",
-          "value": "Fallback key derivation for sealed private keys when Argon2id is unavailable."
+          "value": "Fallback key derivation for sealed private keys and backups when Argon2id is unavailable."
         },
         {
           "name": "rightsframes:cbom:nist-status",
@@ -1213,6 +1225,14 @@
             "symbol": "hashlib.sha256"
           },
           {
+            "location": "core/rf_backup.py",
+            "symbol": "hashlib.file_digest('sha256')"
+          },
+          {
+            "location": "core/rf_backup.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
             "location": "core/rf_checkpoint.py",
             "symbol": "hashlib.sha256"
           },
@@ -1230,6 +1250,10 @@
           },
           {
             "location": "core/rf_merkle.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "core/rf_private.py",
             "symbol": "hashlib.sha256"
           },
           {
@@ -1782,5 +1806,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:d4f3c2e8-3d3c-8781-8507-7af5d34821a2"
+  "serialNumber": "urn:uuid:a49cba5e-c606-8492-abfa-4a7ef056708a"
 }

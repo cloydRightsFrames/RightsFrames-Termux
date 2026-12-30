@@ -39,6 +39,7 @@ private part for itself: it makes salt and digest as the
 | `private` and its salt | table `private_parts` of `ledger.db` | `private:read`; each read is an entry in the ledger before the answer goes out |
 | `subject` | the same table | nobody: no answer, entry or log line names it |
 | all of it | sealed backups | whoever has the key passphrase |
+| all of it, for the minutes that a backup or a restore takes | a folder in `TMPDIR` (or `RF_BACKUP_TMP`) that only the node's user can open; deleted at the end, or by the next run if it was killed | whoever can read the node's files anyway |
 
 Never in the ledger, a bundle, a receipt, the metrics, the log or anything that is published: the private
 part, its salt, its subject. What the node publishes (pins, proofs, time-stamps) holds no entry at all.
@@ -73,7 +74,9 @@ function). `tests/test_private_parts.py` looks for the erased data in every byte
   and with which token.
 - **Change the rest of the entry.** Its type, time, `payload` and who wrote it stay. Personal data in there
   stays too.
-- **Reach into backups.** They keep what they hold until they are rotated out, sealed with the key passphrase.
+- **Reach into backups.** They keep what they hold until they are rotated out, sealed with the key passphrase. By
+  default that takes a year: `RF_BACKUP_MONTHS` (12) says how many months keep their first backup, `RF_BACKUP_KEEP`
+  (14) how many days their last. With 0 and 14, no backup holds it any more once 14 more days have had one.
   After restoring an older one, erase again what was erased since: parts with `erase_after_days` go with the
   next `--due`, and asking again for the others changes nothing where it was done already.
 - **Clean the medium.** Flash storage, snapshots of the file system and swap can hold old copies of blocks that
@@ -107,4 +110,4 @@ asks to put erased data in them beyond use until they are overwritten on a sched
 2. Give every private part a `subject`, and `erase_after_days` when you know how long you need it.
 3. Run `erase --due` every day. The gauge `rightsframes_private_parts_due` in `/v1/metrics` must not stay above 0.
 4. Keep your list of erasure requests outside the node, and repeat it after restoring an older backup.
-5. Decide how long backups live, and say so to the people whose data it is.
+5. Decide how long backups live (`RF_BACKUP_MONTHS`, `RF_BACKUP_KEEP`), and say so to the people whose data it is.

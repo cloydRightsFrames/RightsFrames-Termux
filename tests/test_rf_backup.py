@@ -11,14 +11,16 @@ import sqlite3
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT)]
+from core import rf_backup  # noqa: E402
 from test_rf_daily import BASH, Phone, stamp  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'termux' / 'rf-backup.sh'
 pytestmark = pytest.mark.skipif(
     sys.platform not in ('linux', 'android') or BASH is None or shutil.which('git') is None,
@@ -31,7 +33,7 @@ for arg; do case $arg in --*) ;; *) args+=("$arg") ;; esac; done
 path="$REMOTE_DIR/${args[1]#*:}"
 case ${args[0]} in
   listremotes) echo gdrive: ;;
-  rcat) mkdir -p "${path%/*}"; cat > "$path" ;;
+  copyto) path="$REMOTE_DIR/${args[2]#*:}"; mkdir -p "${path%/*}"; cp -- "${args[1]}" "$path" ;;
   cat) cat "$path"; [ -z "${CORRUPT:-}" ] || printf x ;;
   lsf) [ -d "$path" ] || exit 3; ls "$path" ;;
   deletefile) rm "$path" ;;
@@ -244,9 +246,8 @@ def test_every_record_the_nodes_own_scripts_keep_is_in_a_backup():
     used = {name for script in (ROOT / 'termux').glob('*.sh')
             for name in re.findall(r'(?:HOME|~)/\.rightsframes/([\w-]+(?:\.jsonl)?)', script.read_text(encoding='utf-8'))}
     used.add('legal')  # the signed papers of legal/sign_declaration.py
-    taken = set(re.search(r"^STATE = f'([^{]+)", SCRIPT.read_text(encoding='utf-8'), re.M).group(1).split())
-    assert used - taken == {'pinnacle', 'secrets'}  # service logs, the passphrase
-    assert taken <= used
+    assert used - set(rf_backup.STATE) == {'pinnacle', 'secrets'}  # service logs, the passphrase
+    assert set(rf_backup.STATE) <= used
 
 
 def test_a_record_too_big_gives_way_to_the_ledger_and_needs_attention(phone):
@@ -261,11 +262,13 @@ def test_a_record_too_big_gives_way_to_the_ledger_and_needs_attention(phone):
     assert [p.name for p in restored.iterdir()] == ['small.log']
 
 
-def test_a_data_directory_over_the_limit_names_its_largest_files(phone):
+def test_the_data_directory_goes_whatever_its_size(phone):
+    """RF_BACKUP_MAX_MB limits the node's logs and papers. Without its ledger a backup is none."""
     sparse(phone.data / 'old' / 'copy.bin', 600)
     proc = backup(phone, targets=str(phone.card))
-    assert proc.returncode == 4 and 'data/old/copy.bin (600 MB)' in proc.out, proc.out
-    assert archives(phone.card) == []
+    assert proc.returncode == 0 and 'copy read back byte for byte' in proc.out, proc.out
+    restored = restored_state(phone).parent / 'rightsframes-data' / 'old' / 'copy.bin'
+    assert restored.stat().st_size == 600 << 20
 
 
 def test_a_restore_overwrites_nothing(phone):
@@ -420,7 +423,7 @@ def test_a_night_the_phone_slept_through_is_backed_up_once_after_the_days_anchor
     # Cron asks rf-daily twice an hour, and nothing else has to be scheduled for the backup.
     proc = phone.run('catch-up')
     assert proc.returncode == 0 and phone.pin_seqs() == [1, 2, 3], proc.out
-    assert proc.out.index('● published') < proc.out.index('the last backup began at'), 'the day comes first'
+    assert proc.out.index('anchor #3 is in a proven backup') < proc.out.index('● published')
     assert [path.name[-12:] for path in archives(phone.card)] == ['00000002.rfb', '00000003.rfb'], 'with the anchor of the day'
     assert phone.run('catch-up').out == ''
     assert phone.entry_types().count('node.backup') == 2 and phone.pin_seqs() == [1, 2, 3]
@@ -480,29 +483,150 @@ def test_one_target_that_answers_does_not_wait_for_another(phone):
     assert len(archives(phone.tmp / 'remote' / 'RightsFrames')) == len(archives(drive)) == 1
 
 
-def test_a_public_anchor_that_no_backup_holds_is_backed_up_at_once(phone):
+def held(node: Phone) -> list[int]:
+    """The newest anchor of each backup on the card."""
+    return [int(path.name[-12:-4]) for path in archives(node.card)]
+
+
+def public(node: Phone) -> list[int]:
+    return [json.loads(line)['seq'] for line in node.published().splitlines()]
+
+
+def take_the_card(node: Phone) -> None:
+    node.card.parent.rename(node.tmp / 'no-card')
+
+
+def put_the_card_back(node: Phone) -> None:
+    (node.tmp / 'no-card').rename(node.card.parent)
+
+
+def pinned_earlier(node: Phone, hours: float) -> None:
+    """The newest anchor, which is not public yet, was made that long ago."""
+    *others, newest = node.pins.read_text().splitlines()
+    newest = json.dumps({**json.loads(newest), 'anchor_created_at': stamp(hours)}, sort_keys=True, separators=(',', ':'))
+    node.pins.write_text('\n'.join([*others, newest]) + '\n')
+
+
+def test_an_anchor_becomes_public_once_a_proven_backup_holds_it(phone):
     """A phone lost with a public anchor in no backup could not continue the record."""
     installed(phone, phone.card)
-    assert backup(phone).returncode == 0
-    held = lambda: [int(path.name[-12:-4]) for path in archives(phone.card)]  # noqa: E731
-    assert held() == [2] and backup(phone, 'catch-up').out == ''
-    # The daily run backs its own anchor up, and keeps its own exit code.
     proc = phone.run()
-    assert proc.returncode == 0 and 'anchor #3 is in no backup yet' in proc.out, proc.out
-    assert held() == [2, 3] and backup(phone, 'catch-up').out == ''
-    # An anchor in between, as a recorded agent run makes, waits for the next half hour only.
-    assert phone.run('anchor').returncode == 0 and held() == [2, 3]
-    proc = backup(phone, 'status')
-    assert proc.returncode == 0 and 'anchors to #3 of #4' in proc.out, proc.out
+    assert proc.returncode == 0 and held(phone) == public(phone)[-1:] == [3], proc.out
+    assert proc.out.index('● backup     anchor #3 is in a proven backup') < proc.out.index('● published')
+    # An anchor in between, as a recorded agent run makes it, is no exception.
+    proc = phone.run('anchor')
+    assert proc.returncode == 0 and held(phone) == [3, 4] and public(phone)[-1] == 4, proc.out
+    assert phone.run('catch-up').out == '' and held(phone) == [3, 4]
+
+
+def test_an_anchor_stays_on_the_phone_while_no_backup_can_be_made(phone):
+    installed(phone, phone.card)
+    take_the_card(phone)
+    services = {'RF_TSA_URLS': 'http://127.0.0.1:9/'}
+    proc = phone.run(**services)
+    assert proc.returncode == 5 and phone.pin_seqs() == [1, 2, 3] and public(phone) == [1, 2], proc.out
+    assert 'is published once a backup holds it' in proc.out and 'is the card or drive in?' in proc.out, proc.out
+    assert 'timestamps' not in proc.out and 'witnesses' not in proc.out, 'nobody else has seen it either'
+    assert 'RightsFrames daily: not_pushed' in phone.notifications() and 'RightsFrames backup: exit 2' in phone.notifications()
+    # Two hours later the card is in again. The same anchor is saved and published, and none is added.
+    assert phone.run('catch-up').out == ''
+    put_the_card_back(phone)
+    phone.last_run(hours_ago=2.1)
     proc = phone.run('catch-up')
-    assert proc.returncode == 0 and 'anchor #4 is in no backup yet' in proc.out, proc.out
-    assert held() == [2, 3, 4] and phone.run('catch-up').out == ''
-    # A backup that fails does not make the day fail, and has its own notification.
-    phone.card.rename(phone.tmp / 'card' / 'gone')
-    phone.card.parent.rename(phone.tmp / 'no-card')
+    assert proc.returncode == 0 and phone.pin_seqs() == public(phone) == [1, 2, 3], proc.out
+    assert held(phone) == [3] and proc.out.count('✖') == 0
+
+
+@pytest.mark.parametrize('first, hours, code, last', [
+    ('', 11.9, 5, 2), ('', 12.1, 4, 3), ('0', 0, 4, 3), ('always', 300, 5, 2), ('off', 0, 0, 3)])
+def test_how_long_an_anchor_waits_for_a_backup_that_fails(phone, first, hours, code, last):
+    installed(phone, phone.card)
+    take_the_card(phone)
+    if hours:
+        assert phone.run(RF_BACKUP_FIRST='always').returncode == 5
+        pinned_earlier(phone, hours)
+        phone.last_run(hours_ago=2.1)
+        proc = phone.run('catch-up', RF_BACKUP_FIRST=first)
+    else:
+        proc = phone.run(RF_BACKUP_FIRST=first)
+    assert proc.returncode == code and phone.pin_seqs() == [1, 2, 3] and public(phone)[-1] == last, proc.out
+    waited = f'anchor #3 waited {hours:.0f} h for one and is published without: ' in proc.out
+    assert waited is (code == 4), proc.out
+    assert ('no backup holds anchor #3' in str(phone.status()['attention'])) is (code != 0)
+
+
+def test_a_recorded_runs_anchor_does_not_wait_for_a_backup_that_fails(phone):
+    """The start of a recorded run has to be public before its command may begin."""
+    installed(phone, phone.card)
+    take_the_card(phone)
+    proc = phone.run('anchor')
+    assert proc.returncode == 0 and public(phone)[-1] == 3, proc.out
+    assert 'no backup holds anchor #3 yet, and it is published all the same: ' in proc.out, proc.out
+    # Nor does it try to make one if nothing is published anyway.
+    phone.bare.rename(phone.tmp / 'no-github')
+    proc = phone.run('anchor')
+    assert proc.returncode == 5 and 'without GitHub nothing is published now' in proc.out, proc.out
+    (phone.tmp / 'no-github').rename(phone.bare)
+    # The next daily run saves and publishes both.
+    put_the_card_back(phone)
     proc = phone.run()
-    assert proc.returncode == 0 and phone.pin_seqs()[-1] == 5 and 'is the card or drive in?' in proc.out, proc.out
-    assert 'RightsFrames backup: exit 2' in phone.notifications()
+    assert proc.returncode == 0 and held(phone) == [5] and public(phone) == [1, 2, 3, 4, 5], proc.out
+
+
+def test_without_a_backup_target_the_daily_run_publishes_and_says_what_that_means(phone):
+    proc = phone.run()
+    assert proc.returncode == 0 and public(phone)[-1] == 3, proc.out
+    assert '▲ backup     no backup target is set up: if this phone is lost, its record ends' in proc.out, proc.out
+    proc = phone.run(RF_BACKUP_FIRST='always')
+    assert proc.returncode == 5 and public(phone)[-1] == 3 and 'no backup target is set up' in proc.out, proc.out
+    assert phone.run(RF_BACKUP_FIRST='soon').returncode == 1
+
+
+def test_an_anchor_that_a_backup_holds_already_is_not_saved_again(phone):
+    home = installed(phone, phone.card)
+    asked = lambda number, **env: backup(phone, 'anchor', number, **env)  # noqa: E731
+    assert asked('2').returncode == 0 and held(phone) == [2]
+    proc = asked('2')
+    assert proc.returncode == 0 and 'is in a proven backup already' in proc.out and len(archives(phone.card)) == 1
+    assert asked('3').returncode == 4, 'there is no such anchor, so no backup can hold it'
+    assert asked('x').returncode == asked('0').returncode == 1
+    # One of two targets is enough, and the other one is still reported.
+    (home / 'rf-backup.log').unlink()
+    proc = asked('2', RF_BACKUP_TARGETS=f'{phone.tmp}/no-card/x {phone.card}')
+    assert proc.returncode == 0 and 'incomplete' in proc.out and 'is the card or drive in?' in proc.out, proc.out
+    (home / 'targets').unlink()
+    assert asked('2').returncode == 3
+
+
+def test_an_anchor_waits_for_a_backup_that_is_under_way(phone):
+    import fcntl  # not on Windows, where this file is read and skipped
+
+    home = installed(phone, phone.card)
+    with ThreadPoolExecutor() as pool, (home / 'lock').open('w') as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        waiting = pool.submit(backup, phone, 'anchor', '2')
+        time.sleep(1)
+        assert not waiting.done()
+        last_backup(home, hours_ago=0.01)  # that one saved the anchor
+        other.close()
+        proc = waiting.result(timeout=60)
+    assert proc.returncode == 0 and 'is in a proven backup already' in proc.out and not phone.card.exists(), proc.out
+
+
+def test_catch_up_backs_up_an_anchor_that_was_published_without_one(phone):
+    installed(phone, phone.card)
+    assert backup(phone).returncode == 0
+    assert held(phone) == [2] and backup(phone, 'catch-up').out == ''
+    assert phone.run('anchor', RF_BACKUP_FIRST='off').returncode == 0 and held(phone) == [2]
+    proc = backup(phone, 'status')
+    assert proc.returncode == 0 and 'anchors to #2 of #3' in proc.out, proc.out
+    proc = phone.run('catch-up')
+    assert proc.returncode == 0 and 'anchor #3 is in no backup yet' in proc.out, proc.out
+    assert held(phone) == [2, 3] and phone.run('catch-up').out == ''
+    # So does the daily run itself, once its anchor is public, and that has an exit code of its own.
+    proc = phone.run(RF_BACKUP_FIRST='off')
+    assert proc.returncode == 0 and proc.out.index('● published') < proc.out.index('anchor #4 is in no backup yet'), proc.out
+    assert held(phone) == [2, 3, 4]
 
 
 def test_a_new_anchor_does_not_hurry_a_backup_that_needs_something_else_first(phone):
@@ -613,7 +737,7 @@ def test_a_crontab_that_lost_the_backups_line_does_not_end_the_backups(phone):
         proc = backup(phone, 'catch-up')
         assert proc.returncode == 0 and reason in proc.out, proc.out
         assert backup(phone, 'catch-up').out == ''
-        assert phone.run('anchor').returncode == 0
+        assert phone.run('anchor', RF_BACKUP_FIRST='off').returncode == 0
 
 
 def test_catch_up_leaves_a_backup_that_is_under_way_alone(phone):

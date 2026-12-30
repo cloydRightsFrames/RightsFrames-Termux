@@ -79,7 +79,7 @@ Losing the phone that runs the node must not lose the record.
 
 | Asset | Where it lives | What it allows |
 |---|---|---|
-| Sealed signing keys and data directory | The node, plus a backup off the phone after every new anchor, each proven to restore (`rf backup`), and once a month fetched and restored as a test (`rf backup drill`) | Rebuilding the node on a new device |
+| Sealed signing keys and data directory | The node, plus a backup off the phone before each new anchor is published, each proven to restore (`rf backup`), and once a month fetched and restored as a test (`rf backup drill`) | Rebuilding the node on a new device |
 | Key passphrase | Off the phone, in two places | Opening the sealed keys and checkpoint key |
 | Next-key kit (`rf_rotate_keys.py prepare --kit`) | On the PC and in Google Drive, checked weekly (`rf-kit`, below), never on the phone | Rotating to new keys if the current ones are lost or stolen (`rotate --recovery`), without them. If the kit itself is lost, see below |
 | Checkpoint key (`checkpoint_key.pem`, sealed) | The node, plus a copy next to the key kit | Continuing to submit to witnesses without asking each one to accept a new key |
@@ -108,7 +108,7 @@ record, with the same keys, or with those of the kit if the old ones may have be
    ```
 
 3. **Then this.** It signs in to GitHub, puts the commands and the daily jobs back, and
-   publishes the next anchor of the same record. The backup that holds it follows at once.
+   publishes the next anchor of the same record, once a backup holds it.
 
    ```
    pkg install -y gh && gh auth login && gh auth setup-git && bash ~/RightsFrames-Termux/termux/rf.sh install && bash ~/RightsFrames-Termux/termux/rf-backup.sh --install gdrive:RightsFrames && bash ~/RightsFrames-Termux/termux/rf.sh up --anchor
@@ -122,9 +122,11 @@ record, with the same keys, or with those of the kit if the old ones may have be
 [`tests/test_lost_phone.py`](../tests/test_lost_phone.py) plays each of these cases through
 from end to end on every change, with the buyer's check as the judge.
 
-**If the newest public anchor is in no backup**, the record ends there. That can only happen
-between an anchor's publication and the backup after it, or while no backup gets through
-(`rf backup status` says how far behind the newest one is). The restore says so (exit
+**If the newest public anchor is in no backup**, the record ends there. The node publishes an
+anchor only once a proven backup holds it, so this can only happen when backups failed for
+longer than an anchor waits for them (12 hours, `RF_BACKUP_FIRST`), when a recorded run of an
+AI agent had to be sealed meanwhile, or when the backups themselves are gone (`rf backup
+status` says how far behind the newest one is). The restore says so (exit
 code 4), and the node then refuses to anchor, because its next anchor would contradict the
 public one. The same holds if a thief published an anchor before step 1. Everything
 published stays verifiable. The maintainer then starts a new record and says so outside the

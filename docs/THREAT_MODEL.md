@@ -48,8 +48,9 @@ flowchart LR
 - A thief holding the current keys can sign anchors until a key rotation; pins held
   elsewhere decide which fork is genuine.
 - **The loss of an anchor that is public but in no backup.** Nobody can continue such a
-  record. The node backs up right after each anchor, which leaves minutes, or as long as no
-  backup gets through.
+  record. The node publishes an anchor only once a proven backup holds it. What is left: backups
+  that fail for more than 12 hours (`RF_BACKUP_FIRST=always` waits for them however long it
+  takes), a node without a backup target, and the loss of the backups themselves.
 - **Copies of an erased private part** in older backups, on flash storage or with whoever was given it
   ([PERSONAL-DATA.md](PERSONAL-DATA.md#what-erasing-cannot-do)). Until it is erased, somebody who holds the node's
   files can read it: encrypt the disk.
