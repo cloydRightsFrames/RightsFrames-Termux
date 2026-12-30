@@ -39,6 +39,7 @@ def _load(name: str, rel: str):
     return module
 
 
+_durable = _load('rf_durable_pintool', 'core/rf_durable.py')
 _verifier = _load('rf_verify_pintool', 'verifier/rf_verify.py')
 _exporter = _load('rf_export_pintool', 'tools/rf_export_evidence.py')
 
@@ -117,12 +118,14 @@ def _create_anchor(data_dir) -> None:
 
 
 def check(data_dir, pins_path) -> dict[str, Any]:
+    _durable.finish_append(Path(pins_path))  # of a pin, by a run that a power loss or a kill ended
     pins = read_pins(pins_path)
     report, _ = _inspect(data_dir, pins)
     return {**report, 'pins': len(pins)}
 
 
 def pin(data_dir, pins_path, create_anchor: bool = False) -> dict[str, Any]:
+    _durable.finish_append(Path(pins_path))
     pins = read_pins(pins_path)
     if create_anchor:
         _create_anchor(data_dir)
@@ -139,11 +142,8 @@ def pin(data_dir, pins_path, create_anchor: bool = False) -> dict[str, Any]:
         'pinned_at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z'),
     }
     path = Path(pins_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open('ab') as handle:
-        handle.write((json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8'))
-        handle.flush()
-        os.fsync(handle.fileno())
+    _durable.make_folder(path.parent)
+    _durable.append_lines(path, (json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8'))
     return {'status': 'pinned', **record, 'trust_level': report['trust_level']}
 
 

@@ -32,11 +32,11 @@ try:  # imported as core.rf_receipt (package) or as rf_receipt (core/ on sys.pat
     from . import rf_merkle_tiles as _tiles
     from . import rf_rotation as _rotation
 except ImportError:
-    import rf_anchorlog as _anchorlog  # type: ignore[no-redef]
-    import rf_keys as _keys  # type: ignore[no-redef]
-    import rf_merkle as _merkle  # type: ignore[no-redef]
-    import rf_merkle_tiles as _tiles  # type: ignore[no-redef]
-    import rf_rotation as _rotation  # type: ignore[no-redef]
+    import rf_anchorlog as _anchorlog
+    import rf_keys as _keys
+    import rf_merkle as _merkle
+    import rf_merkle_tiles as _tiles
+    import rf_rotation as _rotation
 
 RECEIPT_SCHEMA = 'rf.receipt.v1'
 ANCHOR_SCHEMA_V4 = 'rf.anchor.v4'

@@ -261,7 +261,8 @@ note()  { printf '  %s○ %-10s %s%s\n' "$C_DIM" "$1" "$2" "$C_OFF"; }
 log()   { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$LOG_FILE"; }
 # shellcheck disable=SC2088  # a literal ~ for display, never expanded
 tilde() { local p=$1; [[ $p == "$HOME"/* ]] && p="~/${p#"$HOME"/}"; printf '%s' "$p"; }
-g()     { git -C "$RF_REPO_DIR" "$@"; }
+# core.fsync: a power loss leaves no file of git's that is empty or half written.
+g()     { git -C "$RF_REPO_DIR" -c core.fsync=all "$@"; }
 # Network git: give up on a stalled connection instead of hanging the job.
 gnet()  { g -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 "$@"; }
 # The last error line of a Python tool's output, without its FAILED: prefix.
@@ -568,7 +569,9 @@ repair_torn_anchor_log() {
   rc=0
   out="$(cd "$CODE_DIR" && "$PYTHON" tools/rf_repair_anchor_log.py --data-dir "$RF_DATA_DIR" 2>&1)" || rc=$?
   printf '%s\n' "$out" | sed 's/^/  repair: /' >>"$LOG_FILE"
-  if ((rc == 0)); then
+  if ((rc == 0)) && [[ $out == *'"status": "finished"'* ]]; then
+    warn "anchor log" "an anchor that a crash or power loss interrupted is finished"
+  elif ((rc == 0)); then
     warn "anchor log" "was cut short by a crash or power loss; repaired, and the repair is recorded in the ledger"
   else
     warn "anchor log" "was cut short by a crash or power loss; the repair did not verify: $(reason "$out")"

@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Recover the anchor log after an interrupted write (crash or power loss during an anchor).
 
-An anchor append that is cut short leaves anchors.jsonl ending without a newline; from
-then on the core refuses to verify or extend the log. This tool, under the anchor lock:
+An anchor is on the disk as a whole before the log is touched (anchors.jsonl.append), so that an
+append which was cut short is finished, by this tool or by the next program that adds an anchor.
+
+Releases before 0.9.0 wrote straight into the log. What they left of an anchor makes anchors.jsonl
+end without a newline; from then on the core refuses to verify or extend the log. This tool, under
+the anchor lock:
 
   * copies the trailing fragment to anchors.torn.<UTC timestamp>.bin (mode 0600),
   * rewrites the log atomically: terminated when the fragment is a complete anchor that
@@ -15,7 +19,7 @@ then on the core refuses to verify or extend the log. This tool, under the ancho
     python tools/rf_repair_anchor_log.py --data-dir /data            # repair if torn
     python tools/rf_repair_anchor_log.py --data-dir /data --check    # report only
 
-A log that is not torn is never modified.
+A log that is whole is never modified.
 """
 from __future__ import annotations
 
@@ -23,6 +27,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,7 +51,11 @@ def main(argv: list[str] | None = None) -> int:
     from core import rf_core
 
     if args.check:
-        torn = rf_core.ANCHOR_PATH.exists() and rf_core._anchor_log_is_torn()
+        for _ in range(20):  # another process may be adding an anchor at this moment
+            torn = rf_core.anchor_append_broke_off()
+            if not torn:
+                break
+            time.sleep(0.1)
         print(json.dumps({'torn': torn}, sort_keys=True))
         return 2 if torn else 0
     try:

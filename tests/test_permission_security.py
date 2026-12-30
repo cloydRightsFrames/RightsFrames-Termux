@@ -43,7 +43,7 @@ def test_restrictive_creation(data_dir, monkeypatch):
             rf._secure_directory()
     finally:
         os.umask(previous)
-    assert observed == [0o700]
+    assert set(observed) == {0o700}  # from its first moment on
 
 
 @posix_only

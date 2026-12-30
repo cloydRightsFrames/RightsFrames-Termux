@@ -77,6 +77,7 @@ from typing import Any, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'core'))  # as the tools find them: one rf_core in this process, not two
+import rf_durable  # noqa: E402  the others read the settings when they are imported
 
 LOG = logging.getLogger('rightsframes.operator')
 SCHEMA, FOLDER = 'rf.operator.v1', 'operator'
@@ -237,15 +238,6 @@ def read_state(data: Path) -> dict[str, Any]:
     return operator_state(data)
 
 
-def _write(path: Path, data: bytes) -> None:
-    part = path.with_name(path.name + '.part')
-    with part.open('wb') as handle:
-        handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(part, path)
-
-
 def _record(settings: Settings, repo: Path) -> Any:
     import rf_record
     return rf_record.Record(repo, settings.publish_to, settings.branch, settings.token_file, settings.key_file,
@@ -281,7 +273,7 @@ class Round:
             before = self.state.get('problems', {})
             self.state['problems'] = {what: {'since': before.get(what, {}).get('since', _text(_now())), 'text': text}
                                       for what, text in self.found.items()}
-        _write(self.settings.folder / 'state.json', json.dumps(self.state, indent=2, sort_keys=True).encode() + b'\n')
+        rf_durable.write_file(self.settings.folder / 'state.json', json.dumps(self.state, indent=2, sort_keys=True).encode() + b'\n')
 
     # --- what there is to do ---
 
@@ -364,15 +356,15 @@ class Round:
         except rf_record.Unpublished as exc:
             self.online = False
             self.problem('publish', f'the repository cannot be reached: {exc}')
-        pins, ours = self.settings.pins, b''
-        if pins.exists():
-            ours = pins.read_bytes()
-            ours = ours[:ours.rfind(b'\n') + 1]  # a line that a power failure cut short is written again
+        pins = self.settings.pins
+        rf_durable.finish_append(pins)
+        ours = pins.read_bytes() if pins.exists() else b''
+        ours = ours[:ours.rfind(b'\n') + 1]
         theirs = self.record.published_pins()
         if not theirs.startswith(ours) and not ours.startswith(theirs):
             raise Refused('the published pins and the pins of this node are two histories: another node with the same '
                           'keys has published, or somebody changed the pins. Nothing is signed until this is settled')
-        _write(pins, max(ours, theirs, key=len))
+        rf_durable.write_file(pins, max(ours, theirs, key=len))
         last = max((pin['seq'] for pin in tool('rf_pin_anchor').read_pins(pins)), default=0)
         newest = self.newest().get('seq', 0)
         if last > newest:
@@ -383,6 +375,8 @@ class Round:
     def anchor(self) -> None:
         import rf_core
         repaired = rf_core.repair_anchor_log()
+        if repaired['status'] == 'finished':
+            self.tell('warn', 'anchor', 'an anchor that a crash or a power loss interrupted is finished')
         if repaired['status'] == 'repaired':
             self.tell('warn', 'anchor', f'the anchor log was cut short by a crash and is repaired ({repaired["action"]}); '
                       f'ledger entry {repaired["ledger_entry"]} says so')
@@ -651,12 +645,14 @@ def once(settings: Settings, sign_now: bool = False) -> int:
     import rf_backup
     import rf_filelock
     for folder in (settings.data, settings.folder, settings.temp):
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        rf_durable.make_folder(folder, 0o700)
     tempfile.tempdir = str(settings.temp)  # all copies of the ledger stay beside it
     with rf_filelock.exclusive_file_lock(settings.folder / 'operator.lock'):
-        # What a round left that was killed: copies of the ledger, perhaps of what is erased today.
-        for left in (*settings.temp.glob('round-*'), *settings.temp.glob('rf-pin-*')):
-            shutil.rmtree(left, ignore_errors=True)
+        # What was left by a round or a restore that was killed: copies of the ledger, perhaps of what
+        # is erased today.
+        for name in ('round-*', 'rf-pin-*', 'restore-*', 'prepare-*'):
+            for left in settings.temp.glob(name):
+                shutil.rmtree(left, ignore_errors=True)
         rf_backup._clear_what_was_left(settings.temp)
         return Round(settings, sign_now).run()
 
@@ -701,7 +697,7 @@ def _broke_off(settings: Settings, code: int | None) -> None:
     if code == -signal.SIGKILL:
         why += ', perhaps for want of memory'
     LOG.error('a round broke off: %s', why, extra={'fields': {'step': 'round', 'outcome': 'bad'}})
-    settings.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    rf_durable.make_folder(settings.folder, 0o700)
     with rf_filelock.exclusive_file_lock(settings.folder / 'operator.lock'):
         left = Round(settings)
         left.found = {what: item['text'] for what, item in left.state.get('problems', {}).items()}
@@ -843,7 +839,7 @@ def _separate(data: Path) -> None:
     import rf_auth
     import rf_core
     here, folder = data / 'ledger.db', data / rf_core.LEDGER_FOLDER
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    rf_durable.make_folder(folder, 0o700)
     if not here.is_symlink():
         if here.exists():
             if (folder / here.name).exists():
@@ -853,7 +849,9 @@ def _separate(data: Path) -> None:
             if here.with_name(here.name + '-wal').exists():  # SQLite removes it with the last connection
                 raise RuntimeError(f'another program uses {here}: end it first')
             os.replace(here, folder / here.name)
+            rf_durable.sync_folder(folder)
         here.symlink_to(os.path.join(folder.name, here.name))
+        rf_durable.sync_folder(data)
     rf_core.init_db()
     rf_auth.prepare()
 

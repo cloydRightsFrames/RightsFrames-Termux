@@ -50,7 +50,7 @@ from typing import Any
 try:  # imported as core.rf_rotation (package) or as rf_rotation (core/ on sys.path)
     from . import rf_keys as _keys
 except ImportError:
-    import rf_keys as _keys  # type: ignore[no-redef]
+    import rf_keys as _keys
 
 ANCHOR_SCHEMA_V5 = 'rf.anchor.v5'
 ANCHOR_SCHEMA_V6 = 'rf.anchor.v6'

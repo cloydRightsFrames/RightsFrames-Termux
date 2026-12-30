@@ -37,12 +37,12 @@ try:  # imported as core.rf_consistency (package) or as rf_consistency (core/ on
     from . import rf_receipt as _receipt
     from . import rf_rotation as _rotation
 except ImportError:
-    import rf_anchorlog as _anchorlog  # type: ignore[no-redef]
-    import rf_keys as _keys  # type: ignore[no-redef]
-    import rf_merkle as _merkle  # type: ignore[no-redef]
-    import rf_merkle_tiles as _tiles  # type: ignore[no-redef]
-    import rf_receipt as _receipt  # type: ignore[no-redef]
-    import rf_rotation as _rotation  # type: ignore[no-redef]
+    import rf_anchorlog as _anchorlog
+    import rf_keys as _keys
+    import rf_merkle as _merkle
+    import rf_merkle_tiles as _tiles
+    import rf_receipt as _receipt
+    import rf_rotation as _rotation
 
 CONSISTENCY_SCHEMA = 'rf.consistency.v1'
 ANCHOR_SCHEMA_V4 = 'rf.anchor.v4'

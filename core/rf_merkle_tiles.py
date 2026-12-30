@@ -21,7 +21,7 @@ from typing import TypeVar
 try:  # imported as core.rf_merkle_tiles (package) or as rf_merkle_tiles (core/ on sys.path)
     from . import rf_merkle as _merkle
 except ImportError:
-    import rf_merkle as _merkle  # type: ignore[no-redef]
+    import rf_merkle as _merkle
 
 # Subtrees of 2 ** TILE_LEVEL entries are the smallest ones kept.
 TILE_LEVEL = 8

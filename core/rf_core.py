@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 try:  # imported as core.rf_core (package) or as rf_core (core/ on sys.path)
     from . import rf_anchorlog as _anchorlog
+    from . import rf_durable as _durable
     from . import rf_keys as _keys
     from . import rf_keyseal as _keyseal
     from . import rf_merkle as _merkle
@@ -31,12 +32,13 @@ try:  # imported as core.rf_core (package) or as rf_core (core/ on sys.path)
     from . import rf_signer as _signer
     from .rf_filelock import exclusive_file_lock
 except ImportError:
-    import rf_anchorlog as _anchorlog  # type: ignore[no-redef]
-    import rf_keys as _keys  # type: ignore[no-redef]
-    import rf_keyseal as _keyseal  # type: ignore[no-redef]
-    import rf_merkle as _merkle  # type: ignore[no-redef]
-    import rf_rotation as _rotation  # type: ignore[no-redef]
-    import rf_signer as _signer  # type: ignore[no-redef]
+    import rf_anchorlog as _anchorlog
+    import rf_durable as _durable
+    import rf_keys as _keys
+    import rf_keyseal as _keyseal
+    import rf_merkle as _merkle
+    import rf_rotation as _rotation
+    import rf_signer as _signer
     from rf_filelock import exclusive_file_lock
 
 LOG = logging.getLogger('rightsframes.core')
@@ -137,7 +139,7 @@ BRIDGE_KIT_NAME = 'rotation-bridge'
 
 def _secure_directory() -> None:
     # Restrict the leaf directory from creation; ancestors must be trusted.
-    DATA_DIR.mkdir(mode=stat.S_IRWXU, parents=True, exist_ok=True)
+    _durable.make_folder(DATA_DIR, stat.S_IRWXU)
     if os.name != "posix":
         # Windows ACL enforcement is a separate platform requirement.
         return
@@ -629,6 +631,8 @@ def once_per_database(what: str, prepare: Callable[[], None]) -> None:
 
 def init_db() -> None:
     _secure_directory()
+    if (DATA_DIR / _durable.UNFINISHED).exists():
+        raise RuntimeError(f'a restore into {DATA_DIR} broke off: run it again. No node starts on a part of one')
     conn = sqlite3.connect(DB_PATH)
     try:
         conn.execute('PRAGMA journal_mode=WAL')
@@ -705,9 +709,15 @@ def empty_log(conn: sqlite3.Connection, wait_ms: int = 5000) -> bool:
     after `wait_ms`: then the log stays, and this has to be tried again."""
     conn.execute(f'PRAGMA busy_timeout={int(wait_ms)}')
     try:
-        return not conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]
+        if conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
+            return False
     finally:
         conn.execute('PRAGMA busy_timeout=5000')
+    # SQLite needs nobody to know that the file is empty now; after a power loss the old one,
+    # with everything in it, would be back.
+    with contextlib.suppress(FileNotFoundError):
+        _durable.sync_file(os.path.realpath(DB_PATH) + '-wal')
+    return True
 
 
 class HeldConnection:
@@ -1020,7 +1030,9 @@ def _check_chain_rows(rows: Iterable[tuple[Any, ...]],
 def _anchor_lock() -> Iterator[None]:
     _secure_directory()
     with exclusive_file_lock(LOCK_PATH):
+        _durable.finish_append(ANCHOR_PATH)  # of an anchor, by a program that a power loss or a kill ended
         yield
+
 
 class AnchorLogTornError(ValueError):
     """The anchor log ends in an incomplete line: an append was interrupted (crash, power loss)."""
@@ -1031,11 +1043,19 @@ ANCHOR_TORN_MESSAGE = ('anchor log ends with an incomplete line from an interrup
 
 
 def _anchor_log_is_torn() -> bool:
+    if not ANCHOR_PATH.exists():
+        return False
     with ANCHOR_PATH.open('rb') as handle:
         if handle.seek(0, os.SEEK_END) == 0:
             return False
         handle.seek(-1, os.SEEK_END)
         return handle.read(1) != b'\n'
+
+
+def anchor_append_broke_off() -> bool:
+    """Whether repair_anchor_log() has something to do. While another process adds an anchor this
+    says so too: repair_anchor_log() waits for it, and changes nothing then."""
+    return _durable.append_broke_off(ANCHOR_PATH) or _anchor_log_is_torn()
 
 
 def _read_anchors() -> _anchorlog.AnchorLog:
@@ -1046,8 +1066,13 @@ def _read_anchors() -> _anchorlog.AnchorLog:
     # means an append was cut short; refuse to parse (or append after) a torn tail.
     if anchors.torn:
         raise AnchorLogTornError(ANCHOR_TORN_MESSAGE)
-    for _ in anchors:
-        pass
+    try:
+        for _ in anchors:
+            pass
+    except _anchorlog.AnchorLogError:
+        if _durable.append_broke_off(ANCHOR_PATH):
+            raise AnchorLogTornError(ANCHOR_TORN_MESSAGE) from None
+        raise
     return anchors
 
 
@@ -1077,17 +1102,7 @@ def _append_anchor_line(anchor: dict[str, Any]) -> None:
             or anchor.get('seq', 0) > MAX_ANCHORS:
         raise ValueError('the anchor log is full; nothing was written')
 
-    with ANCHOR_PATH.open('ab') as handle:
-        handle.write(line)
-        handle.flush()
-        os.fsync(handle.fileno())
-
-    if os.name == 'posix':
-        dir_fd = os.open(str(DATA_DIR), os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
+    _durable.append_lines(ANCHOR_PATH, line)
 
 
 def _select_slh_signer(pq_signer: tuple[Any, str] | None) -> tuple[Any, str] | None:
@@ -1809,7 +1824,7 @@ def _generate_kit(kit_dir: str | Path, device_roles: Any = (),
     require_suite(suite)
     custody = _custody(device_roles, suite)
     path = _kit_directory(kit_dir)
-    path.mkdir(mode=stat.S_IRWXU, parents=True, exist_ok=True)
+    _durable.make_folder(path, stat.S_IRWXU)
     if (path / KIT_MANIFEST_NAME).exists():
         raise ValueError(f'{path} already holds a rotation kit; use an empty directory')
     keys: dict[str, tuple[Any, Any]] = {}
@@ -1848,6 +1863,9 @@ def _generate_kit(kit_dir: str | Path, device_roles: Any = (),
             _write_kit_file(path, private_name, _keyseal.serialize_private_key(private, role, passphrase))
             _write_kit_file(path, public_name, _keys.public_pem(public))
     _write_kit_file(path, KIT_MANIFEST_NAME, (_canonical_json(record) + '\n').encode('utf-8'))
+    # The next anchor commits to these keys, and the disk has them before that.
+    for folder in (path, path.parent):
+        _durable.sync_folder(folder)
     return record
 
 
@@ -1978,9 +1996,10 @@ def _install_kit(kit: dict[str, Any]) -> None:
 
     Private keys first (a file key is stored; for a device key the retired key file is
     removed), then public keys, then the files of any key role the kit's suite does not
-    have (the ML-DSA-65 key, after a rotation to suite v6), then the key id file, so a
-    matching key id file means the whole install finished. The key id write fsyncs the
-    directory, which also makes the removals durable.
+    have (the ML-DSA-65 key, after a rotation to suite v6) and next_key.json (the log holds
+    the commitment from now on), then the key id file, so a matching key id file means the
+    whole install finished. The key id write fsyncs the directory, which also makes the
+    removals durable.
     """
     roles = kit['suite'].roles
     for role, short in zip(roles, _SHORT):
@@ -1995,9 +2014,10 @@ def _install_kit(kit: dict[str, Any]) -> None:
         if role not in roles:
             for path in role_key_paths(role):
                 path.unlink(missing_ok=True)
+    next_key_path().unlink(missing_ok=True)
+    _durable.sync_folder(DATA_DIR)  # nothing that was removed comes back once the key id says that all is done
     _write_text_atomic(KEY_ID_PATH, kit['key_id'] + '\n', 0o600)
     _SEALED_KEY_CACHE.clear()
-    next_key_path().unlink(missing_ok=True)  # the log holds the commitment from now on
 
 
 def _suite_named(name: str | None, default: _keys.Suite) -> _keys.Suite:
@@ -2151,15 +2171,16 @@ def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
         newest = anchors[-1]
         kit_ids = _kit_ids(kit)
         newest_ids = (newest.get('key_id'), newest.get('pq_key_id'), newest.get('slh_key_id'))
-        if _rotation.is_rotation(newest) and newest_ids == kit_ids:
+        done = next(filter(_rotation.is_rotation, reversed(anchors)), None) if newest_ids == kit_ids else None
+        if done is not None:
             installed = _node_ids(node_key_id, node_pq, node_slh) == kit_ids and \
                 KEY_ID_PATH.exists() and KEY_ID_PATH.read_text(encoding='utf-8').strip() == kit['key_id']
             if not installed:
                 _install_kit(kit)
             return {'status': 'already installed' if installed else 'resumed',
-                    'seq': len(anchors), 'key_id': kit['key_id'], 'pq_key_id': kit['pq_key_id'],
+                    'seq': done['seq'], 'key_id': kit['key_id'], 'pq_key_id': kit['pq_key_id'],
                     'slh_key_id': kit['slh_key_id'], 'suite': suite.name, 'custody': kit['custody'],
-                    'notes': _custody_notes(kit, _rotation.parse_rotation(newest)['prev_suite'])}
+                    'notes': _custody_notes(kit, _rotation.parse_rotation(done)['prev_suite'])}
         if node_pq is None:
             raise ValueError('key rotation needs a post-quantum (hybrid) ledger')
         current_suite = node_suite()
@@ -2430,6 +2451,8 @@ def key_status() -> dict[str, Any]:
 def repair_anchor_log() -> dict[str, Any]:
     """Recover from an interrupted anchor append without destroying evidence.
 
+    An append that broke off is finished: the whole anchor was on the disk before the log was
+    touched ('finished'). What an older release left of one has nothing to finish it from.
     Under the anchor lock: if the log does not end in a newline, the trailing fragment
     is copied to anchors.torn.<UTC timestamp>.bin (mode 0600), the repair is recorded in
     the ledger itself as a `maintenance.anchor_log.repaired` entry with the fragment's
@@ -2438,9 +2461,10 @@ def repair_anchor_log() -> dict[str, Any]:
     checks its hash and signatures) or cut off. Nothing before it is written again, and a
     log that is not torn is left untouched.
     """
+    broke_off = _durable.append_broke_off(ANCHOR_PATH)
     with _anchor_lock():
-        if not ANCHOR_PATH.exists() or not _anchor_log_is_torn():
-            return {'status': 'clean'}
+        if not _anchor_log_is_torn():
+            return {'status': 'finished' if broke_off else 'clean'}
         fragment = _anchorlog.torn_fragment(ANCHOR_PATH)
         try:
             complete = isinstance(json.loads(fragment.decode('utf-8')), dict)

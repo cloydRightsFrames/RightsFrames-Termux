@@ -39,7 +39,7 @@ jobs:
       - name: Build the Go programs that tests/outside fixes to a version and a hash
         env:
           GOTOOLCHAIN: auto
-        run: go build -C tests/outside -mod=readonly -o "$RUNNER_TEMP/outside/" tool ./crosscheck ./unseal
+        run: go build -C tests/outside -mod=readonly -o "$RUNNER_TEMP/outside/" tool ./crosscheck ./order ./unseal
       - name: Take OpenSSL 3.5 out of the image that core/Dockerfile builds on
         # Ubuntu 24.04 has 3.0, which knows no post-quantum signatures yet.
         run: |
@@ -102,6 +102,33 @@ jobs:
         run: python -m pip install --require-hashes -r core/requirements.txt
       - name: This version takes over what each of them made
         run: python tests/upgrades.py
+
+  power-loss:
+    # The programs are recorded by strace, killed at random moments, and started again in the states
+    # that a disk can be in after a power loss: some of them on every change, all of them every week.
+    name: Power loss and kills at any moment
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install hash-verified runtime and test dependencies
+        run: python -m pip install --require-hashes -r core/requirements.txt -r core/requirements-test.txt
+      - name: Install strace (Ubuntu package)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends strace
+      - name: Everything that was confirmed is there, and the node goes on
+        env:
+          RF_REQUIRE_OUTSIDE: '1'
+          RF_TEST_POWER_LOSS_STATES: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && '150' || '0' }}
+          RF_TEST_POWER_LOSS_KILLS: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && '8' || '60' }}
+          RF_TEST_POWER_LOSS_SEED: ${{ github.run_number }}
+        run: python -m pytest -v tests/test_power_loss.py
 
   nist:
     # Every SLH-DSA vector of NIST's ACVP server that is not pre-hash; the suite has a subset.

@@ -22,7 +22,7 @@ from typing import Any, NamedTuple
 try:  # imported as core.rf_checker (package) or as rf_checker (core/ on sys.path)
     from . import rf_core as _core
 except ImportError:
-    import rf_core as _core  # type: ignore[no-redef]
+    import rf_core as _core
 
 LOG = logging.getLogger('rightsframes.core')
 # From this size on (about 15,000 entries) the check gets a process of its own.

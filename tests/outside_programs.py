@@ -4,7 +4,7 @@ Most tests check this project's code with this project's code. The tests that im
 module (tests/test_outside_*.py) put real programs of others in its place. The ones written
 in Go are fixed to a version and a hash in tests/outside; build them once, then run:
 
-    go build -C tests/outside -mod=readonly -o "$HOME/rf-outside/" tool ./crosscheck ./unseal
+    go build -C tests/outside -mod=readonly -o "$HOME/rf-outside/" tool ./crosscheck ./order ./unseal
     RF_OUTSIDE_DIR=$HOME/rf-outside python -m pytest tests/test_outside_*.py
 
 The API fuzzer goes into an environment of its own, from .github/scripts/requirements-schemathesis.txt,
@@ -15,10 +15,13 @@ them must be there, as in the "Outside programs" job on GitHub.
 """
 from __future__ import annotations
 
+import multiprocessing
 import os
+import runpy
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -85,6 +88,21 @@ def run(name: str, *args: object, code: int | None = 0, **kwargs) -> subprocess.
                           timeout=kwargs.pop('timeout', 120), check=False, **kwargs)
     assert code is None or done.returncode == code, f'{name}: exit {done.returncode}\n{done.stdout}{done.stderr}'
     return done
+
+
+def _become(module: str, env: dict[str, str], log: str) -> None:
+    os.environ.clear()
+    os.environ.update(env)
+    with open(log, 'ab') as out:
+        for descriptor in (1, 2):
+            os.dup2(out.fileno(), descriptor)
+    sys.argv = [module]
+    runpy.run_module(module, run_name='__main__')
+
+
+def program(module: str, env: dict[str, str], log: Path) -> multiprocessing.process.BaseProcess:
+    """This project's own program (python -m MODULE) as a process that a test can kill()."""
+    return multiprocessing.get_context('spawn').Process(target=_become, args=(module, env, str(log)))
 
 
 @contextmanager

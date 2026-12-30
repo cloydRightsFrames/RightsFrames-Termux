@@ -134,7 +134,8 @@ done
 
 mkdir -p "$RF_SYNC_HOME"
 
-g() { git -C "$RF_REPO_DIR" "$@"; }
+# core.fsync: a power loss leaves no file of git's that is empty or half written.
+g() { git -C "$RF_REPO_DIR" -c core.fsync=all "$@"; }
 
 # ------------------------------------------------------------ lifecycle ---
 # Only ever remove a lock this run created; a refused run must not free another's lock.

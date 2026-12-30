@@ -61,7 +61,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 try:  # imported as core.rf_signer (package) or as rf_signer (core/ on sys.path)
     from . import rf_keys as _keys
 except ImportError:
-    import rf_keys as _keys  # type: ignore[no-redef]
+    import rf_keys as _keys
 
 SIGN_REQUEST_SCHEMA = 'rf.sign-request.v1'
 COMMAND_VARIABLES = {'ed25519': 'RF_ED25519_SIGNER_COMMAND', 'mldsa65': 'RF_MLDSA65_SIGNER_COMMAND',

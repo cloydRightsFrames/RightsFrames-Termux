@@ -23,6 +23,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'core'))
+import rf_durable  # noqa: E402
 
 
 @contextlib.contextmanager
@@ -36,6 +38,7 @@ def _token_file(path: str | None) -> Iterator[int | None]:
     try:
         yield descriptor
         os.fsync(descriptor)
+        rf_durable.sync_folder(Path(path).absolute().parent)
     except BaseException:
         os.unlink(path)
         raise
@@ -74,8 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     if not os.environ.get('RF_DATA_DIR'):
         print('RF_DATA_DIR must be set', file=sys.stderr)
         return 2
-    sys.path.insert(0, str(ROOT / 'core'))
-    import rf_auth  # noqa: E402
+    import rf_auth  # it finds the ledger through RF_DATA_DIR
 
     actor = f'local-cli:{getpass.getuser()}'
     try:

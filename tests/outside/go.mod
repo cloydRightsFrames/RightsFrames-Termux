@@ -13,6 +13,7 @@ tool (
 )
 
 require (
+	github.com/anishathalye/porcupine v1.3.1
 	github.com/cloudflare/circl v1.6.5
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/transparency-dev/merkle v0.0.3-0.20260707140218-77df88e508fa

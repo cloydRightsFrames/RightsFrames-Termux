@@ -87,9 +87,11 @@ def _repair_torn_anchor_log() -> None:
         return
     try:
         # Look before taking the lock, so a clean start writes nothing at all.
-        if not _rf_core.ANCHOR_PATH.exists() or not _rf_core._anchor_log_is_torn():
+        if not _rf_core.anchor_append_broke_off():
             return
         result = _rf_core.repair_anchor_log()
+        if result['status'] == 'finished':
+            LOG.warning('an anchor that a crash or a power loss interrupted is finished')
         if result['status'] == 'repaired':
             LOG.warning('anchor log was torn by an interrupted write: %s, %d byte fragment kept in %s, '
                         'recorded as ledger entry %s', result['action'], result['fragment_bytes'],

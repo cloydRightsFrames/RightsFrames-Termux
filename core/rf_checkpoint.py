@@ -63,9 +63,9 @@ try:  # imported as core.rf_checkpoint (package) or as rf_checkpoint (core/ on s
     from . import rf_merkle as _merkle
     from . import rf_signer as _signer
 except ImportError:
-    import rf_core as _core  # type: ignore[no-redef]
-    import rf_merkle as _merkle  # type: ignore[no-redef]
-    import rf_signer as _signer  # type: ignore[no-redef]
+    import rf_core as _core
+    import rf_merkle as _merkle
+    import rf_signer as _signer
 
 ORIGIN_PREFIX = 'rightsframes.online/anchor-log/'
 ROLE = 'checkpoint'

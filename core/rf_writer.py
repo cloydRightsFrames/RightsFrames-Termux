@@ -22,7 +22,7 @@ from typing import Any
 try:  # imported as core.rf_writer (package) or as rf_writer (core/ on sys.path)
     from . import rf_core as _core
 except ImportError:
-    import rf_core as _core  # type: ignore[no-redef]
+    import rf_core as _core
 
 Work = Callable[[sqlite3.Connection], Any]
 Jobs = queue.SimpleQueue  # of (work, future), and None at the end

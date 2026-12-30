@@ -48,7 +48,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from core import rf_core  # noqa: E402  (finds the ledger through RF_DATA_DIR)
+from core import rf_core, rf_durable  # noqa: E402  (finds the ledger through RF_DATA_DIR)
 
 START, RUN, CLOSED = 'oversight.start', 'oversight.run', 'oversight.closed'
 HOME = Path(os.environ.get('RF_OVERSIGHT_DIR') or Path.home() / '.rightsframes' / 'oversight')
@@ -183,7 +183,20 @@ def recorded() -> dict[int, dict]:
             run.update(end=data, end_entry=entry, end_ts=ts)
         else:
             run['false'].append(entry)
+    for run in runs.values():
+        if (log := kept_log(run)) and (left := working_file(run)):  # a recorder that ended before it could do this
+            put_away(left, log)
     return runs
+
+
+def put_away(path: Path, log: dict) -> None:
+    """Give a working file, now that the ledger names what is in it, the name under which it is kept.
+    Whoever looks at the run next does this if it cannot be done now."""
+    with contextlib.suppress(OSError):
+        if path.stat().st_size == log['log_bytes'] and file_sha256(path) == log['log_sha256']:
+            os.replace(path, kept := LOGS / f'{log["log_sha256"]}.log')
+            kept.chmod(0o400)
+            rf_durable.sync_folder(LOGS)
 
 
 def log_state(log: dict) -> tuple[str, Path]:
@@ -330,11 +343,11 @@ def close(*numbers: str) -> int:
         payload = {'label': run['label'], 'start_entry': run['id']}
         path = None if run['end'] else working_file(run)
         if path:
+            rf_durable.sync_file(path)  # the ledger names no log that a power loss could still take
             payload.update(log_sha256=file_sha256(path), log_bytes=path.stat().st_size)
-            kept = LOGS / f'{payload["log_sha256"]}.log'
-            os.replace(path, kept)
-            kept.chmod(0o400)
         append(CLOSED, payload)
+        if path:
+            put_away(path, payload)
         print(f'run #{run["id"]} {run["label"]} closed' + ('; what it printed is kept' if path else ''))
     return failed
 
@@ -366,13 +379,13 @@ class Log:
         except OSError:
             return False
 
-    def keep(self) -> tuple[Path, bool]:
-        """Put the whole log where verify looks for it; say whether the working file was touched."""
+    def keep(self) -> bool:
+        """Bring the whole log to the disk: in the working file, or, if that was touched, from the copy
+        to where verify looks for it. Say whether it was touched."""
         kept = self.path.with_name(f'{self.hash.hexdigest()}.log')
         touched = self.working not in self.failed and not self._untouched()
         if self.working not in self.failed and not touched:
             os.fsync(self.working.fileno())
-            os.replace(self.path, kept)
         elif self.copy not in self.failed:
             self.copy.seek(0)
             kept.parent.mkdir(parents=True, exist_ok=True)
@@ -385,12 +398,17 @@ class Log:
                 os.replace(part, kept)
             finally:
                 part.unlink(missing_ok=True)
-            with contextlib.suppress(OSError):
-                self.path.unlink()
+            kept.chmod(0o400)
+            rf_durable.sync_folder(kept.parent)
         else:
             raise self.failed[self.copy]
-        kept.chmod(0o400)
-        return kept, touched
+        return touched
+
+    def put_away(self, entry: dict) -> None:
+        """Once the ledger has the run: its log has its name from now on, and what was touched goes."""
+        put_away(self.path, entry)
+        with contextlib.suppress(OSError):
+            self.path.unlink()
 
 
 def echo(data: bytes) -> bool:
@@ -505,11 +523,12 @@ def run(bash: str, umask: str, sealing: str, label: str, *command: str) -> int:
         outer = recorded().get(int(os.environ.get('RF_OVERSIGHT_RUN') or 0))
         # The end of a run that this one is part of covers this one too.
         sealing = sealing == 'yes' and not (outer and going(outer)) and (DAILY_HOME / 'last-run.json').is_file()
-        LOGS.mkdir(parents=True, exist_ok=True)
+        rf_durable.make_folder(LOGS)
         quoted = subprocess.run([bash, '-c', 'printf "%q " "$@"', '_', *command], capture_output=True, check=True).stdout
         about = {'label': plain(label) or program, 'program': program, 'command_sha256': sha256(quoted)}
         descriptor, name = tempfile.mkstemp(prefix='.run.', dir=LOGS)
         log = Log(os.fdopen(descriptor, 'wb', buffering=0), Path(name))
+        rf_durable.sync_folder(LOGS)
         number = append(START, {**about, 'run_key': run_key, 'working_log': os.path.basename(name)})
     except Exception as exc:  # whatever is wrong with the ledger or the folder, nothing runs unrecorded
         say(f'cannot record this run, so nothing was run: {exc}')
@@ -547,7 +566,7 @@ def run(bash: str, umask: str, sealing: str, label: str, *command: str) -> int:
     ended = utc()
     log.write(f'\n# exit code: {code}\n# ended: {ended}\n'.encode())
     try:
-        kept, touched = log.keep()
+        touched = log.keep()
     except OSError as exc:
         say(f'run #{number} finished (exit {code}) but its log could NOT be written in full ({exc}): not recorded; '
             f'the part written is in {name}, and {COMMAND} close {number} closes the run')
@@ -561,11 +580,10 @@ def run(bash: str, umask: str, sealing: str, label: str, *command: str) -> int:
     entry['signature'] = key.sign(result_bytes(entry)).hex()
     try:
         append(RUN, entry)
-    except Exception as exc:
-        with contextlib.suppress(OSError):  # what is left for rf oversight show and close
-            os.replace(kept, name)
+    except Exception as exc:  # the working file is left for rf oversight show and close
         say(f'run #{number} finished (exit {code}) but could NOT be recorded in the ledger: {exc}')
         return code or 1
+    log.put_away(entry)
     say(f'run #{number} recorded, exit {code}, log {log.hash.hexdigest()}')
     if sealing:
         asked.clear()

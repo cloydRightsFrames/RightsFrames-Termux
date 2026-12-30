@@ -41,16 +41,18 @@ from typing import Any
 
 try:  # imported as core.rf_cose (package) or as rf_cose (core/ on sys.path)
     from . import rf_anchorlog as _anchorlog
+    from . import rf_durable as _durable
     from . import rf_consistency as _consistency
     from . import rf_keys as _keys
     from . import rf_merkle_tiles as _tiles
     from . import rf_receipt as _receipt
 except ImportError:
-    import rf_anchorlog as _anchorlog  # type: ignore[no-redef]
-    import rf_consistency as _consistency  # type: ignore[no-redef]
-    import rf_keys as _keys  # type: ignore[no-redef]
-    import rf_merkle_tiles as _tiles  # type: ignore[no-redef]
-    import rf_receipt as _receipt  # type: ignore[no-redef]
+    import rf_anchorlog as _anchorlog
+    import rf_durable as _durable
+    import rf_consistency as _consistency
+    import rf_keys as _keys
+    import rf_merkle_tiles as _tiles
+    import rf_receipt as _receipt
 
 SIDECAR_NAME = 'cose_roots.jsonl'
 SCHEMA = 'rf.cose-roots.v1'
@@ -170,15 +172,12 @@ def read_roots(data_dir: str | Path) -> dict[int, dict[str, Any]]:
 
 
 def _append_roots(data_dir: Path, items: list[dict[str, Any]]) -> None:
-    lines = b''.join((json.dumps(item, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
-                     for item in items)
     path = data_dir / SIDECAR_NAME
-    with open(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), 'r+b') as handle:
-        handle.truncate(handle.seek(0, os.SEEK_END) - len(_anchorlog.torn_fragment(path)))
-        handle.seek(0, os.SEEK_END)
-        handle.write(lines)
-        handle.flush()
-        os.fsync(handle.fileno())
+    if path.exists() and (torn := _anchorlog.torn_fragment(path)):
+        with path.open('r+b') as handle:
+            handle.truncate(handle.seek(0, os.SEEK_END) - len(torn))
+    _durable.append_lines(path, b''.join((json.dumps(item, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
+                                         for item in items), 0o600)
 
 
 def _verifier() -> Any:
@@ -249,6 +248,7 @@ def sign_roots(core: Any, verify: bool = True) -> dict[str, Any]:
         return {'signed': [], 'skipped': {}, 'stored': 0}
     origin = origin_of(anchors)
     data = Path(core.DATA_DIR)
+    _durable.finish_append(data / SIDECAR_NAME)
     stored = {item['seq'] for item in stored_roots(data)}
     signers = _current_signers(core)
     checker = _verifier()

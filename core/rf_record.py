@@ -21,8 +21,10 @@ from pathlib import Path
 
 try:  # imported as core.rf_record (package) or as rf_record (core/ on sys.path)
     from . import rf_backup as _targets
+    from . import rf_durable as _durable
 except ImportError:
-    import rf_backup as _targets  # type: ignore[no-redef]
+    import rf_backup as _targets
+    import rf_durable as _durable
 
 PINS, README, BRANCH = 'node-pins.jsonl', 'README.md', 'rf-node-pins'
 FOLDERS = ('proofs', 'timestamps', 'revocation', 'checkpoints')
@@ -132,8 +134,9 @@ class Record:
 
     def _own(self) -> tuple[str, ...]:
         """For a command in the node's own repository: it may be that of another user (a volume that
-        moved), and git tidies up before a command ends, not in a process that lives on."""
-        return (f'--git-dir={self.repo}', '-c', f'safe.directory={self.repo}',
+        moved), git tidies up before a command ends, not in a process that lives on, and what is in a
+        file is on the disk before the file gets its name (_settle() sees to the names)."""
+        return (f'--git-dir={self.repo}', '-c', f'safe.directory={self.repo}', '-c', 'core.fsync=all',
                 '-c', 'gc.autoDetach=false', '-c', 'maintenance.autoDetach=false')
 
     def _net(self, *args: str, repo: bool = True) -> bytes:
@@ -146,6 +149,16 @@ class Record:
         """The commit that a ref names, '' if there is none."""
         found = self._git('for-each-ref', '--format=%(objectname)', ref)
         return found.decode().strip()
+
+    def _point(self, ref: str, commit: str) -> None:
+        """Let a ref name this commit, once all that belongs to it is on the disk."""
+        self._settle()
+        self._git('update-ref', ref, commit)
+        self._settle()
+
+    def _settle(self) -> None:
+        """git never asks for the names of its files to be on the disk, only for what is in them."""
+        _durable.sync_file_system(self.repo)
 
     def _start(self, refs: dict[str, str]) -> None:
         """Make the node's own repository, in the hash format of the one it pushes to."""
@@ -162,7 +175,9 @@ class Record:
         else:
             form = 'sha256' if len(next(iter(refs.values()), '')) == 64 else 'sha1'
             self._run('init', '--quiet', '--bare', '--template=', f'--object-format={form}', str(new))
+        _durable.sync_tree(new)
         os.replace(new, self.repo)
+        _durable.sync_folder(self.repo.parent)
 
     def ready(self) -> bool:
         """Whether the node's own repository is there: not before the first fetch that worked."""
@@ -199,7 +214,7 @@ class Record:
         if theirs != ours and (not ours or not self._is_before(theirs, ours)):
             if ours and not self._is_before(ours, theirs):
                 self._saved = self.files()
-            self._git('update-ref', self._ours, theirs)
+            self._point(self._ours, theirs)
         return False
 
     def _is_before(self, first: str, second: str) -> bool:
@@ -266,7 +281,7 @@ class Record:
         if parent and tree == self._git('rev-parse', f'{parent}^{{tree}}').decode().strip():
             return False
         commit = self._git('commit-tree', tree, *(['-p', parent] if parent else []), data=message.encode()).decode().strip()
-        self._git('update-ref', self._ours, commit)
+        self._point(self._ours, commit)
         self._saved = {}
         return True
 
@@ -317,11 +332,15 @@ def _copy(folder: Path, target: str) -> None:
     if _targets.is_remote(target):
         _targets._rclone('copy', str(folder), target, limit=86400)
         return
-    root = _targets._folder(target)
+    root, folders = _targets._folder(target), set()
     for path in sorted(folder.rglob('*')):
         if path.is_file():
             place = root / path.relative_to(folder)
-            place.parent.mkdir(parents=True, exist_ok=True)
+            _durable.make_folder(place.parent)
             part = place.with_name(f'.{place.name}.part')
             shutil.copyfile(path, part)
+            _durable.sync_file(part)
             os.replace(part, place)
+            folders.add(place.parent)
+    for changed in folders:
+        _durable.sync_folder(changed)

@@ -61,14 +61,16 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 try:  # imported as core.rf_backup (package) or as rf_backup (core/ on sys.path)
     from . import rf_anchorlog, rf_filelock, rf_private
+    from . import rf_durable as _durable
     from . import rf_keys as _keys
     from . import rf_keyseal as _seal
 except ImportError:
-    import rf_anchorlog  # type: ignore[no-redef]
-    import rf_filelock  # type: ignore[no-redef]
-    import rf_keys as _keys  # type: ignore[no-redef]
-    import rf_keyseal as _seal  # type: ignore[no-redef]
-    import rf_private  # type: ignore[no-redef]
+    import rf_anchorlog
+    import rf_durable as _durable
+    import rf_filelock
+    import rf_keys as _keys
+    import rf_keyseal as _seal
+    import rf_private
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA, SCHEMA_V1 = 'rf.backup.v2', 'rf.backup.v1'
@@ -85,7 +87,7 @@ MEMBER = re.compile(r'(data|home)(/(?!\.\.?(/|$))[^/\x00-\x1f\x7f]+)+')
 # take, locks and files half written, SQLite's side files (its databases are copied as a whole),
 # bundles that a client is still fetching, and what lies in the data directory only for a while.
 # On a server, ledger.db is a link into data/ledger (core/operate.py) and is saved under its own name.
-SKIP = re.compile(r'^home/(secrets|backup(?!/also$)|pinnacle)/|^data/(exports|ledger|tmp)/|\.(lock|part)$'
+SKIP = re.compile(r'^home/(secrets|backup(?!/also$)|pinnacle)/|^data/(exports|ledger|tmp)/|\.(lock|part|append)$'
                   r'|-(wal|shm|journal)$')
 # What the node's own tools keep in ~/.rightsframes. Another tool's folders there (archives, virtual
 # environments, a database server) stay out: they are not the node's, and must never keep the ledger
@@ -600,7 +602,7 @@ def _put(target: str, name: str, path: Path) -> None:
         _rclone('copyto', str(path), _at(target, name), limit=_patience(path.stat().st_size))
         return
     folder = _folder(target)
-    folder.mkdir(mode=0o700, exist_ok=True)
+    _durable.make_folder(folder, 0o700)
     for left in folder.glob('.rf-backup-*.rfb.part'):  # by a run that broke off
         left.unlink(missing_ok=True)
     part = folder / f'.{name}.part'
@@ -612,6 +614,7 @@ def _put(target: str, name: str, path: Path) -> None:
             with contextlib.suppress(OSError):
                 os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
     os.replace(part, folder / name)
+    _durable.sync_folder(folder)  # it is there after a power loss too, and only then may an older one go
 
 
 def _get(target: str, name: str, into: Path, size: int | None = None) -> Path:
@@ -715,7 +718,7 @@ def _append(settings: Settings, entry_type: str, payload: dict[str, Any], tell: 
     try:
         from . import rf_core
     except ImportError:
-        import rf_core  # type: ignore[no-redef]
+        import rf_core
     entry = rf_core.append_entry(entry_type, payload)  # the ledger in RF_DATA_DIR
     tell('ok', 'ledger', f'entry {entry["id"]} records the {what}')
 
@@ -926,48 +929,75 @@ def restore(settings: Settings, source: str, pins_path: Path | None, tell: Tell,
     return 0
 
 
+_NOBODYS = {'lost+found', 'tmp'}  # a volume has the one, and in the other a restore works
+
+
 def _is_new(data: Path) -> bool:
-    """Whether nothing is there to keep: no folder, or an empty one. A volume has lost+found, and
-    tmp is where a restore works."""
-    return not data.exists() or (data.is_dir() and {path.name for path in data.iterdir()} <= {'lost+found', 'tmp'})
+    """Whether nothing is there to keep: no folder, an empty one, or a part of a restore that broke off."""
+    if not data.exists():
+        return True
+    return data.is_dir() and ((data / _durable.UNFINISHED).exists() or {path.name for path in data.iterdir()} <= _NOBODYS)
 
 
 def _move_in(source: Path, data: Path) -> None:
-    data.parent.mkdir(parents=True, exist_ok=True)
+    """Make `source`, whose content is on the disk, the data directory: all of it, or nobody takes
+    what is there for a node."""
+    _durable.make_folder(data.parent)
     try:
         if data.exists():
             data.rmdir()
         os.rename(source, data)  # all of it at once
     except OSError:  # a volume, which stays, or another file system
-        data.mkdir(mode=0o700, exist_ok=True)
-        # The ledger last: if this breaks off, there is no node here yet, and nothing starts as one.
-        for path in sorted(source.iterdir(), key=lambda path: (path.name == 'ledger.db', path.name)):
-            shutil.move(path, data / path.name)
+        _durable.make_folder(data, 0o700)
+        unfinished = data / _durable.UNFINISHED
+        unfinished.touch(mode=0o600)
+        _durable.sync_folder(data)
+        for left in [path for path in data.iterdir() if path.name not in {*_NOBODYS, unfinished.name}]:  # by the last try
+            shutil.rmtree(left) if left.is_dir() and not left.is_symlink() else left.unlink()
+        for path in sorted(source.iterdir()):
+            place = data / path.name
+            if path.is_dir():
+                shutil.move(path, place)
+                _durable.sync_tree(place)
+            else:
+                _durable.move_file(path, place)
+        _durable.sync_folder(data)
+        unfinished.unlink()
+        _durable.sync_folder(data)
+    _durable.sync_folder(data.parent)
 
 
 def _put_back(settings: Settings, root: Path, typed: bytes | None, tell: Tell) -> bool:
     """Move what was unpacked and proven to its place, over nothing that is there. Whether the
     node has its passphrase."""
     data, home, ready = settings.data, settings.home, typed is None
+    _durable.sync_tree(root)  # a file has its place only once its content is on the disk
     if _is_new(data):
-        _move_in(root / 'data', data)
-        tell('ok', 'data', f'restored to {data}')
         if typed is not None and home is not None and not (keep := home / 'secrets' / 'rf_key_passphrase').exists():
+            _durable.make_folder(keep.parent, 0o700)
             _place(io.BytesIO(typed + b'\n'), keep)  # the node signs with it from now on
+            _durable.sync_file(keep)
+            _durable.sync_folder(keep.parent)
             tell('ok', 'passphrase', f'it opened the backup: kept for this node in {keep} (mode 600)')
             ready = True
+        _move_in(root / 'data', data)
+        tell('ok', 'data', f'restored to {data}')
     else:
         tell('warn', 'data', f'{data} is already there and was left as it is; the backup is in {root / "data"}')
     moved = left = 0
     if home is not None:
+        folders = set()
         for path in sorted(p for p in (root / 'home').rglob('*') if p.is_file()):
             place = home / path.relative_to(root / 'home')
             if place.exists():
                 left += 1
                 continue
-            place.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            shutil.move(path, place)
+            _durable.make_folder(place.parent, 0o700)
+            _durable.move_file(path, place)
+            folders.add(place.parent)
             moved += 1
+        for folder in folders:
+            _durable.sync_folder(folder)
     for path in sorted([root, *root.rglob('*')], reverse=True):  # of what was put back, only empty folders are left
         with contextlib.suppress(OSError):
             path.rmdir()

@@ -99,16 +99,29 @@ Each claim is falsifiable. A finding is any input that violates one.
    a `created_at` earlier than that anchor's. (This guards the signer against
    corruption, restores and clock steps; it is not a defence against an attacker who
    can rewrite the anchor log, which only pins detect.)
-10. **Crash consistency.** An interrupted anchor append is detected, never silently
-    extended, and recoverable (by the API when it starts, by `rf-daily`, or with
-    `tools/rf_repair_anchor_log.py`) without losing a signed anchor or evidence of the
-    fragment, and never without a ledger entry that records it.
+10. **Crash consistency.** Whatever a program of the node has confirmed, in an answer or by
+    its exit code, is there after the program was killed or the power failed, at any moment:
+    entries, anchors, next keys, rotations, erasures, backups, restores, recorded runs, and
+    what is published. The next start goes on from there; a command that broke off can be
+    given again, and no node starts on a part of a restore. An anchor whose append was
+    interrupted is finished from the copy that was written beside the log first
+    (`anchors.jsonl.append`), before anything reads the log or adds to it. What a release
+    before 0.9.0 left of an anchor is detected, never silently extended, and recoverable (by
+    the API when it starts, by `rf-daily`, or with `tools/rf_repair_anchor_log.py`) without
+    losing a signed anchor or evidence of the fragment, and never without a ledger entry that
+    records it. Assumed is what SQLite assumes too: a disk that keeps what it says it has
+    written, and that a write does not damage the bytes next to it.
 11. **Sealed keys.** Without the passphrase, a `rf.sealed-key.v1` file yields no
     information about the key beyond its role and KDF parameters; header tampering,
     role substitution and parameter downgrade are detected before or by decryption;
     hostile parameters cannot make the loader allocate unbounded memory or CPU.
-12. **Auth atomicity (secondary).** A credential change and its ledger audit entry
-    commit in one transaction; an idempotent write is applied at most once.
+12. **Atomicity and order (secondary).** A credential change and its ledger audit entry
+    commit in one transaction, and so do the entries that a client sends to the API and the
+    `audit.api` entry before them that says who sent them. A write with an `Idempotency-Key`
+    that is sent until it is answered is applied exactly once, also when the server is killed
+    in between. Whatever many clients are told at the same time, one order of their requests
+    explains all of it, in which each has its effect between the call and the answer
+    (linearizability).
 13. **Time-stamps.** `verify_token` returns a result only for a DER TimeStampToken
     whose TSTInfo imprint is the SHA-256 digest given, whose signed attributes carry
     id-ct-TSTInfo and the TSTInfo's digest, whose signature verifies under exactly one
@@ -209,7 +222,7 @@ claim says otherwise:
   duplicate-key and non-canonical inputs, and arbitrary time-stamp tokens built from
   genuine ones (claim 13) without any authority's private key;
 - interleave writes with `append_entry` and `create_anchor` (claims 9 and 12);
-- interrupt the process at any instruction (claim 10);
+- interrupt any process at any instruction, and cut the power at any moment (claim 10);
 - hold the current private keys and the data directory, but not the next-key kit
   kept off the node (claim 15);
 - control an external signer device or command, which may return any bytes
