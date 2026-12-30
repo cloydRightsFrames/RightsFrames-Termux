@@ -68,17 +68,24 @@ this, and the node writes nothing larger:
 
 | What | At most |
 |---|---|
-| A member of a bundle, unpacked | 256 MiB; for `ledger.jsonl` about 600,000 entries of ordinary size (440 bytes) |
+| `ledger.jsonl` or `anchors.jsonl` in a bundle, unpacked | 16 GiB each, some 35 million entries of ordinary size (440 bytes); `--max-member-gib` changes it |
+| Every other member of a bundle | 1 MiB |
+| Anchors in a bundle | 1,000,000 |
 | A line of `ledger.jsonl` or `anchors.jsonl` | 2 MiB |
 | An entry's `payload`, and its `entry_type` | 262,144 bytes, and 128 characters |
 | A receipt or a consistency proof | 32 MiB |
+| A disclosure, and its `content` | 2 MiB, and 262,144 bytes |
 | An inclusion or consistency path | 64 hashes |
 | A witnessed checkpoint | 65,536 bytes |
 | Rotations, and kit replacements, in a consistency proof | 64 of each |
 
+A bundle whose ledger or directory passes 4 GiB is a ZIP64 archive. The verifier reads the ledger and
+the anchors as streams: its memory grows by about 200 bytes per anchor and not with the ledger.
+
 A ledger may grow past what a bundle can hold: the exporter then says so and writes nothing, while
-anchors, receipts and consistency proofs go on. [VALIDATION.md](VALIDATION.md#how-large-a-record-can-get)
-has the measured times and sizes.
+anchors, receipts and consistency proofs go on.
+[VALIDATION.md](https://github.com/cloydRightsFrames/RightsFrames-Termux/blob/main/docs/VALIDATION.md#how-large-a-record-can-get)
+of RightsFrames has the measured times and sizes.
 
 ## Key rotation (rf.anchor.v5 and v6)
 
@@ -263,6 +270,40 @@ and hash; export it against an anchor you have pinned (`--anchor-seq`). It discl
 `prev_hash`, the anchor, and `ceil(log2 n)` interior hashes; no other entry content.
 
 Not covered: entries after the last anchor; truthfulness of what was logged; key compromise before revocation.
+
+## The private part of an entry (rf.disclosure.v1)
+
+An entry can have a private part that is not in the ledger, for personal data above all. The `payload`
+then holds only its digest, in the top-level field `private_sha256`:
+
+`private_sha256 = SHA-256("rf.private.v1" || 0x00 || salt || content)`, as 64 lowercase hex characters
+
+- `salt`: 64 random bytes, new for every entry. Without them nobody can try out contents, however few
+  there may be, against the digest.
+- `content`: the UTF-8 bytes of a canonical JSON object (as for `payload`), at most 262,144 bytes.
+
+Whoever may see the private part gets it as one JSON object with exactly these fields:
+
+- `schema`: `rf.disclosure.v1`.
+- `entry_id` and `entry_hash`: the entry that committed to it.
+- `salt`: 128 lowercase hex characters.
+- `content`: the content as a string, byte for byte as it was hashed.
+
+Together with a receipt for the entry, or a bundle, it proves what the entry said (`--disclosure FILE`,
+repeatable). The verifier fails unless the entry has this `entry_hash` and this digest, and unless the
+entry is covered by what the caller holds: the newest pinned anchor or witnessed checkpoint, or without
+either the newest anchor. The digest can also be made without any program of ours:
+
+```bash
+{ printf 'rf.private.v1\0'; printf "$(jq -r .salt disclosure.json | sed 's/../\\x&/g')"; jq -j .content disclosure.json; } | sha256sum
+```
+
+Once the operator has deleted the salt and the content, the ledger verifies as before, and the digest
+says nothing about the content any more, whatever computing power somebody has: the salt is twice as
+long as the digest, so that every possible content fits it, each with about 2^256 salts (taking SHA-256
+as a random function). The deletion is an entry of its own (`private.erased`, with the numbers of the
+`entries`), so that the ledger explains why a private part is missing. A node never puts a private part,
+or its salt, into a bundle, a receipt, another entry or its log.
 
 ## Append-only consistency proof (rf.consistency.v1)
 

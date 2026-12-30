@@ -105,6 +105,8 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         _api_v1.remove_old_exports()
     except OSError as exc:
         LOG.error('no directory for exports (RF_EXPORT_DIR): %s', exc)
+    if _rf_core.DB_PATH.exists():
+        _api_v1.WRITER.empty_log()  # in case the last server ended between erasing and this
     yield
     _api_v1.WRITER.close()
 

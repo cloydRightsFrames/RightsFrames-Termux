@@ -35,6 +35,7 @@ flowchart LR
   included: hybrid anchors carry Ed25519 with ML-DSA-65 (suite v5), or Ed25519,
   ML-DSA-87 and SLH-DSA (suite v6), and every signature must verify. A move back to
   a weaker suite fails.
+- **A private part that is not what the entry committed to.** Salt and content must give the digest in the ledger.
 - **Hostile input to the verifier.** It fails closed; the fuzz targets in `fuzz/`
   and the tests check that malformed evidence ends in a verification failure, not a
   crash.
@@ -49,6 +50,9 @@ flowchart LR
 - **The loss of an anchor that is public but in no backup.** Nobody can continue such a
   record. The node backs up right after each anchor, which leaves minutes, or as long as no
   backup gets through.
+- **Copies of an erased private part** in older backups, on flash storage or with whoever was given it
+  ([PERSONAL-DATA.md](PERSONAL-DATA.md#what-erasing-cannot-do)). Until it is erased, somebody who holds the node's
+  files can read it: encrypt the disk.
 - RFC 3161 time-stamps and Ed25519 witness cosignatures are classical signatures.
 - Witnesses are supported but not yet cosigning the live record, and no independent
   security review has been done yet.

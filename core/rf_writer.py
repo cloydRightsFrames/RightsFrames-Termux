@@ -5,12 +5,16 @@ decides how many entries a second a ledger takes. What arrives while one commit 
 therefore shares the next one. Each request runs in a savepoint of its own, so one that is
 refused is undone alone. Nobody gets an answer before the commit that holds their entries is on
 the disk.
+
+The same thread empties SQLite's log after something was erased (empty_log()), and tries again
+by itself while somebody is still reading the pages in it.
 """
 from __future__ import annotations
 
 import queue
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import Future
 from typing import Any
@@ -24,8 +28,14 @@ Work = Callable[[sqlite3.Connection], Any]
 Jobs = queue.SimpleQueue  # of (work, future), and None at the end
 
 
+def _empty_log(_conn: sqlite3.Connection) -> Any:
+    """Stands for a call of Writer.empty_log() among the jobs."""
+
+
 class Writer:
     TOGETHER = 500  # the most requests in one transaction
+    LOG_WAIT_MS = 250  # how long others wait at most for the log to be emptied
+    LOG_AGAIN_SECONDS = 5.0
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -48,6 +58,11 @@ class Writer:
         """submit() and wait."""
         return self.submit(work).result()
 
+    def empty_log(self) -> Future[bool]:
+        """Have rf_core.empty_log() called once everything submitted before is committed. If it
+        says False, the writer tries again until it succeeds or is closed."""
+        return self.submit(_empty_log)
+
     def close(self) -> None:
         """Write what waits, and close the ledger. A later submit() opens it again."""
         with self._lock:
@@ -59,8 +74,13 @@ class Writer:
     def _run(self, waiting: Jobs) -> None:
         held = _core.HeldConnection()
         going_on = True
+        again: float | None = None  # when to try once more to empty the log
         while going_on:
-            job, jobs = waiting.get(), []
+            try:
+                job, jobs = waiting.get(timeout=None if again is None else max(0.0, again - time.monotonic())), []
+            except queue.Empty:
+                again = self._empty(held, [])
+                continue
             while job is not None:
                 jobs.append(job)
                 if len(jobs) == self.TOGETHER:
@@ -72,9 +92,24 @@ class Writer:
             going_on = job is not None
             # A request that was given up before its turn is not written.
             jobs = [(work, future) for work, future in jobs if future.set_running_or_notify_cancel()]
-            if jobs:
-                self._commit(held, jobs)
+            writes = [job for job in jobs if job[0] is not _empty_log]
+            if writes:
+                self._commit(held, writes)
+            asked = [future for work, future in jobs if work is _empty_log]
+            if asked or (again is not None and time.monotonic() >= again):
+                again = self._empty(held, asked)
         held.close()
+
+    def _empty(self, held: _core.HeldConnection, asked: list[Future[bool]]) -> float | None:
+        """Empty the log and tell those who asked. Returns when to try again, if it is needed."""
+        try:
+            done = _core.empty_log(held.get(), self.LOG_WAIT_MS)
+        except (OSError, sqlite3.Error):
+            held.close()
+            done = False
+        for future in asked:
+            future.set_result(done)
+        return None if done else time.monotonic() + self.LOG_AGAIN_SECONDS
 
     @staticmethod
     def _commit(held: _core.HeldConnection, jobs: list[tuple[Work, Future[Any]]]) -> None:

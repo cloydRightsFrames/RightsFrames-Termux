@@ -593,6 +593,21 @@ def init_db() -> None:
             )
             '''
         )
+        # core/rf_private.py: what the ledger itself holds only a digest of.
+        conn.execute(
+            '''
+            CREATE TABLE IF NOT EXISTS private_parts (
+                entry_id INTEGER PRIMARY KEY,
+                salt TEXT NOT NULL,
+                content TEXT NOT NULL,
+                subject TEXT,
+                erase_after TEXT
+            )
+            '''
+        )
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_private_parts_subject ON private_parts (subject)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_private_parts_erase_after ON private_parts (erase_after) '
+                     'WHERE erase_after IS NOT NULL')
         conn.commit()
     except Exception:
         conn.rollback()
@@ -617,10 +632,23 @@ def _connect() -> sqlite3.Connection:
         # default WAL databases to NORMAL, where a power loss can drop the
         # most recent commits. Every connection that can write asks for FULL.
         conn.execute('PRAGMA synchronous=FULL')
+        # What is deleted is overwritten with zeros (core/rf_private.py): off in some builds.
+        conn.execute('PRAGMA secure_delete=ON')
     except Exception:
         conn.close()
         raise
     return conn
+
+
+def empty_log(conn: sqlite3.Connection, wait_ms: int = 5000) -> bool:
+    """Move all of SQLite's write-ahead log into ledger.db and cut the log's file to nothing, so
+    that no old version of a page is left in it. False if somebody was still reading or writing
+    after `wait_ms`: then the log stays, and this has to be tried again."""
+    conn.execute(f'PRAGMA busy_timeout={int(wait_ms)}')
+    try:
+        return not conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]
+    finally:
+        conn.execute('PRAGMA busy_timeout=5000')
 
 
 class HeldConnection:
@@ -805,8 +833,10 @@ def _ledger_rows(conn: sqlite3.Connection) -> sqlite3.Cursor:
 def _ledger_snapshot() -> Iterator[sqlite3.Cursor]:
     """Every ledger row in order, one at a time, from ONE read (a single SQLite snapshot, even
     under concurrent appends)."""
-    with contextlib.closing(_connect()) as conn:
-        yield _ledger_rows(conn)
+    # The rows are closed by themselves: a cursor that was not read to its end, and that somebody
+    # still refers to, keeps the snapshot, and with it SQLite's log, even when conn is closed.
+    with contextlib.closing(_connect()) as conn, contextlib.closing(_ledger_rows(conn)) as rows:
+        yield rows
 
 
 class _LedgerStates:

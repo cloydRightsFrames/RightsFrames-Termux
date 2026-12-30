@@ -98,6 +98,28 @@ class Proof(BaseModel):
     schema_: str = Field(alias='schema')
 
 
+class Disclosure(Answer):
+    """docs/EVIDENCE-BUNDLE-SPEC.md says how salt and content make private_sha256."""
+    schema_: Literal['rf.disclosure.v1'] = Field(alias='schema')
+    entry_id: int = Field(ge=1)
+    entry_hash: str = Field(pattern=HASH)
+    salt: str = Field(pattern=r'^[0-9a-f]{128}$')
+    content: str = Field(description='The canonical JSON text of the private part, byte for byte as it was hashed.')
+
+
+class DisclosurePage(Answer):
+    disclosures: list[Disclosure]
+    next_after_id: int | None = Field(description='after_id for the next page; null on the last one.')
+
+
+class Erased(Answer):
+    erased: list[int] = Field(description='The entries whose private parts this request erased.')
+    more: bool = Field(description='Others are left: send the request again.')
+    entry_id: int | None = Field(description='The private.erased entry in the ledger; null if there was nothing to erase.')
+    overwritten: bool = Field(description="Nothing of them is left in the node's files. false: somebody is still reading "
+                                          'the whole record; the rest goes by itself when that is over.')
+
+
 class Principal(Answer):
     id: str
     scopes: list[str]

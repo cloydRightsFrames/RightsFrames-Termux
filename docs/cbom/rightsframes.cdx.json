@@ -480,6 +480,10 @@
       "evidence": {
         "occurrences": [
           {
+            "location": "core/rf_api_v1.py",
+            "symbol": "hmac.new"
+          },
+          {
             "location": "core/rf_auth.py",
             "symbol": "hmac.new"
           },
@@ -824,6 +828,10 @@
           {
             "location": "core/rf_signer.py",
             "symbol": "os.urandom"
+          },
+          {
+            "location": "core/rf_telemetry.py",
+            "symbol": "secrets.token_hex"
           },
           {
             "location": "legal/sign_declaration.py",
@@ -1774,5 +1782,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:0014904c-4466-8ff8-8b85-11a710a79a74"
+  "serialNumber": "urn:uuid:d4f3c2e8-3d3c-8781-8507-7af5d34821a2"
 }

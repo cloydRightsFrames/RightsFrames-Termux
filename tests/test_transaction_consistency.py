@@ -227,7 +227,7 @@ def test_audit_entry_is_rolled_back_with_a_failed_principal_insert(data):
 def _idempotent(principal, key, request, action, response=lambda conn, which: which):
     rf_auth.prepare()
     with rf_core.write_transaction() as conn:
-        return rf_auth.idempotent(conn, principal, key, request, action, response)
+        return rf_auth.idempotent(conn, principal, key, lambda _conn, _which: request, action, response)
 
 
 def test_idempotent_write_is_exactly_once_even_if_it_fails_midway(data):

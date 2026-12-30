@@ -5,7 +5,7 @@ contract: every path, field and status, made from the code (`python tools/rf_ope
 This page says what a contract cannot.
 
 - [Start the server](#start-the-server) · [Tokens](#tokens) · [Endpoints](#endpoints)
-- [Write exactly once](#write-exactly-once) · [Many entries](#many-entries) · [Errors](#errors)
+- [Personal data](#personal-data) · [Write exactly once](#write-exactly-once) · [Many entries](#many-entries) · [Errors](#errors)
 - [Limits](#limits) · [Watch the node](#watch-the-node) · [What may change](#what-may-change)
 
 ## Start the server
@@ -31,6 +31,8 @@ what, and one can be shut out without the others.
 | `ledger:read` | read entries and anchors, have the record checked, take receipts and consistency proofs |
 | `anchor:create` | sign where the record ends now |
 | `evidence:export` | take the whole record with it |
+| `private:read` | read the private parts of entries |
+| `private:erase` | erase them |
 | `metrics:read` | read the metrics |
 | `admin:principals` | create, renew and revoke principals |
 
@@ -58,6 +60,9 @@ Behind a proxy, name it in `RF_TRUSTED_PROXIES`, or all clients count as one.
 | POST | /v1/entries | entries:write | append one entry |
 | POST | /v1/entries/batch | entries:write | append 1 to 1000 entries: all of them or none |
 | GET | /v1/entries/{id} | ledger:read | one entry, as stored |
+| GET | /v1/entries/{id}/private | private:read | its private part (`rf.disclosure.v1`); 404 when it has none or it was erased |
+| POST | /v1/private/search | private:read | the private parts about one `subject`; go on with `next_after_id` until it is null |
+| POST | /v1/private/erase | private:erase | erase private parts by `entry_ids`, by `subject`, or all that are `due` |
 | GET | /v1/entries/{id}/receipt?anchor_seq | ledger:read | `rf.receipt.v1` inclusion receipt; 409 until a v4 or later anchor covers the entry |
 | GET | /v1/ledger/head | ledger:read | number of entries, hash of the last one, number of anchors |
 | GET | /v1/ledger/entries?after_id&limit | ledger:read | a page; go on with `next_after_id` until it is null |
@@ -80,8 +85,21 @@ Behind a proxy, name it in `RF_TRUSTED_PROXIES`, or all clients count as one.
 string: the canonical JSON from which the hash was made, byte for byte.
 
 Appends write an `audit.api` entry (principal, action, digest of the request) in the same transaction, just before
-the entry. Anchors and exports write theirs first and then act, so that the intent is in the ledger even if the
-action fails. Reading is not recorded.
+the entry. Anchors, exports and reads of private parts write theirs first and then act, so that the intent is in the
+ledger even if the action fails. Other reads are not recorded.
+
+## Personal data
+
+What may have to be deleted one day does not belong in `payload`. Send it as `private`:
+
+```json
+{"entry_type": "loan.decided", "payload": {"approved": true},
+ "private": {"name": "Ada Lovelace"}, "subject": "customer-4711", "erase_after_days": 3650}
+```
+
+The ledger then gets `{"approved":true,"private_sha256":"…"}`, a salted digest, and the node keeps the rest beside it.
+`subject` finds everything about somebody again, to show it or to erase it. Neither `private` nor `subject` is ever in
+the ledger, a bundle, a receipt, the metrics or the log. [PERSONAL-DATA.md](PERSONAL-DATA.md) has the whole picture.
 
 ## Write exactly once
 
@@ -148,7 +166,8 @@ after. That directory needs room for the bundle, which is about as large as `led
   share one, a large record is checked in a process of its own at low priority, and checks take a tenth of the time
   at most. `checking` means that the first one after the start is not over yet.
 - `/v1/metrics`: requests and their duration by route and status, refused tokens, entries, anchors, entries that no
-  anchor covers, the time of the newest anchor, the last check, sizes, free disk, memory.
+  anchor covers, the time of the newest anchor, private parts that are overdue for erasing, the last check, sizes, free
+  disk, memory.
 - `RF_LOG=json`: one JSON object a line, one line a request: time, request id, client, principal, method, route,
   status, milliseconds. Never a token, a payload or a query.
 

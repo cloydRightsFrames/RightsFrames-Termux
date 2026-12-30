@@ -132,6 +132,76 @@
     "title": "Check",
     "type": "object"
    },
+   "Disclosure": {
+    "additionalProperties": false,
+    "description": "docs/EVIDENCE-BUNDLE-SPEC.md says how salt and content make private_sha256.",
+    "properties": {
+     "content": {
+      "description": "The canonical JSON text of the private part, byte for byte as it was hashed.",
+      "title": "Content",
+      "type": "string"
+     },
+     "entry_hash": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Entry Hash",
+      "type": "string"
+     },
+     "entry_id": {
+      "minimum": 1.0,
+      "title": "Entry Id",
+      "type": "integer"
+     },
+     "salt": {
+      "pattern": "^[0-9a-f]{128}$",
+      "title": "Salt",
+      "type": "string"
+     },
+     "schema": {
+      "const": "rf.disclosure.v1",
+      "title": "Schema",
+      "type": "string"
+     }
+    },
+    "required": [
+     "schema",
+     "entry_id",
+     "entry_hash",
+     "salt",
+     "content"
+    ],
+    "title": "Disclosure",
+    "type": "object"
+   },
+   "DisclosurePage": {
+    "additionalProperties": false,
+    "properties": {
+     "disclosures": {
+      "items": {
+       "$ref": "#/components/schemas/Disclosure"
+      },
+      "title": "Disclosures",
+      "type": "array"
+     },
+     "next_after_id": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "after_id for the next page; null on the last one.",
+      "title": "Next After Id"
+     }
+    },
+    "required": [
+     "disclosures",
+     "next_after_id"
+    ],
+    "title": "DisclosurePage",
+    "type": "object"
+   },
    "EntryBody": {
     "additionalProperties": false,
     "properties": {
@@ -141,10 +211,51 @@
       "title": "Entry Type",
       "type": "string"
      },
+     "erase_after_days": {
+      "anyOf": [
+       {
+        "maximum": 36500.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "When the private part is due to be erased.",
+      "title": "Erase After Days"
+     },
      "payload": {
       "additionalProperties": true,
       "title": "Payload",
       "type": "object"
+     },
+     "private": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "What must be erasable. The ledger gets only its salted digest, as private_sha256 in the payload.",
+      "title": "Private"
+     },
+     "subject": {
+      "anyOf": [
+       {
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Whom the private part is about, in your own terms, to find or erase all of it. It is not in the ledger either.",
+      "title": "Subject"
      }
     },
     "required": [
@@ -202,6 +313,115 @@
      "entry_type"
     ],
     "title": "EntryRequest",
+    "type": "object"
+   },
+   "EraseBody": {
+    "additionalProperties": false,
+    "description": "What to erase, in one of three ways.",
+    "properties": {
+     "due": {
+      "anyOf": [
+       {
+        "const": true,
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Everything whose erase_after_days are over.",
+      "title": "Due"
+     },
+     "entry_ids": {
+      "anyOf": [
+       {
+        "items": {
+         "maximum": 9.223372036854776e+18,
+         "minimum": 1.0,
+         "type": "integer"
+        },
+        "maxItems": 10000,
+        "minItems": 1,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Entry Ids"
+     },
+     "reference": {
+      "anyOf": [
+       {
+        "pattern": "^[A-Za-z0-9._-]{1,64}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "A case number, say. It goes into the ledger: nothing personal here.",
+      "title": "Reference"
+     },
+     "subject": {
+      "anyOf": [
+       {
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Everything about this subject.",
+      "title": "Subject"
+     }
+    },
+    "title": "EraseBody",
+    "type": "object"
+   },
+   "Erased": {
+    "additionalProperties": false,
+    "properties": {
+     "entry_id": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "The private.erased entry in the ledger; null if there was nothing to erase.",
+      "title": "Entry Id"
+     },
+     "erased": {
+      "description": "The entries whose private parts this request erased.",
+      "items": {
+       "type": "integer"
+      },
+      "title": "Erased",
+      "type": "array"
+     },
+     "more": {
+      "description": "Others are left: send the request again.",
+      "title": "More",
+      "type": "boolean"
+     },
+     "overwritten": {
+      "description": "Nothing of them is left in the node's files. false: somebody is still reading the whole record; the rest goes by itself when that is over.",
+      "title": "Overwritten",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "erased",
+     "more",
+     "entry_id",
+     "overwritten"
+    ],
+    "title": "Erased",
     "type": "object"
    },
    "Error": {
@@ -752,6 +972,36 @@
      "entry_hash"
     ],
     "title": "StoredEntry",
+    "type": "object"
+   },
+   "SubjectBody": {
+    "additionalProperties": false,
+    "properties": {
+     "after_id": {
+      "default": 0,
+      "maximum": 9.223372036854776e+18,
+      "minimum": 0.0,
+      "title": "After Id",
+      "type": "integer"
+     },
+     "limit": {
+      "default": 100,
+      "maximum": 1000.0,
+      "minimum": 1.0,
+      "title": "Limit",
+      "type": "integer"
+     },
+     "subject": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Subject",
+      "type": "string"
+     }
+    },
+    "required": [
+     "subject"
+    ],
+    "title": "SubjectBody",
     "type": "object"
    },
    "TokenBody": {
@@ -1860,6 +2110,116 @@
     "x-scope": "ledger:read"
    }
   },
+  "/v1/entries/{entry_id}/private": {
+   "get": {
+    "description": "The private part of an entry (rf.disclosure.v1). With a receipt it proves to anybody what\nthe entry said. That you read it is an entry in the ledger before you get it.\n\nScope: `private:read`.",
+    "operationId": "entry_private",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "entry_id",
+      "required": true,
+      "schema": {
+       "minimum": 1,
+       "title": "Entry Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Disclosure"
+        }
+       }
+      },
+      "description": "The private part."
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "No token, or not a valid one."
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "The token has not got the scope that this needs."
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "There is no such entry, it has no private part, or that is erased. detail says which."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     },
+     "429": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "This client sent ten wrong tokens within a minute. Retry-After says when."
+     },
+     "500": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "The node failed. Its log has more under request_id."
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "Busy: nothing was done. Retry-After says when to ask again."
+     }
+    },
+    "security": [
+     {
+      "token": []
+     },
+     {
+      "tokenHeader": []
+     }
+    ],
+    "summary": "Entry Private",
+    "x-scope": "private:read"
+   }
+  },
   "/v1/entries/{entry_id}/receipt": {
    "get": {
     "description": "Single-entry inclusion receipt (rf.receipt.v1): proves one entry without the rest.\n\nScope: `ledger:read`.",
@@ -2947,6 +3307,242 @@
     ],
     "summary": "Principals Rotate",
     "x-scope": "admin:principals"
+   }
+  },
+  "/v1/private/erase": {
+   "post": {
+    "description": "Erase private parts for good, with their salts: by entry, by subject, or all that are due.\nThe entries stay, and verify as before. What was erased is an entry in the ledger. You can\nsend this again without harm; at most 10,000 go at a time, and `more` says that others wait.\n\nScope: `private:erase`.",
+    "operationId": "private_erase",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EraseBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Erased"
+        }
+       }
+      },
+      "description": "They are gone, if they were there."
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "No token, or not a valid one."
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "The token has not got the scope that this needs."
+     },
+     "408": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "The request body did not arrive in time."
+     },
+     "413": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "The request is larger than 393,216 bytes."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     },
+     "429": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "This client sent ten wrong tokens within a minute. Retry-After says when."
+     },
+     "500": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "The node failed. Its log has more under request_id."
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "Busy: nothing was done. Retry-After says when to ask again."
+     }
+    },
+    "security": [
+     {
+      "token": []
+     },
+     {
+      "tokenHeader": []
+     }
+    ],
+    "summary": "Private Erase",
+    "x-scope": "private:erase"
+   }
+  },
+  "/v1/private/search": {
+   "post": {
+    "description": "The private parts about one subject. What you find is an entry in the ledger before you get\nit. A page has fewer than `limit` when it would pass 4 MiB.\n\nScope: `private:read`.",
+    "operationId": "private_search",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SubjectBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DisclosurePage"
+        }
+       }
+      },
+      "description": "A page, in the order of the ledger."
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "No token, or not a valid one."
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "The token has not got the scope that this needs."
+     },
+     "408": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "The request body did not arrive in time."
+     },
+     "413": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "The request is larger than 393,216 bytes."
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     },
+     "429": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "This client sent ten wrong tokens within a minute. Retry-After says when."
+     },
+     "500": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "The node failed. Its log has more under request_id."
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "Busy: nothing was done. Retry-After says when to ask again."
+     }
+    },
+    "security": [
+     {
+      "token": []
+     },
+     {
+      "tokenHeader": []
+     }
+    ],
+    "summary": "Private Search",
+    "x-scope": "private:read"
    }
   }
  }

@@ -2,8 +2,9 @@
 
 An entry and the `audit.api` entry that says who appended it (principal, action, request
 digest) are committed together. An anchor or an export is recorded first, so that the
-intent is in the ledger even if the operation fails. Read endpoints are scope-gated but not
-written to the ledger. docs/API-V1.md describes the API, docs/openapi.json is its contract.
+intent is in the ledger even if the operation fails, and so is whoever reads the private part
+of an entry, before they get it. Other reads are scope-gated but not written to the ledger.
+docs/API-V1.md describes the API, docs/openapi.json is its contract.
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import asyncio
 import contextlib
 import datetime as dt
 import hashlib
+import hmac
 import importlib.util
 import ipaddress
 import json
@@ -24,23 +26,24 @@ import threading
 import time
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable
+from typing import Annotated, Any, Callable, Literal
 
 from anyio import CapacityLimiter, to_thread
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 if __package__:
     from . import rf_api_models as models
-    from . import rf_auth, rf_checker, rf_consistency, rf_core, rf_receipt, rf_telemetry, rf_writer
+    from . import rf_auth, rf_checker, rf_consistency, rf_core, rf_private, rf_receipt, rf_telemetry, rf_writer
 else:
     import rf_api_models as models
     import rf_auth
     import rf_checker
     import rf_consistency
     import rf_core
+    import rf_private
     import rf_receipt
     import rf_telemetry
     import rf_writer
@@ -59,6 +62,7 @@ VERIFY_SECONDS = 50.0
 # A client that takes longer than this for 64 KB of a bundle does not get the rest.
 SEND_SECONDS = 60.0
 MAX_BATCH = 1000
+NOT_KEPT = {'Cache-Control': 'no-store'}
 MAX_ID = 2 ** 63 - 1  # SQLite's largest
 # A page of entries or anchors ends when it has this much, whatever `limit` allows: one anchor
 # of suite v6 is 48 KB, and one entry can be 256 KB.
@@ -214,11 +218,50 @@ class EntryBody(BaseModel):
     model_config = ConfigDict(extra='forbid')
     entry_type: str = Field(min_length=1, max_length=rf_core.MAX_ENTRY_TYPE)
     payload: dict[str, Any] = Field(default_factory=dict)
+    private: dict[str, Any] | None = Field(
+        default=None, description='What must be erasable. The ledger gets only its salted digest, as '
+                                  'private_sha256 in the payload.')
+    subject: str | None = Field(default=None, min_length=1, max_length=rf_private.MAX_SUBJECT,
+                                description='Whom the private part is about, in your own terms, to find or erase '
+                                            'all of it. It is not in the ledger either.')
+    erase_after_days: int | None = Field(default=None, ge=1, le=rf_private.MAX_DAYS,
+                                         description='When the private part is due to be erased.')
+
+    @model_validator(mode='after')
+    def _together(self) -> EntryBody:
+        if self.private is None and (self.subject is not None or self.erase_after_days is not None):
+            raise ValueError('subject and erase_after_days go with a private part')
+        return self
 
 
 class BatchBody(BaseModel):
     model_config = ConfigDict(extra='forbid')
     entries: list[EntryBody] = Field(min_length=1, max_length=MAX_BATCH)
+
+
+class SubjectBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    subject: str = Field(min_length=1, max_length=rf_private.MAX_SUBJECT)
+    after_id: int = Field(default=0, ge=0, le=MAX_ID)
+    limit: int = Field(default=100, ge=1, le=1000)
+
+
+class EraseBody(BaseModel):
+    """What to erase, in one of three ways."""
+    model_config = ConfigDict(extra='forbid')
+    entry_ids: list[Annotated[int, Field(ge=1, le=MAX_ID)]] | None = Field(
+        default=None, min_length=1, max_length=rf_private.MAX_ERASED)
+    subject: str | None = Field(default=None, min_length=1, max_length=rf_private.MAX_SUBJECT,
+                                description='Everything about this subject.')
+    due: Literal[True] | None = Field(default=None, description='Everything whose erase_after_days are over.')
+    reference: str | None = Field(default=None, pattern=r'^[A-Za-z0-9._-]{1,64}$',
+                                  description='A case number, say. It goes into the ledger: nothing personal here.')
+
+    @model_validator(mode='after')
+    def _one_way(self) -> EraseBody:
+        if [self.entry_ids, self.subject, self.due].count(None) != 2:
+            raise ValueError('say what to erase in one way: entry_ids, subject or due')
+        return self
 
 
 class PrincipalBody(BaseModel):
@@ -235,8 +278,8 @@ class TokenBody(BaseModel):
     expires_in_days: int | None = Field(default=None, ge=1, le=rf_auth.MAX_TOKEN_DAYS)
 
 
-def _sha(text: str) -> str:
-    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+def _digest(value: Any) -> str:
+    return hashlib.sha256(rf_core._canonical_json(value).encode('utf-8')).hexdigest()
 
 
 async def _write(work: rf_writer.Work) -> Any:
@@ -362,29 +405,58 @@ async def anchors_create(principal: dict = Depends(require('anchor:create'))):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-async def _append(principal: dict[str, Any], audit: dict[str, Any], entries: list[EntryBody],
+def _as_sent(entry: EntryBody) -> dict[str, Any]:
+    """What tells this entry from another one that is sent with the same Idempotency-Key."""
+    sent = {'entry_type': entry.entry_type, 'payload': entry.payload}
+    if entry.private is not None:
+        sent.update(private=entry.private, subject=entry.subject, erase_after_days=entry.erase_after_days)
+    return sent
+
+
+async def _append(principal: dict[str, Any], audit: Callable[[list[dict[str, Any]]], dict[str, Any]],
+                  entries: list[EntryBody], request: Any,
                   answer: Callable[[sqlite3.Connection, dict[str, Any]], dict[str, Any]],
-                  request: Any, key: str | None) -> JSONResponse:
-    """Append `entries` and the audit entry in one transaction; with an Idempotency-Key, once."""
+                  key: str | None) -> JSONResponse:
+    """Append `entries`, and before them the entry audit(payloads), in one transaction. With an
+    Idempotency-Key, this `request` is carried out once."""
     if key is not None and not _KEY.match(key):
         raise HTTPException(status_code=400, detail='invalid Idempotency-Key')
     try:
         # Checked before anybody waits for them, so a refused entry writes nothing at all.
-        text = rf_core._canonical_json(request)
-        appends = [rf_core.checked_entry('audit.api', {'principal': principal['id'], **audit}),
-                   *(rf_core.checked_entry(entry.entry_type, entry.payload) for entry in entries)]
+        text = rf_core._canonical_json(request).encode('utf-8')
+        sealed = [None if entry.private is None else rf_private.seal(entry.private) for entry in entries]
+        payloads = [entry.payload if part is None else rf_private.payload_with(entry.payload, part)
+                    for entry, part in zip(entries, sealed, strict=True)]
+        record = rf_core.checked_entry('audit.api', {'principal': principal['id'], **audit(payloads)})
+        appends = [rf_core.checked_entry(entry.entry_type, payload)
+                   for entry, payload in zip(entries, payloads, strict=True)]
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    private = sum(part is not None for part in sealed)
 
     def write(conn: sqlite3.Connection) -> dict[str, Any]:
-        ids = [append(conn)['id'] for append in appends]
-        return {'first': ids[1], 'last': ids[-1]}
+        first = record(conn)['id'] + 1
+        for entry_id, (entry, part, append) in enumerate(zip(entries, sealed, appends, strict=True), first):
+            append(conn)
+            if part is not None:
+                rf_private.keep(conn, entry_id, part, entry.subject, entry.erase_after_days)
+        return {'first': first, 'last': first + len(entries) - 1, **({'private': private} if private else {})}
+
+    def request_hash(conn: sqlite3.Connection, which: dict[str, Any]) -> str | None:
+        """Of a request with private parts, only a digest under their salts is remembered: when
+        one of them is erased, it goes too, and nobody can test a guess against this either."""
+        if not private:
+            return hashlib.sha256(text).hexdigest()
+        salts = rf_private.salts(conn, which.get('first', 1), which.get('last', 0))
+        if len(salts) < which.get('private', 0) * rf_private.SALT_BYTES:
+            return None
+        return hmac.new(salts, text, 'sha256').hexdigest()
 
     if key is None:
         return JSONResponse(await _write(lambda conn: answer(conn, write(conn))), 201)
     try:
         result, replayed = await _write(lambda conn: rf_auth.idempotent(
-            conn, principal['id'], key, _sha(text), write, answer))
+            conn, principal['id'], key, request_hash, write, answer))
     except rf_auth.IdempotencyConflict:
         raise HTTPException(status_code=409,
                             detail='idempotency key reused with a different request') from None
@@ -403,13 +475,6 @@ def _several(conn: sqlite3.Connection, which: dict[str, Any]) -> dict[str, Any]:
             'entries': [{'id': row[0], 'ts': row[1], 'entry_hash': row[2]} for row in rows]}
 
 
-def _digest(value: Any) -> str:
-    try:
-        return _sha(rf_core._canonical_json(value))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
 def _writing(model: Any, description: str) -> dict[str, Any]:
     told = answers(201, model, description, e400='Not an entry that a ledger can hold. Nothing was written.',
                    e409='This Idempotency-Key came with a different request before.')
@@ -424,18 +489,23 @@ async def entries_create(body: EntryBody, principal: dict = Depends(require('ent
                          idempotency_key: str | None = Header(default=None)):
     """Append an entry, and before it an `audit.api` entry that says who did. With an
     `Idempotency-Key`, a request that is sent again writes nothing and gets the same answer."""
-    audit = {'action': 'entries.append', 'entry_type': body.entry_type, 'payload_sha256': _digest(body.payload)}
-    return await _append(principal, audit, [body], _one,
-                         {'entry_type': body.entry_type, 'payload': body.payload}, idempotency_key)
+    def audit(payloads: list[dict[str, Any]]) -> dict[str, Any]:
+        return {'action': 'entries.append', 'entry_type': body.entry_type, 'payload_sha256': _digest(payloads[0])}
+
+    return await _append(principal, audit, [body], _as_sent(body), _one, idempotency_key)
 
 
 @router.post('/entries/batch', **_writing(models.NewBatch, 'The new entries. They are on the disk.'))
 async def entries_create_batch(body: BatchBody, principal: dict = Depends(require('entries:write')),
                                idempotency_key: str | None = Header(default=None)):
     """Append up to 1000 entries one after another in one transaction: all of them or none."""
-    request = [{'entry_type': entry.entry_type, 'payload': entry.payload} for entry in body.entries]
-    audit = {'action': 'entries.append_batch', 'entries': len(request), 'request_sha256': _digest(request)}
-    return await _append(principal, audit, body.entries, _several, request, idempotency_key)
+    def audit(payloads: list[dict[str, Any]]) -> dict[str, Any]:
+        entries = [{'entry_type': entry.entry_type, 'payload': payload}
+                   for entry, payload in zip(body.entries, payloads, strict=True)]
+        return {'action': 'entries.append_batch', 'entries': len(entries), 'request_sha256': _digest(entries)}
+
+    return await _append(principal, audit, body.entries, [_as_sent(entry) for entry in body.entries], _several,
+                         idempotency_key)
 
 
 def _entry(entry_id: int) -> dict[str, Any]:
@@ -449,6 +519,49 @@ def _entry(entry_id: int) -> dict[str, Any]:
 async def entry_get(entry_id: int = PathParam(ge=1), principal: dict = Depends(require('ledger:read'))):
     """One entry, as it is stored."""
     return JSONResponse(await READS.run(_entry, entry_id))
+
+
+def _reading_private(find: Callable[..., Any], *args: Any) -> Any:
+    try:
+        return find(rf_core.reading_connection(), *args)
+    except rf_private.NoPrivatePart as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except rf_private.DamagedPrivatePart as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.get('/entries/{entry_id}/private', **answers(
+    200, models.Disclosure, 'The private part.',
+    e404='There is no such entry, it has no private part, or that is erased. detail says which.'))
+async def entry_private(entry_id: int = PathParam(ge=1), principal: dict = Depends(require('private:read'))):
+    """The private part of an entry (rf.disclosure.v1). With a receipt it proves to anybody what
+    the entry said. That you read it is an entry in the ledger before you get it."""
+    found = await READS.run(_reading_private, rf_private.disclosure, min(entry_id, MAX_ID))
+    await _audit(principal, 'private.read', {'entries': [entry_id]})
+    return JSONResponse(found, headers=NOT_KEPT)
+
+
+@router.post('/private/search', **answers(200, models.DisclosurePage, 'A page, in the order of the ledger.'))
+async def private_search(body: SubjectBody, principal: dict = Depends(require('private:read'))):
+    """The private parts about one subject. What you find is an entry in the ledger before you get
+    it. A page has fewer than `limit` when it would pass 4 MiB."""
+    found, after = await PAGES.run(_reading_private, rf_private.about, body.subject, body.after_id, body.limit,
+                                   PAGE_BYTES)
+    if found:
+        await _audit(principal, 'private.search', {'entries': [item['entry_id'] for item in found]})
+    return JSONResponse({'disclosures': found, 'next_after_id': after}, headers=NOT_KEPT)
+
+
+@router.post('/private/erase', **answers(200, models.Erased, 'They are gone, if they were there.'))
+async def private_erase(body: EraseBody, principal: dict = Depends(require('private:erase'))):
+    """Erase private parts for good, with their salts: by entry, by subject, or all that are due.
+    The entries stay, and verify as before. What was erased is an entry in the ledger. You can
+    send this again without harm; at most 10,000 go at a time, and `more` says that others wait."""
+    done = await _write(lambda conn: rf_private.erase(
+        conn, principal['id'], entry_ids=body.entry_ids, subject=body.subject, due=body.due is True,
+        reference=body.reference))
+    # Also if there was nothing to erase: perhaps an earlier call could not empty the log.
+    return {**done, 'overwritten': await asyncio.wrap_future(WRITER.empty_log())}
 
 
 @router.get('/entries/{entry_id}/receipt', **answers(
@@ -587,6 +700,9 @@ def _state() -> list[tuple[str, str, str, float | int]]:
                  _seconds(newest.get('created_at')))]
     except (ValueError, OSError):
         LOG.warning('the anchor log cannot be read')
+    kept, due = rf_private.count(rf_core.reading_connection())
+    now += [('rightsframes_private_parts', 'gauge', 'Private parts of entries that are kept.', kept),
+            ('rightsframes_private_parts_due', 'gauge', 'Those that should have been erased by now.', due)]
     result = CHECKER.current(60.0, 0.0)
     if result is not None:
         now += [('rightsframes_ledger_ok', 'gauge', '1 if the last full check found every entry intact.',

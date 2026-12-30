@@ -35,7 +35,7 @@ else:
 
 SCOPES = frozenset({
     'entries:write', 'ledger:read', 'anchor:create', 'evidence:export', 'admin:principals',
-    'metrics:read',
+    'metrics:read', 'private:read', 'private:erase',
 })
 TOKEN_PREFIX = 'rfp1'
 MAX_TOKEN_DAYS = 3650
@@ -408,7 +408,8 @@ def _forget_old_keys(conn: sqlite3.Connection) -> None:
                  'WHERE created_at < ? LIMIT 100)', (_from_now(dt.timedelta(days=-IDEMPOTENCY_DAYS)),))
 
 
-def idempotent(conn: sqlite3.Connection, principal_id: str, key: str, request_hash: str,
+def idempotent(conn: sqlite3.Connection, principal_id: str, key: str,
+               request_hash: Callable[[sqlite3.Connection, dict[str, Any]], str | None],
                action: Callable[[sqlite3.Connection], dict[str, Any]],
                response: Callable[[sqlite3.Connection, dict[str, Any]], dict[str, Any]],
                ) -> tuple[dict[str, Any], bool]:
@@ -419,15 +420,20 @@ def idempotent(conn: sqlite3.Connection, principal_id: str, key: str, request_ha
     not the entries themselves, and response(conn, which) makes the answer from it, the first
     time as every other time. Entries and record commit together, so a crash at any point leaves
     either all of them or none: a retry after a crash can never append a second copy.
+
+    request_hash(conn, which) tells this request from another one with the same key. It returns
+    None if that cannot be told any more, because a private part was erased since: then the
+    request counts as the same, so that nothing is written twice.
     """
     row = conn.execute(
         'SELECT request_hash, response FROM idempotency WHERE principal_id = ? AND key = ?',
         (principal_id, key),
     ).fetchone()
     if row is not None:
-        if not hmac.compare_digest(row[0], request_hash):
-            raise IdempotencyConflict()
         which = json.loads(row[1])
+        same = request_hash(conn, which)
+        if same is not None and not hmac.compare_digest(row[0], same):
+            raise IdempotencyConflict()
         # Releases before 0.9.0 stored the answer itself.
         return (which if 'entry_hash' in which else response(conn, which)), True
     _forget_old_keys(conn)
@@ -435,6 +441,6 @@ def idempotent(conn: sqlite3.Connection, principal_id: str, key: str, request_ha
     conn.execute(
         'INSERT INTO idempotency (principal_id, key, request_hash, response, created_at) '
         'VALUES (?, ?, ?, ?, ?)',
-        (principal_id, key, request_hash, json.dumps(which, sort_keys=True), rf_core._utc_now()),
+        (principal_id, key, request_hash(conn, which), json.dumps(which, sort_keys=True), rf_core._utc_now()),
     )
     return response(conn, which), False

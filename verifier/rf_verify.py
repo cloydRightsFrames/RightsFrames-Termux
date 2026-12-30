@@ -68,6 +68,13 @@ is the ledger signed by an earlier one with entries appended, shown with an RFC 
 consistency path and no ledger entry. A holder of a pin for the earlier anchor learns
 that nothing it covered was edited, removed or reordered, and gets the next pin.
 
+--disclosure FILE (repeatable), with a bundle or a receipt, checks an rf.disclosure.v1
+document: the private part of one entry, which the ledger holds only as a salted digest
+(private_sha256 in the payload). It fails unless the document is exactly what that entry
+committed to and the entry is covered by what the caller holds (the newest pin or witnessed
+checkpoint, else the newest anchor). The operator can delete a private part and its salt;
+the ledger stays whole, and the digest then says nothing about what it stood for.
+
 Size: the ledger and the anchors of a bundle are read as streams, twice: once to compare
 each file with the manifest, once to check what it says. The memory this takes stays the
 same however long the ledger is.
@@ -204,6 +211,15 @@ KIT_REPLACEMENT_MIN = _dt.timedelta(days=14)
 KIT_REPLACEMENT_MAX = _dt.timedelta(days=366)
 # How far this computer's clock may lag the node's when a replacement takes effect.
 KIT_REPLACEMENT_CLOCK_SKEW = _dt.timedelta(hours=1)
+DISCLOSURE_SCHEMA = 'rf.disclosure.v1'
+DISCLOSURE_KEYS = frozenset({'schema', 'entry_id', 'entry_hash', 'salt', 'content'})
+DISCLOSURE_HEX = {'entry_hash': 32, 'salt': 64}  # their sizes in bytes
+# Where the payload of an entry holds the digest of its private part, and what goes into that
+# digest before the salt and the content.
+PRIVATE_FIELD = 'private_sha256'
+PRIVATE_CONTEXT = b'rf.private.v1\x00'
+MAX_DISCLOSURE_BYTES = 2 * 1024 * 1024
+MAX_DISCLOSURES = 10_000
 EMPTY_MERKLE_ROOT = hashlib.sha256(b'').hexdigest()
 MAX_PATH_LENGTH = 64
 
@@ -594,8 +610,9 @@ def _verify_manifest(bundle: _Bundle) -> dict[str, Any]:
     return manifest
 
 
-def _check_entry(entry: dict[str, Any], index: int) -> None:
-    """Check one entry's format and that entry_hash is the hash of its content at `index`."""
+def _check_entry(entry: dict[str, Any], index: int) -> dict[str, Any]:
+    """Check one entry's format and that entry_hash is the hash of its content at `index`.
+    Returns its payload."""
     ts, entry_type, payload = entry['ts'], entry['entry_type'], entry['payload']
     prev_hash, entry_hash = entry['prev_hash'], entry['entry_hash']
     if not isinstance(ts, str) or not _TS.match(ts):
@@ -629,12 +646,56 @@ def _check_entry(entry: dict[str, Any], index: int) -> None:
     expected = sha256_hex(f'{index}|{prev_hash}|{ts}|{entry_type}|{payload}'.encode('utf-8'))
     if not hmac.compare_digest(expected, entry_hash):
         _fail(f'hash mismatch at {index}')
+    return parsed
 
 
-def _verify_ledger(entries: Iterable[dict[str, Any]],
-                   counts: set[int]) -> tuple[int, dict[int, tuple[str, str]], str]:
-    """Check every entry and the hash chain. Returns how many entries there are, the ledger
-    head and the Merkle root after each number of entries in `counts`, and the ledger head."""
+def _read_disclosures(paths: Sequence[str]) -> dict[int, list[dict[str, Any]]]:
+    """The disclosures in these files, by the number of their entry. They are not checked against
+    that entry yet: _check_disclosures does that."""
+    if len(paths) > MAX_DISCLOSURES:
+        _fail(f'more than {MAX_DISCLOSURES} disclosures')
+    found: dict[int, list[dict[str, Any]]] = {}
+    for path in paths:
+        what = f'disclosure {path}'
+        document = _read_document(path, what, MAX_DISCLOSURE_BYTES)
+        if not isinstance(document, dict) or set(document) != DISCLOSURE_KEYS:
+            _fail(f'{what} has unexpected fields')
+        if document['schema'] != DISCLOSURE_SCHEMA:
+            _fail(f'{what}: unsupported schema {document["schema"]!r}')
+        if not _is_int(document['entry_id']) or document['entry_id'] < 1:
+            _fail(f'{what} has an invalid entry_id')
+        for name, size in DISCLOSURE_HEX.items():
+            if not isinstance(document[name], str) or not re.fullmatch(f'[0-9a-f]{{{2 * size}}}', document[name]):
+                _fail(f'{what} has a malformed {name}')
+        if not isinstance(document['content'], str):
+            _fail(f'{what}: content is not a string')
+        try:
+            content = document['content'].encode('utf-8')
+        except UnicodeEncodeError:
+            _fail(f'{what}: content is not encodable')
+        digest = sha256_hex(PRIVATE_CONTEXT + bytes.fromhex(document['salt']) + content)
+        found.setdefault(document['entry_id'], []).append(
+            {'what': what, 'entry_hash': document['entry_hash'], 'digest': digest})
+    return found
+
+
+def _check_disclosures(disclosures: Iterable[dict[str, Any]], entry: dict[str, Any], payload: dict[str, Any]) -> None:
+    """Check that each of these disclosures is what `entry`, whose payload is `payload`, committed to."""
+    for disclosure in disclosures:
+        if disclosure['entry_hash'] != entry['entry_hash']:
+            _fail(f'{disclosure["what"]} is for another entry {entry["id"]} (entry_hash differs)')
+        committed = payload.get(PRIVATE_FIELD)
+        if not isinstance(committed, str) or not _HEX64.match(committed):
+            _fail(f'{disclosure["what"]}: entry {entry["id"]} has no private part')
+        if not hmac.compare_digest(committed, disclosure['digest']):
+            _fail(f'{disclosure["what"]} is not what entry {entry["id"]} committed to')
+
+
+def _verify_ledger(entries: Iterable[dict[str, Any]], counts: set[int],
+                   disclosures: dict[int, list[dict[str, Any]]]) -> tuple[int, dict[int, tuple[str, str]], str]:
+    """Check every entry, the hash chain and the disclosures. Returns how many entries there are,
+    the ledger head and the Merkle root after each number of entries in `counts`, and the ledger
+    head."""
     tree, last = _Tree(), max(counts, default=0)
     states = {0: (ZERO_HASH, tree.root())}
     total, previous = 0, ZERO_HASH
@@ -649,7 +710,9 @@ def _verify_ledger(entries: Iterable[dict[str, Any]],
             _fail(f'malformed hash at {index}')
         if prev_hash != previous:
             _fail(f'previous hash mismatch at {index}')
-        _check_entry(entry, index)
+        payload = _check_entry(entry, index)
+        if index in disclosures:
+            _check_disclosures(disclosures[index], entry, payload)
         total, previous = index, entry['entry_hash']
         if index <= last:
             tree.add(previous)
@@ -1360,13 +1423,14 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
                   pin_slh_key_id: str | None = None,
                   require_slh: bool = False,
                   witness_pq_only: bool = False,
-                  max_member_bytes: int | None = None) -> dict[str, Any]:
+                  max_member_bytes: int | None = None,
+                  disclosures: Sequence[str] = ()) -> dict[str, Any]:
     """Check a bundle and say what it proves, or raise VerificationError.
 
     `path` names the bundle, or is a file opened for reading bytes. The ledger and the anchors
     are read as streams: the memory this takes does not grow with the ledger, and by some 200
     bytes per anchor. `max_member_bytes` is the largest ledger.jsonl or anchors.jsonl to read
-    (default MAX_MEMBER_BYTES).
+    (default MAX_MEMBER_BYTES). `disclosures` names rf.disclosure.v1 files.
     """
     # What the caller asked for, before any reading: a large bundle takes minutes.
     keys = parse_witness_keys(witnesses) if witnesses else []
@@ -1386,6 +1450,7 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
     if require_full_pin and not pin_anchors:
         _fail('--require-full-pin needs at least one --pin-anchor')
     current = int(time.time()) if now is None else now
+    disclosed = _read_disclosures(disclosures)
 
     with contextlib.nullcontext(path) if hasattr(path, 'read') else _zip(open, path, 'rb') as handle:
         bundle = _Bundle(handle, MAX_MEMBER_BYTES if max_member_bytes is None else max_member_bytes)
@@ -1401,7 +1466,7 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
             _fail('--witness given, but the bundle carries no witnessed checkpoint (rf.evidence.v3); '
                   'pass --checkpoint FILE')
         states_at, first_rotation = _survey_anchors(bundle.objects('anchors.jsonl', 'anchors'))
-        total, states, head = _verify_ledger(bundle.objects('ledger.jsonl', 'ledger'), states_at)
+        total, states, head = _verify_ledger(bundle.objects('ledger.jsonl', 'ledger'), states_at, disclosed)
         stats = _verify_anchors(bundle.objects('anchors.jsonl', 'anchors'), first_rotation, states,
                                 total, public_key, key_id, pq, slh,
                                 now=_dt.datetime.fromtimestamp(current, _dt.timezone.utc))
@@ -1484,7 +1549,16 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
     if keys:
         trust = 'witnessed'
 
-    unanchored = total - (counts[-1] if counts else 0)
+    anchored = counts[-1] if counts else 0
+    unanchored = total - anchored
+    # A disclosure is asked about for that one entry: what the caller holds has to reach it.
+    held = max(pinned_through, witnessed_through if keys else 0) if pin_anchors or keys else anchored
+    for entry_id in sorted(disclosed):
+        if entry_id > total:
+            _fail(f'{disclosed[entry_id][0]["what"]}: the bundle has no entry {entry_id}')
+        if entry_id > held:
+            _fail(f'{disclosed[entry_id][0]["what"]}: entry {entry_id} is not covered by '
+                  + ('what you pinned' if pin_anchors or keys else 'any anchor') + f' (entries 1..{held})')
     warnings: list[str] = []
     if trust == 'witnessed':
         if total - witnessed_through:
@@ -1549,6 +1623,8 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
             report['checkpoint_log_key'] = checked['log_vkey']
         if checked['untrusted_cosigners']:
             report['checkpoint_unchecked_cosigners'] = checked['untrusted_cosigners']
+    if disclosed:
+        report['disclosed_entries'] = sorted(disclosed)
     if keys:
         report['witness_quorum'] = quorum
         report['witness_cosigners'] = [{'name': item['name'], 'cosigned_at': _utc(item['timestamp']),
@@ -1587,14 +1663,15 @@ def _document_keys(document: dict[str, Any], anchor: dict[str, Any],
     return ed, pq, slh
 
 
-def _read_document(path: str, what: str) -> Any:
-    """Read one size-limited, strictly parsed JSON document (a receipt or a consistency proof)."""
+def _read_document(path: str, what: str, limit: int = MAX_RECEIPT_BYTES) -> Any:
+    """Read one size-limited, strictly parsed JSON document (a receipt, a consistency proof or
+    a disclosure)."""
     try:
         with open(path, 'rb') as handle:
-            raw = handle.read(MAX_RECEIPT_BYTES + 1)
+            raw = handle.read(limit + 1)
     except OSError as exc:
         _fail(f'cannot read {what}: {exc}')
-    if len(raw) > MAX_RECEIPT_BYTES:
+    if len(raw) > limit:
         _fail(f'{what} exceeds size limit')
     try:
         text = raw.decode('utf-8')
@@ -1607,7 +1684,8 @@ def verify_receipt(path: str, pin_key_id: str | None = None,
                    pin_anchors: Sequence[tuple[int, str]] = (),
                    pin_pq_key_id: str | None = None,
                    pin_slh_key_id: str | None = None,
-                   require_slh: bool = False) -> dict[str, Any]:
+                   require_slh: bool = False,
+                   disclosures: Sequence[str] = ()) -> dict[str, Any]:
     """Verify an rf.receipt.v1 single-entry inclusion receipt offline.
 
     Proves that one entry, exactly as shown, is entry `id` of the ledger whose first
@@ -1616,8 +1694,10 @@ def verify_receipt(path: str, pin_key_id: str | None = None,
     receipt is anchor_pinned only when a --pin-anchor names its anchor's seq and hash. A
     receipt carries the keys that signed its anchor (for a v6 anchor, its SLH-DSA key in
     slh_signing_key_pem too); to connect them to a pin of an earlier key period, verify
-    the bundle or a consistency proof across the rotation.
+    the bundle or a consistency proof across the rotation. `disclosures` names rf.disclosure.v1
+    files, all for the entry of the receipt.
     """
+    disclosed = _read_disclosures(disclosures)
     receipt = _read_document(path, 'receipt')
     if not isinstance(receipt, dict) or not RECEIPT_KEYS <= set(receipt) <= RECEIPT_KEYS | {SLH_KEY_FIELD}:
         _fail('receipt has unexpected fields')
@@ -1638,7 +1718,10 @@ def verify_receipt(path: str, pin_key_id: str | None = None,
         _fail('receipt entry has an invalid id')
     if set(entry) != LEDGER_KEYS:
         _fail('receipt entry has unexpected fields')
-    _check_entry(entry, entry_id)
+    payload = _check_entry(entry, entry_id)
+    for other in sorted(set(disclosed) - {entry_id}):
+        _fail(f'{disclosed[other][0]["what"]} is for entry {other}, the receipt for entry {entry_id}')
+    _check_disclosures(disclosed.get(entry_id, ()), entry, payload)
 
     seq = anchor.get('seq')
     _check_anchor(anchor, seq if _is_int(seq) else 0, public_key, key_id, pq, where='receipt', slh=slh)
@@ -1697,6 +1780,8 @@ def verify_receipt(path: str, pin_key_id: str | None = None,
               'post_quantum': 'hybrid', 'signature_suite': _suite_label(anchor), 'warnings': warnings}
     if slh is not None:
         report['slh_key_id'] = slh[1]
+    if disclosed:
+        report['disclosed_entries'] = sorted(disclosed)
     if replacement is not None:
         report['kit_replacement'] = {key: replacement[key] for key in ('replaced_at', 'replaces',
                                                                          'effective_at')}
@@ -1938,6 +2023,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help='verify an rf.receipt.v1 single-entry inclusion receipt')
     parser.add_argument('--consistency', action='store_true',
                         help='verify an rf.consistency.v1 append-only proof between two anchors')
+    parser.add_argument('--disclosure', action='append', default=[], metavar='FILE',
+                        help='an rf.disclosure.v1 document: fail unless it is the private part that its '
+                             'entry, in the bundle or receipt, committed to; repeatable')
     parser.add_argument('--pin-key-id')
     parser.add_argument('--pin-anchor', action='append', default=[], type=_parse_pin,
                         metavar='SEQ:HASH')
@@ -1980,6 +2068,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                            or args.witness_quorum is not None or args.witness_max_age is not None)
         if (args.receipt or args.consistency) and witness_options:
             raise VerificationError('the witness options apply to bundles only')
+        if args.consistency and args.disclosure:
+            raise VerificationError('--disclosure applies to bundles and receipts only')
         checkpoint = None
         if args.checkpoint:
             with open(args.checkpoint, 'rb') as handle:
@@ -1997,7 +2087,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             report = verify_receipt(args.bundle, args.pin_key_id, args.pin_anchor,
                                     pin_pq_key_id=args.pin_pq_key_id,
                                     pin_slh_key_id=args.pin_slh_key_id,
-                                    require_slh=args.require_slh_dsa)
+                                    require_slh=args.require_slh_dsa,
+                                    disclosures=args.disclosure)
         else:
             report = verify_bundle(args.bundle, args.pin_key_id, args.pin_anchor, args.min_anchors,
                                    pin_pq_key_id=args.pin_pq_key_id, require_pq=args.require_pq,
@@ -2008,7 +2099,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                    pin_slh_key_id=args.pin_slh_key_id,
                                    require_slh=args.require_slh_dsa,
                                    witness_pq_only=args.witness_pq_only,
-                                   max_member_bytes=args.max_member_gib and args.max_member_gib * 1024 ** 3)
+                                   max_member_bytes=args.max_member_gib and args.max_member_gib * 1024 ** 3,
+                                   disclosures=args.disclosure)
         code = 0 if report['trust_level'] in ('anchor_pinned', 'witnessed') else 10
     except VerificationError as exc:
         report, code = {'status': 'FAILED', 'error': str(exc)}, 1
