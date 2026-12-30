@@ -3,10 +3,10 @@
 #
 # 1. The checks. It stops, with nothing tagged, unless no tracked file is edited, main is checked
 #    out and equal to origin/main, docs/releases/v0.8.0.md and a "## v0.8.0" in CHANGELOG.md are
-#    there, and every GitHub check on the commit has finished without failing; it waits for those
-#    that have not finished. Two exceptions, which it names: the tests on a Mac, when GitHub was
-#    asked for one in vain (macos.yml goes on asking), and a job that GitHub stopped at its time
-#    limit, which gets one more try.
+#    there, core/rf_version.py says 0.8.0, and every GitHub check on the commit has finished without
+#    failing; it waits for those that have not finished. Two exceptions, which it names: the tests on
+#    a Mac, when GitHub was asked for one in vain (macos.yml goes on asking), and a job that GitHub
+#    stopped at its time limit, which gets one more try.
 # 2. The tag, annotated, on that commit, and signed when git has a signing key configured
 #    (user.signingkey); if signing then fails, nothing is tagged. It is all this script pushes.
 #    It starts .github/workflows/provenance-gate.yml, which builds, reproduces, attests and
@@ -147,6 +147,7 @@ $EDITED"
   [ "$SHA" = "$(git rev-parse origin/main)" ] || die 'main differs from origin/main; pull (or push through a pull request) first'
   [ -s "docs/releases/$V.md" ] || die "docs/releases/$V.md, the text of the release, is missing"
   grep -q "^## $V\$" CHANGELOG.md || die "CHANGELOG.md has no \"## $V\""
+  grep -qx "VERSION = '${V#v}'" core/rf_version.py || die "core/rf_version.py, which a running node shows, has another version"
   # An earlier try may have made the tag and not have got it to GitHub.
   LOCAL="$(git rev-parse --quiet --verify "refs/tags/$V^{commit}" || true)"
   if [ -n "$LOCAL" ]; then

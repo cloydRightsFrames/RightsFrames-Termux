@@ -167,7 +167,8 @@ after. That directory needs room for the bundle, which is about as large as `led
   at most. `checking` means that the first one after the start is not over yet.
 - `/v1/metrics`: requests and their duration by route and status, refused tokens, entries, anchors, entries that no
   anchor covers, the time of the newest anchor, private parts that are overdue for erasing, the last check, sizes, free
-  disk, memory.
+  disk, memory, the release. With `core/operate.py` beside the server, also what it has published and backed up, its
+  last drill, and what is wrong since when.
 - `RF_LOG=json`: one JSON object a line, one line a request: time, request id, client, principal, method, route,
   status, milliseconds. Never a token, a payload or a query.
 

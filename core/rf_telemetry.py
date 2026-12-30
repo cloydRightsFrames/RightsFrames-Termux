@@ -16,6 +16,7 @@ import threading
 import time
 from bisect import bisect_left
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any
 
 from starlette.datastructures import Headers, MutableHeaders
@@ -61,7 +62,8 @@ class Metrics:
             self._counts[name] = self._counts.get(name, 0) + 1
 
     def text(self, now: Iterable[tuple[str, str, str, float | int]] = ()) -> str:
-        """Everything counted, and `now`: (name, type, help, value) of what is so at the moment."""
+        """Everything counted, and `now`: (name, type, help, value) of what is so at the moment. A name may
+        have labels; those that differ only in them follow each other."""
         with self._lock:
             requests = sorted(self._requests.items())
             seconds = [(route, list(buckets)) for route, buckets in sorted(self._seconds.items())]
@@ -81,8 +83,13 @@ class Metrics:
                       f'rightsframes_http_request_seconds_count{{route="{route}"}} {total}']
         for name, number in counts:
             lines += [f'# HELP {name} {COUNTED[name]}', f'# TYPE {name} counter', f'{name} {number}']
+        last = ''
         for name, kind, text, value in now:
-            lines += [f'# HELP {name} {text}', f'# TYPE {name} {kind}', f'{name} {value}']
+            family = name.partition('{')[0]
+            if family != last:
+                lines += [f'# HELP {family} {text}', f'# TYPE {family} {kind}']
+            lines.append(f'{name} {value}')
+            last = family
         return '\n'.join(lines) + '\n'
 
 
@@ -95,6 +102,57 @@ COUNTED = {
     TURNED_AWAY: 'Requests answered 503 because too much of the same work was under way.',
 }
 METRICS = Metrics()
+
+
+# --- the operator beside the API (core/operate.py) ---
+
+def operator_state(data: Path) -> dict[str, Any]:
+    """What it wrote down of its last round: {} if there was none."""
+    try:
+        state = json.loads((data / 'operator' / 'state.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) and state.get('schema') == 'rf.operator.v1' else {}
+
+
+def timestamp(text: Any) -> float:
+    try:
+        return dt.datetime.fromisoformat(str(text).replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _labelled(name: str, label: str, value: str) -> str:
+    value = value.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+    return f'{name}{{{label}="{value}"}}'
+
+
+def operator_metrics(data: Path) -> list[tuple[str, str, str, float | int]]:
+    """What /v1/metrics says of the operator: nothing where none runs."""
+    state = operator_state(data)
+    if not state:
+        return []
+    problems = state.get('problems') or {}
+    now: list[tuple[str, str, str, float | int]] = [
+        ('rightsframes_operator_looked_timestamp_seconds', 'gauge', 'When the operator last looked after the node.',
+         max(timestamp(state.get('looked_at')), timestamp(state.get('working_since')))),
+        ('rightsframes_operator_problems', 'gauge', 'What is wrong at the moment: how many things.', len(problems))]
+    now += [(_labelled('rightsframes_operator_problem_since_timestamp_seconds', 'problem', what), 'gauge',
+             'Since when this is wrong. python -m core.operate status says more.', timestamp(item.get('since')))
+            for what, item in sorted(problems.items())]
+    if published := state.get('published'):
+        now += [('rightsframes_published_anchor', 'gauge', 'The newest anchor that is published.', published['anchor']),
+                ('rightsframes_published_timestamp_seconds', 'gauge', 'When it was published.', timestamp(published['at']))]
+    held = sorted((state.get('backed_up') or {}).items())
+    now += [(_labelled('rightsframes_backup_anchor', 'target', target), 'gauge',
+             'The newest anchor that a proven backup there holds.', item['anchor']) for target, item in held]
+    now += [(_labelled('rightsframes_backup_timestamp_seconds', 'target', target), 'gauge',
+             'When that backup was proven.', timestamp(item['at'])) for target, item in held]
+    if (drilled := state.get('drilled') or {}).get('at'):
+        now += [('rightsframes_drill_timestamp_seconds', 'gauge', 'When the backups were last restored for practice.',
+                 timestamp(drilled['at'])),
+                ('rightsframes_drill_ok', 'gauge', '1 if that worked.', int(bool(drilled.get('ok'))))]
+    return now
 
 
 def request_id(headers: Headers) -> str:

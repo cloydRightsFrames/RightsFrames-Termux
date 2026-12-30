@@ -106,6 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f'ERROR: there is no ledger at {rf_core.DB_PATH}', file=sys.stderr)
         return 1
     try:
+        rf_core.init_db()  # a ledger of an older release has no place for private parts yet
         if args.cmd == 'disclose':
             return _disclose(rf_core, rf_private, args.entry, args.output)
         if args.cmd == 'erase':

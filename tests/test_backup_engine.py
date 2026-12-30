@@ -207,7 +207,7 @@ def ledger(here, monkeypatch):
 def run(settings: rf_backup.Settings, command, *args) -> tuple[int, str]:
     said: list[str] = []
     code = command(settings, *args, lambda *line: said.append(' '.join(line)))
-    return code, '\n'.join(said)
+    return getattr(code, 'code', code), '\n'.join(said)
 
 
 def rows(path: Path) -> list[tuple]:

@@ -320,7 +320,8 @@ async def create_entry(
 
 
 @app.post('/anchor', deprecated=True, **_models.answers(
-    201, _models.Anchor, 'The new anchor.', e409='The record is not sound, so that nothing is signed.', **_ONE_KEY))
+    201, _models.Anchor, 'The new anchor.', e409='The record is not sound, so that nothing is signed, or this '
+                                                 'server does not sign (RF_SIGNING=off).', **_ONE_KEY))
 async def anchor(
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None),

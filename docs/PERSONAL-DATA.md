@@ -108,6 +108,7 @@ asks to put erased data in them beyond use until they are overwritten on a sched
 1. Put into `payload`, `entry_type` and `reference` nothing about a person that may have to go one day. Give
    principals the names of roles or programs: who wrote an entry is in the ledger for good.
 2. Give every private part a `subject`, and `erase_after_days` when you know how long you need it.
-3. Run `erase --due` every day. The gauge `rightsframes_private_parts_due` in `/v1/metrics` must not stay above 0.
+3. Have what is due erased every day. `rf-daily` on a phone and `core/operate.py` on a server do it; elsewhere, run
+   `erase --due` from a daily job. The gauge `rightsframes_private_parts_due` in `/v1/metrics` must not stay above 0.
 4. Keep your list of erasure requests outside the node, and repeat it after restoring an older backup.
 5. Decide how long backups live (`RF_BACKUP_MONTHS`, `RF_BACKUP_KEEP`), and say so to the people whose data it is.

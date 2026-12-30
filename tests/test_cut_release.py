@@ -99,6 +99,7 @@ class World:
         self.git('init', '-q', '-b', 'main')
         for name, text in {'CHANGELOG.md': f'# Changelog\n\n## {TAG}\n', f'docs/releases/{TAG}.md': 'What is new.\n',
                            'tools/verify_release_external.sh': BUYER,
+                           'core/rf_version.py': f"VERSION = '{TAG[1:]}'\n",
                            'scripts/cut_release.sh': (ROOT / 'scripts' / 'cut_release.sh').read_text(encoding='utf-8')}.items():
             (self.phone / name).parent.mkdir(parents=True, exist_ok=True)
             (self.phone / name).write_text(text, encoding='utf-8')
@@ -258,7 +259,8 @@ def test_what_is_not_ready_is_named(world):
     world.answers(commit=[None])
     world.stops('gh cannot read the repository')
     world.answers(commit=[{'sha': 'x'}])
-    for name, text in {f'docs/releases/{TAG}.md': '', 'CHANGELOG.md': '# Changelog\n\n## Unreleased\n'}.items():
+    for name, text in {f'docs/releases/{TAG}.md': '', 'CHANGELOG.md': '# Changelog\n\n## Unreleased\n',
+                       'core/rf_version.py': "VERSION = '0.0.1'\n"}.items():
         (world.phone / name).write_text(text)
         world.commit(f'without {name}')
         world.git('push', '-q', 'origin', 'main')

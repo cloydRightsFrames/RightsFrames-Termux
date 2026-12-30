@@ -24,7 +24,8 @@
 #    3  repairs the anchor log if a crash or power loss cut its last line short
 #       (the fragment is kept and the repair recorded in the ledger), then stops
 #       unless the ledger verifies against every pin
-#    4  runs rf-attest --record (a failing check is reported, not fatal)
+#    4  erases the private parts of entries whose time has come (docs/PERSONAL-DATA.md),
+#       then runs rf-attest --record (a failing check is reported, not fatal)
 #    5  appends an audit entry, signs a new anchor and pins it
 #    6  has rf-backup save the new anchor and prove the copy, if a backup target is
 #       set up; until then nothing about the anchor leaves the phone (see below)
@@ -586,6 +587,21 @@ check_ledger() {
   ok "ledger" "verifies against $PINS_LOCAL pin(s) (${trust:-unknown})"
 }
 
+# -------------------------------------------------------- 4 private parts ---
+erase_what_is_due() {
+  local out rc=0 erased
+  out="$(cd "$CODE_DIR" && "$PYTHON" tools/rf_private.py erase --due 2>&1)" || rc=$?
+  printf '%s\n' "$out" | sed 's/^/  private: /' >>"$LOG_FILE"
+  erased="$(printf '%s\n' "$out" | sed -n 's/^PRIVATE_PARTS_ERASED=\([0-9][0-9]*\)$/\1/p')"
+  if ((rc != 0 && rc != 3)); then
+    warn "private" "could not erase what is due: $(reason "$out")"
+    ATTENTION+=("private parts that are due were not erased")
+  elif ((${erased:-0} > 0)); then
+    ok "private" "$erased private part(s) erased: their time had come"
+  fi
+  ((rc != 3)) || note "private" "a program reads the ledger, so erased pages stay in its log until the next run"
+}
+
 # --------------------------------------------------------------- 4 attest ---
 run_attest() {
   local out rc=0 fails
@@ -1037,7 +1053,12 @@ do_run() {
   if [[ -n $SIGNED ]]; then
     take_over_anchor
   else
-    if [[ $MODE == run ]]; then run_attest; else note "attest" "left to the daily run"; fi
+    if [[ $MODE == run ]]; then
+      erase_what_is_due
+      run_attest
+    else
+      note "attest" "left to the daily run"
+    fi
     anchor_and_pin
   fi
   cose_roots

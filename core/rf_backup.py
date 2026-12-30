@@ -558,13 +558,14 @@ def is_remote(target: str) -> bool:
 
 def _rclone(*args: str, into: Path | None = None, limit: float = 3600, missing: bool = False) -> str:
     command = ['rclone', '--ask-password=false', '--contimeout=30s', '--retries=2', *args]
+    env = {name: value for name, value in os.environ.items() if name != 'RF_KEY_PASSPHRASE'}
     with contextlib.ExitStack() as opened:
         out: Any = subprocess.PIPE if into is None else opened.enter_context(into.open('wb'))
         try:
             done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.PIPE,  # nosec B603
-                                  timeout=limit, check=True)
+                                  env=env, timeout=limit, check=True)
         except FileNotFoundError:
-            raise Unreachable('rclone is not installed: pkg install rclone') from None
+            raise Unreachable('rclone is not installed' + (': pkg install rclone' if 'com.termux' in sys.prefix else '')) from None
         except subprocess.TimeoutExpired:
             raise Unreachable('rclone took too long') from None
         except subprocess.CalledProcessError as exc:
@@ -744,8 +745,14 @@ def _send(target: str, name: str, archive: Path, digest: str, work: Path) -> Non
         raise BadBackup('the copy read back differs from what was sent, and was deleted')
 
 
-def backup(settings: Settings, pins_path: Path | None, targets: Sequence[str], tell: Tell) -> int:
-    """Back up now and prove every copy: 0 done, 2 a target was out of reach, 4 needs attention."""
+class Outcome(NamedTuple):
+    code: int           # 0 done, 2 a target was out of reach, 4 needs attention
+    anchor: int         # the newest anchor in the backup
+    proven: list[str]   # the targets with a proven copy
+
+
+def backup(settings: Settings, pins_path: Path | None, targets: Sequence[str], tell: Tell) -> Outcome:
+    """Back up now and prove every copy."""
     passphrase, created = _passphrase(), dt.datetime.now(dt.timezone.utc)
     with _workspace(settings) as work:
         (work / 'copies').mkdir()
@@ -760,7 +767,7 @@ def backup(settings: Settings, pins_path: Path | None, targets: Sequence[str], t
         shutil.rmtree(work / 'proof')
         if report.behind > 0:
             raise BadBackup(f'the ledger ends at anchor #{report.anchors}, {report.behind} behind the public pins: '
-                            'this phone lost anchors, or the pins are not its own')
+                            'this node lost anchors, or the pins are not its own')
         tell('ok', 'archive', report.words(name, files, size))
         _tell_what_is_left_out(settings, taken, tell)
         if not report.pins:
@@ -782,13 +789,14 @@ def backup(settings: Settings, pins_path: Path | None, targets: Sequence[str], t
     if settings.own is not None:
         with contextlib.suppress(OSError), (settings.own / 'unreached').open('a', encoding='utf-8') as away:  # for catch-up
             away.writelines(f'{target}\n' for target in targets if outcome[target] == 'unreachable')
-    if 'proven' in outcome.values():
+    proven = [target for target in targets if outcome[target] == 'proven']
+    if proven:
         _append(settings, 'node.backup', {
             'schema': SCHEMA, 'rf_backup_version': settings.version, 'archive': name, 'archive_sha256': digest,
             'archive_bytes': size, 'files': files, 'left_out': len(taken.left_out), 'entries': report.entries,
             'ledger_head': report.head, 'anchors': report.anchors, 'pins_matched': report.pins,
             'keys_open': report.keys, 'targets': outcome}, tell, 'proven backup')
-    return code
+    return Outcome(code, report.anchors, proven)
 
 
 def _newest_here(settings: Settings) -> int:
@@ -845,7 +853,7 @@ def drill(settings: Settings, pins_path: Path | None, targets: Sequence[str], te
                 report = check(work / 'proof', passphrase, pins_path, work)
                 digest, size = sha256_of(archive), archive.stat().st_size
             if _hash_here(settings, report.entries) not in (None, report.head):
-                raise BadBackup(f'{found[-1]} holds another history than the ledger on this phone')
+                raise BadBackup(f'{found[-1]} holds another history than the ledger of this node')
             took = time.monotonic() - begun
             outcome[target] = {'result': 'restored', 'archive': found[-1], 'archive_sha256': digest,
                                'made_at': manifest['created_at'], 'entries': report.entries, 'anchors': report.anchors,
@@ -916,15 +924,31 @@ def restore(settings: Settings, source: str, pins_path: Path | None, tell: Tell,
     return 0
 
 
+def _is_new(data: Path) -> bool:
+    """Whether nothing is there to keep: no folder, or an empty one. A volume has lost+found, and
+    tmp is where a restore works."""
+    return not data.exists() or (data.is_dir() and {path.name for path in data.iterdir()} <= {'lost+found', 'tmp'})
+
+
+def _move_in(source: Path, data: Path) -> None:
+    data.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if data.exists():
+            data.rmdir()
+        os.rename(source, data)  # all of it at once
+    except OSError:  # a volume, which stays, or another file system
+        data.mkdir(mode=0o700, exist_ok=True)
+        # The ledger last: if this breaks off, there is no node here yet, and nothing starts as one.
+        for path in sorted(source.iterdir(), key=lambda path: (path.name == 'ledger.db', path.name)):
+            shutil.move(path, data / path.name)
+
+
 def _put_back(settings: Settings, root: Path, typed: bytes | None, tell: Tell) -> bool:
     """Move what was unpacked and proven to its place, over nothing that is there. Whether the
     node has its passphrase."""
     data, home, ready = settings.data, settings.home, typed is None
-    if data.is_dir() and not any(data.iterdir()):
-        data.rmdir()  # an empty folder holds nothing to keep
-    if not data.exists():
-        data.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(root / 'data', data)
+    if _is_new(data):
+        _move_in(root / 'data', data)
         tell('ok', 'data', f'restored to {data}')
         if typed is not None and home is not None and not (keep := home / 'secrets' / 'rf_key_passphrase').exists():
             _place(io.BytesIO(typed + b'\n'), keep)  # the node signs with it from now on

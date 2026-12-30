@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import datetime as dt
 import hashlib
 import hmac
 import importlib.util
@@ -37,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 if __package__:
     from . import rf_api_models as models
     from . import rf_auth, rf_checker, rf_consistency, rf_core, rf_private, rf_receipt, rf_telemetry, rf_writer
+    from .rf_version import VERSION
 else:
     import rf_api_models as models
     import rf_auth
@@ -47,6 +47,7 @@ else:
     import rf_receipt
     import rf_telemetry
     import rf_writer
+    from rf_version import VERSION
 
 LOG = logging.getLogger('rightsframes.core')
 METRICS = rf_telemetry.METRICS
@@ -395,11 +396,13 @@ async def anchors_list(after_seq: int = Query(0, ge=0), limit: int = Query(100, 
 
 
 @router.post('/anchors', **answers(201, models.Anchor, 'The new anchor.',
-                                   e409='The record is not sound, so that nothing is signed.'))
+                                   e409='The record is not sound, so that nothing is signed, or this '
+                                        'server does not sign (RF_SIGNING=off).'))
 async def anchors_create(principal: dict = Depends(require('anchor:create'))):
     """Check the whole record, then sign where it ends now."""
-    await _audit(principal, 'anchor.create', {})
     try:
+        rf_core.need_signing()
+        await _audit(principal, 'anchor.create', {})
         return JSONResponse(await ANCHORS.run(rf_core.create_anchor), 201)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -678,17 +681,11 @@ async def evidence_export(principal: dict = Depends(require('evidence:export')))
     })
 
 
-def _seconds(text: Any) -> float:
-    try:
-        return dt.datetime.fromisoformat(str(text).replace('Z', '+00:00')).timestamp()
-    except ValueError:
-        return 0.0
-
-
 def _state() -> list[tuple[str, str, str, float | int]]:
     """What /v1/metrics says of the record and of this process."""
     count, _ = _head()
     now: list[tuple[str, str, str, float | int]] = [
+        (f'rightsframes_build_info{{version="{VERSION}"}}', 'gauge', 'The release that runs here.', 1),
         ('rightsframes_ledger_entries', 'gauge', 'Entries in the ledger.', count)]
     try:
         log = rf_core._anchorlog.shown(rf_core.ANCHOR_PATH)
@@ -697,7 +694,7 @@ def _state() -> list[tuple[str, str, str, float | int]]:
                 ('rightsframes_unanchored_entries', 'gauge', 'Entries after the newest anchor.',
                  max(0, count - int(newest.get('ledger_count', 0)))),
                 ('rightsframes_newest_anchor_timestamp_seconds', 'gauge', 'When the newest anchor was signed.',
-                 _seconds(newest.get('created_at')))]
+                 rf_telemetry.timestamp(newest.get('created_at')))]
     except (ValueError, OSError):
         LOG.warning('the anchor log cannot be read')
     kept, due = rf_private.count(rf_core.reading_connection())
@@ -710,7 +707,7 @@ def _state() -> list[tuple[str, str, str, float | int]]:
                 ('rightsframes_anchors_ok', 'gauge', '1 if the last full check found every anchor intact.',
                  int(result.report['anchors']['ok'])),
                 ('rightsframes_check_timestamp_seconds', 'gauge', 'When the last full check began.',
-                 _seconds(result.at)),
+                 rf_telemetry.timestamp(result.at)),
                 ('rightsframes_check_duration_seconds', 'gauge', 'How long the last full check took.',
                  round(result.seconds, 3))]
     for name, text, path in (('rightsframes_database_bytes', 'Size of ledger.db.', rf_core.DB_PATH),
@@ -719,6 +716,7 @@ def _state() -> list[tuple[str, str, str, float | int]]:
             now.append((name, 'gauge', text, path.stat().st_size))
     now.append(('rightsframes_free_disk_bytes', 'gauge', 'Free space where the ledger is.',
                 shutil.disk_usage(rf_core.DATA_DIR).free))
+    now += rf_telemetry.operator_metrics(rf_core.DATA_DIR)
     if (memory := rf_telemetry.resident_bytes()) is not None:
         now.append(('process_resident_memory_bytes', 'gauge', 'Memory of this process.', memory))
     return now

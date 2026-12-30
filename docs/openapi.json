@@ -1126,7 +1126,7 @@
         }
        }
       },
-      "description": "The record is not sound, so that nothing is signed."
+      "description": "The record is not sound, so that nothing is signed, or this server does not sign (RF_SIGNING=off)."
      },
      "503": {
       "content": {
@@ -1466,7 +1466,7 @@
         }
        }
       },
-      "description": "The record is not sound, so that nothing is signed."
+      "description": "The record is not sound, so that nothing is signed, or this server does not sign (RF_SIGNING=off)."
      },
      "429": {
       "content": {

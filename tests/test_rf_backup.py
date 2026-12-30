@@ -718,7 +718,7 @@ def test_a_drill_finds_what_would_not_restore(phone):
         count = json.loads(entries(phone.data)[-2][3])['entries']
         conn.execute('UPDATE ledger_entries SET entry_hash = ? WHERE id = ?', ('0' * 64, count))
     proc = backup(phone, 'drill', RF_BACKUP_RECORD='0')
-    assert proc.returncode == 4 and 'holds another history than the ledger on this phone' in proc.out, proc.out
+    assert proc.returncode == 4 and 'holds another history than the ledger of this node' in proc.out, proc.out
     assert backup(phone, 'drill', str(phone.tmp / 'no-card' / 'x')).returncode == 2
     assert backup(phone, 'drill', 'one', 'two').returncode == 1
 

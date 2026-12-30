@@ -120,7 +120,11 @@ def _check_passphrase(raw: bytes) -> bytes:
 
 
 def read_passphrase_file(path: str | os.PathLike[str]) -> bytes:
-    """Read a passphrase file, refusing files that group or others can read or write."""
+    """Read a passphrase file, refusing files that group or others can read or write.
+
+    Kubernetes hands a secret to a process that is not root as a file of root that its group
+    may read. Nothing but the group stands between such a file and others, so that is allowed.
+    """
     file_path = Path(path)
     try:
         info = file_path.stat()
@@ -128,7 +132,8 @@ def read_passphrase_file(path: str | os.PathLike[str]) -> bytes:
         raise SealedKeyError(f'key passphrase file is not readable: {file_path}') from None
     if not stat.S_ISREG(info.st_mode):
         raise SealedKeyError(f'key passphrase file is not a regular file: {file_path}')
-    if os.name == 'posix' and info.st_mode & 0o077:
+    handed_over = os.name == 'posix' and info.st_uid == 0 != os.geteuid()
+    if os.name == 'posix' and info.st_mode & (0o037 if handed_over else 0o077):
         raise SealedKeyError(f'key passphrase file must not be accessible to group/others '
                              f'(chmod 600 {file_path})')
     raw = file_path.read_bytes()

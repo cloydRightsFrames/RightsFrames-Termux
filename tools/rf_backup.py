@@ -60,7 +60,7 @@ def main(argv: list[str]) -> int:
     try:
         settings = rf_backup.Settings.from_env()
         if command == 'backup':
-            return rf_backup.backup(settings, Path(rest[0]), rest[1:], tell)
+            return rf_backup.backup(settings, Path(rest[0]), rest[1:], tell).code
         if command == 'status':
             return rf_backup.status(settings, rest, tell)
         if command == 'drill':

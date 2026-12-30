@@ -10,6 +10,8 @@ Settings are environment variables, checked before anything starts:
                           Behind a proxy that is not named here, all clients look like one, and
                           the failures of one throttle all
   RF_MAX_CONNECTIONS      connections at a time (512); the next ones get 503
+  RF_SIGNING              off: never open a signing key. For a server beside an operator
+                          (core/operate.py), which alone has the passphrase and makes the anchors
   RF_LOG                  text: warnings and errors in words (the default). json: one JSON object
                           a line, one for each request among them
 
@@ -106,6 +108,8 @@ def configuration(env: Mapping[str, str]) -> uvicorn.Config:
         raise SettingError('RF_TLS_CERT_FILE and RF_TLS_KEY_FILE belong together')
     if clients and not certificate:
         raise SettingError('RF_TLS_CLIENT_CA_FILE needs RF_TLS_CERT_FILE and RF_TLS_KEY_FILE')
+    if env.get('RF_SIGNING', '').strip().lower() not in ('', 'on', 'off'):
+        raise SettingError('RF_SIGNING must be on or off')
     log = env.get('RF_LOG', '').strip().lower() or 'text'
     if log not in rf_telemetry.LOG_FORMS:
         raise SettingError(f'RF_LOG must be {" or ".join(rf_telemetry.LOG_FORMS)}')

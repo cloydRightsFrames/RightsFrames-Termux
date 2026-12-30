@@ -309,6 +309,28 @@ def test_a_tampered_ledger_stops_the_run_before_anchoring(phone):
     assert 'attention --content does not verify: verification against pins failed' in phone.notifications()
 
 
+def test_private_parts_whose_time_has_come_are_erased_by_the_daily_run(phone):
+    assert phone.run().returncode == 0
+    write = ("import sys; sys.path.insert(0, 'core'); import rf_core, rf_private\n"
+             "for name, days in (('Jane Roe', 1), ('John Doe', 30)):\n"
+             "    part = rf_private.seal({'who': name})\n"
+             "    with rf_core.write_transaction() as conn:\n"
+             "        made = rf_core.append_entry_in(conn, 'case.note', rf_private.payload_with({}, part))\n"
+             "        rf_private.keep(conn, made['id'], part, None, days)\n"
+             "    conn.close()\n")
+    phone.python({**phone.env, 'RF_DATA_DIR': str(phone.data)}, '-c', write)
+    with contextlib.closing(sqlite3.connect(phone.data / 'ledger.db')) as conn, conn:
+        conn.execute("UPDATE private_parts SET erase_after = '2026-01-01T00:00:00Z' WHERE content LIKE '%Roe%'")
+    proc = phone.run()
+    assert proc.returncode == 0 and '1 private part(s) erased: their time had come' in proc.out, proc.out
+    held = b''.join(path.read_bytes() for path in phone.data.glob('ledger.db*'))
+    assert b'Jane Roe' not in held and b'John Doe' in held
+    # The anchor of the day covers the entry that says so.
+    assert phone.anchors()[-1]['ledger_count'] > phone.entry_types().index('private.erased') + 1
+    proc = phone.run()
+    assert proc.returncode == 0 and 'private' not in proc.out, proc.out
+
+
 def test_an_anchor_log_torn_by_a_power_loss_is_repaired_and_the_day_is_anchored(phone):
     assert phone.run().returncode == 0
     log = phone.data / 'anchors.jsonl'

@@ -1,6 +1,7 @@
 """The API as a server: batches, pages, renewed tokens, limits, metrics, and what it says when
 something is wrong. Every answer is held against the contract in docs/openapi.json."""
 import contextlib
+import datetime as dt
 import json
 import logging
 import os
@@ -23,6 +24,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 import core.app as appmod  # noqa: E402
 from core import rf_api_models as models  # noqa: E402
 from core import rf_api_v1, rf_auth, rf_core, rf_telemetry  # noqa: E402
+from core.rf_version import VERSION  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPES = sorted(rf_auth.SCOPES)
@@ -535,6 +537,36 @@ def test_the_metrics_have_the_form_that_prometheus_reads(api):
                 buckets.setdefault(re.sub(r',?le="[^"]*"', '', matched[2]), []).append(int(matched[3]))
     assert typed['rightsframes_http_request_seconds'] == 'histogram' and buckets
     assert all(counts == sorted(counts) and len(counts) == len(rf_telemetry.SECONDS) + 1 for counts in buckets.values())
+
+
+def test_the_metrics_say_how_the_operator_beside_the_server_is_doing(api):
+    def lines() -> dict[str, str]:
+        text = api('GET', '/v1/metrics').text
+        for family in re.findall('^# TYPE ([a-z_]+) ', text, re.M):  # its lines follow its description
+            assert len(re.findall(f'(?:^{family}(?:_bucket|_sum|_count)?(?:{{.*}})? .*\n)+', text, re.M)) <= 1, family
+        return dict(line.rsplit(' ', 1) for line in text.splitlines() if not line.startswith('#'))
+
+    api('POST', '/v1/entries', _entry(1))
+    before = lines()
+    assert before[f'rightsframes_build_info{{version="{VERSION}"}}'] == '1'
+    assert not [name for name in before if 'operator' in name or 'backup' in name or 'published' in name]
+    folder = rf_core.DATA_DIR / 'operator'
+    folder.mkdir()
+    at = '2026-12-30T12:00:00Z'
+    state = {'schema': 'rf.operator.v1', 'looked_at': at, 'working_since': '2026-12-30T12:05:00Z',
+             'problems': {'publish': {'since': at, 'text': 'out of reach'}, 'backup': {'since': at, 'text': 'full'}},
+             'published': {'anchor': 7, 'at': at, 'commit': 'c' * 40}, 'drilled': {'at': at, 'ok': False},
+             'backed_up': {'s3:a"b\\c': {'anchor': 6, 'at': at}, '/mnt/nas': {'anchor': 7, 'at': at}}}
+    (folder / 'state.json').write_text(json.dumps(state))
+    now, noon = lines(), str(dt.datetime(2026, 12, 30, 12, tzinfo=dt.timezone.utc).timestamp())
+    assert now['rightsframes_operator_problems'] == '2' and now['rightsframes_published_anchor'] == '7'
+    assert float(now['rightsframes_operator_looked_timestamp_seconds']) == float(noon) + 300
+    assert now['rightsframes_operator_problem_since_timestamp_seconds{problem="publish"}'] == noon
+    assert now['rightsframes_backup_anchor{target="s3:a\\"b\\\\c"}'] == '6'
+    assert now['rightsframes_backup_timestamp_seconds{target="/mnt/nas"}'] == noon and now['rightsframes_drill_ok'] == '0'
+    for broken in ('', '[]', '{"schema": "another"}', '{'):
+        (folder / 'state.json').write_text(broken)
+        assert 'rightsframes_operator_problems' not in lines()
 
 
 def test_a_scope_of_its_own_for_metrics(api):

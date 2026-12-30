@@ -214,6 +214,27 @@ def test_group_readable_passphrase_file_is_refused(tmp_path):
         rf_keyseal.read_passphrase_file(_passfile(tmp_path, mode=0o640))
 
 
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX permission bits')
+@pytest.mark.parametrize('mode, owner, user, allowed', [
+    (0o440, 0, 10001, True), (0o400, 0, 10001, True), (0o444, 0, 10001, False), (0o460, 0, 10001, False),
+    (0o440, 10001, 10001, False), (0o440, 500, 10001, False), (0o440, 0, 0, False)])
+def test_a_secret_that_kubernetes_hands_over_may_be_read_by_its_group(tmp_path, monkeypatch, mode, owner, user, allowed):
+    path = _passfile(tmp_path, mode=mode)
+    real = Path.stat
+
+    def stat(self, **kwargs):
+        found = real(self, **kwargs)
+        return os.stat_result((*found[:4], owner, *found[5:])) if self == path else found
+
+    monkeypatch.setattr(Path, 'stat', stat)
+    monkeypatch.setattr(os, 'geteuid', lambda: user)
+    if allowed:
+        assert rf_keyseal.read_passphrase_file(path) == PASS
+    else:
+        with pytest.raises(rf_keyseal.SealedKeyError, match='chmod 600'):
+            rf_keyseal.read_passphrase_file(path)
+
+
 def test_sealing_required_flag(monkeypatch):
     for value, expected in (('1', True), ('true', True), ('ON', True), ('0', False), ('', False)):
         monkeypatch.setenv(rf_keyseal.ENV_REQUIRE_SEALED, value)

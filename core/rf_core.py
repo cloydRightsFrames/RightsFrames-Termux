@@ -315,7 +315,39 @@ def _check_key_id_file(key_id: str) -> None:
         _write_text_atomic(KEY_ID_PATH, key_id + '\n', 0o600)
 
 
+class SigningOff(ValueError):
+    """This process was started with RF_SIGNING=off."""
+
+
+def signing() -> bool:
+    """Whether this process may use the node's private keys. A server that only takes and shows
+    entries is started with RF_SIGNING=off and without the keys' passphrase, and leaves the
+    signing to the operator (core/operate.py): whoever breaks into the server cannot sign."""
+    return os.environ.get('RF_SIGNING', '').strip().lower() != 'off'
+
+
+def need_signing() -> None:
+    if not signing():
+        raise SigningOff('this server does not sign (RF_SIGNING=off): its operator makes the anchors')
+
+
+@contextlib.contextmanager
+def _making_keys() -> Iterator[None]:
+    """Two processes that start together on a new data directory make one set of keys, not two."""
+    _secure_directory()
+    with exclusive_file_lock(DATA_DIR / 'keys.lock'):
+        yield
+
+
 def load_or_create_keypair() -> tuple[Ed25519PrivateKey, bytes, str]:
+    need_signing()
+    if PRIVATE_KEY_PATH.exists() and PUBLIC_KEY_PATH.exists() and KEY_ID_PATH.exists():
+        return _keypair()
+    with _making_keys():
+        return _keypair()
+
+
+def _keypair() -> tuple[Ed25519PrivateKey, bytes, str]:
     _secure_directory()
     if _signer.configured('ed25519'):
         signer = _external_signer('ed25519', PRIVATE_KEY_PATH, PUBLIC_KEY_PATH)
@@ -501,8 +533,16 @@ def load_slh_public_key() -> tuple[Any, str] | None:
 
 def _load_or_create_role_key(alg: _keys.Algorithm) -> tuple[Any, str]:
     """Load (or, for a node without one, create) the node's key of `alg`; returns (signer, key id)."""
+    need_signing()
     if alg is not _keys.SLHDSA and _pq_module() is None:
         raise RuntimeError(f'{alg.name} is unavailable in this cryptography build')
+    if all(path.exists() for path in role_key_paths(alg.role)):
+        return _role_key(alg)
+    with _making_keys():
+        return _role_key(alg)
+
+
+def _role_key(alg: _keys.Algorithm) -> tuple[Any, str]:
     _secure_directory()
     private_path, public_path = role_key_paths(alg.role)
     if alg is _keys.MLDSA87 and not private_path.exists() and not _signer.configured(alg.role):
@@ -1296,10 +1336,14 @@ def _anchors_and_key_id(node_key_id: Callable[[], str]) -> tuple[_anchorlog.Anch
 
 
 def _signing_key_id() -> str:
-    return load_or_create_keypair()[2]
+    """The node's key id. A node that signs opens its key for it, so that a key which no longer
+    opens is noticed before the next anchor."""
+    return load_or_create_keypair()[2] if signing() else _public_key_id()
 
 
 def _public_key_id() -> str:
+    if not PUBLIC_KEY_PATH.exists() and not (ANCHOR_PATH.exists() and ANCHOR_PATH.stat().st_size):
+        return ''  # a new node: nothing is signed yet
     key_id = _node_public_ids()[1]
     if KEY_ID_PATH.exists() and KEY_ID_PATH.read_text(encoding='utf-8').strip() != key_id:
         raise _AnchorsUnverifiable('signing key identity mismatch')
@@ -1307,7 +1351,7 @@ def _public_key_id() -> str:
 
 
 def verify_anchors() -> tuple[bool, str]:
-    """Verify the anchor log; also fails when the node cannot open its signing key (health)."""
+    """Verify the anchor log; also fails when a node that signs cannot open its key (health)."""
     try:
         anchors, key_id = _anchors_and_key_id(_signing_key_id)
     except _AnchorsUnverifiable as exc:
