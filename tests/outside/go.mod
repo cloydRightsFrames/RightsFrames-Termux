@@ -17,6 +17,7 @@ require (
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/transparency-dev/merkle v0.0.3-0.20260707140218-77df88e508fa
 	github.com/veraison/go-cose v1.3.0
+	golang.org/x/crypto v0.62.0
 )
 
 require (
@@ -49,7 +50,6 @@ require (
 	go.opentelemetry.io/otel/sdk v1.48.0 // indirect
 	go.opentelemetry.io/otel/sdk/metric v1.48.0 // indirect
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
-	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect

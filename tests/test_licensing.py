@@ -29,7 +29,7 @@ SPDX_LINE = re.compile(r'SPDX-License-Identifier:\s*(\S+)')
 # MIT files that are copied out and run on their own: each must name its license.
 MUST_CARRY_HEADER = ('verifier/rf_verify.py', 'verifier/rf_timestamp.py', 'verifier/rf_witness.py',
                      'verifier/rf_slhdsa.py', 'verifier/evidence_verifier.py', 'tools/rf_buyer_check.py',
-                     'tools/rf-buyer-check.ps1', 'tools/verify_release_external.sh')
+                     'tools/rf-buyer-check.ps1', 'tools/verify_release_external.sh', 'tools/check_by_hand.sh')
 
 
 def _glob(pattern: str) -> re.Pattern[str]:

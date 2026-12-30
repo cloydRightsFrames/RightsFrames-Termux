@@ -10,6 +10,7 @@ It is not legal advice.
 | `verifier/` (independent bundle, receipt, proof and time-stamp verifiers, pinned TSA roots; a copy of [rightsframes-verify](https://github.com/cloydRightsFrames/rightsframes-verify)) | MIT | Anyone must be able to audit and run the verifier without asking us. |
 | `tools/rf_buyer_check.py`, `tools/rf-buyer-check.ps1`, `tools/requirements-buyer-check.txt` | MIT | A buyer checks the live record without depending on our permission. |
 | `tools/verify_release_external.sh`, `docs/EXTERNAL-VERIFICATION.md` | MIT | Anyone can verify a release independently. |
+| `tools/check_by_hand.sh` | MIT | Anyone can check an evidence bundle without any program of ours. |
 | `docs/EVIDENCE-BUNDLE-SPEC.md` | MIT | Anyone can write a second, independent verifier. |
 | Tests and fuzz targets of the above (listed in `REUSE.toml`) | MIT | They show the verifier does what it claims. |
 | Everything else: core ledger and API, Termux node, agent gate, enterprise control plane, demo, CI and release tooling, documentation | FSL-1.1-ALv2 | Source-available: readable and usable, but not resold as a competing product. |

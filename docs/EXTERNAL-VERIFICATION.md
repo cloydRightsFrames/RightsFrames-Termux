@@ -60,6 +60,51 @@ it against the newest release on Linux, Windows, macOS and in Termux (`validatio
 `macos.yml`), and several times a day another check does most of the same
 (`continuous-release-integrity.yml`).
 
+## Checking the evidence itself without our programs
+
+The verifier (`rightsframes-verify`) is written by the same people as the node. If you would
+rather not depend on it, everything it reads can be checked with programs of others:
+
+| What | With what |
+|---|---|
+| An evidence bundle | `unzip`, `jq` and OpenSSL 3.5 or newer: [`tools/check_by_hand.sh`](../tools/check_by_hand.sh), 300 lines to read before you run them |
+| The published record | `git`, `jq` and OpenSSL, with the commands below |
+| A receipt, or a proof that a record only grew | Any library for COSE (RFC 9052) and COSE Receipts (RFC 9942), after `rf_verify.py --export-cose`; `tests/outside/crosscheck` does it with four that are not ours |
+| The private part of an entry | `jq` and `sha256sum`, with the command in the [specification](EVIDENCE-BUNDLE-SPEC.md#the-private-part-of-an-entry-rfdisclosurev1) |
+| Sealed keys and backups, if you hold the passphrase | `tests/outside/unseal`, 300 lines of Go that share nothing with the node |
+
+On every change, `tests/test_outside_by_hand.py` gives the script and the verifier the same few
+hundred bundles, most of them forged, and both have to come to the same verdict each time.
+
+```bash
+bash tools/check_by_hand.sh bundle.zip 43:db2a0d09a9edddf76f679a2f27c824875a260ad3b0c9e634404ae8bbf2e37a3c
+```
+
+The number and the hash are an anchor that you got outside the operator's reach. The published
+record has them, and Git alone says whether anything in it was ever changed. The first three
+commands print nothing if nothing was; the last one prints every anchor in the form that the
+script wants:
+
+```bash
+git clone --single-branch --branch rf-node-pins https://github.com/cloydRightsFrames/RightsFrames-Termux.git rf-record
+cd rf-record
+git log --merges --oneline   # a second line of history
+git log --oneline --name-status --diff-filter=a -- . ':!node-pins.jsonl' ':!README.md'   # a published file changed or removed
+git log -p --format= -- node-pins.jsonl | awk '/^@@/ {added = 0} /^[+]/ {added = 1} /^-[^-]/ || (/^ / && added)'   # a pin removed, or put in before others
+jq -r '"\(.seq):\(.anchor_hash)"' node-pins.jsonl
+```
+
+When each anchor was there at the latest, two companies vouch for that have nothing to do with
+RightsFrames. OpenSSL checks their time-stamps with the certificates your system trusts anyway:
+
+```bash
+for token in timestamps/*.tst; do
+  seq="$(basename "$token" | sed 's/-.*//; s/^0*//')"
+  openssl ts -verify -token_in -in "$token" -CAfile /etc/ssl/certs/ca-certificates.crt \
+    -digest "$(jq -r "select(.seq == $seq).anchor_hash" node-pins.jsonl)"
+done
+```
+
 ## Release SBOM
 
 Each release from v0.3.0 publishes a CycloneDX 1.6 SBOM of the hash-locked runtime

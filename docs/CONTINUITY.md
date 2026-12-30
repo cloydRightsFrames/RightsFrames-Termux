@@ -15,6 +15,13 @@ keeps ready so the record can survive the loss of the node.
   pin, append-only proof, time-stamp and witness checkpoint. GitHub refuses deleting
   it or force-pushing to it, and every clone of the repository holds a full copy.
   `tools/rf_buyer_check.py` checks a copy offline.
+- **Your own data needs nothing of ours to be read.** The ledger is an SQLite file, and
+  anchors, bundles and proofs are JSON. Signing keys and backups are sealed with Argon2id
+  and AES-256-GCM, as described at the top of `core/rf_keyseal.py` and `core/rf_backup.py`;
+  with your passphrase, 300 lines of Go that share no code with the node open both
+  ([`tests/outside/unseal`](../tests/outside/unseal/main.go)). `unzip`, `jq` and OpenSSL are
+  enough to check a bundle
+  ([how](EXTERNAL-VERIFICATION.md#checking-the-evidence-itself-without-our-programs)).
 - **The independent parts do not depend on the maintainer.** The RFC 3161
   time-stamps are signed by the authorities, and witness cosignatures by the
   witnesses. Neither can be withdrawn by the node.

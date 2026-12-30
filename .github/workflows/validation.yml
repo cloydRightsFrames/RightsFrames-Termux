@@ -21,7 +21,8 @@ env:
 jobs:
   outside:
     # RightsFrames against programs and libraries that others wrote: two witness programs, two
-    # storage servers behind rclone, and other implementations of COSE, Merkle trees and signatures.
+    # storage servers behind rclone, other implementations of COSE, Merkle trees and signatures,
+    # and evidence, sealed keys and backups checked and opened without a line of its own code.
     name: Outside programs
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -37,7 +38,22 @@ jobs:
       - name: Build the Go programs that tests/outside fixes to a version and a hash
         env:
           GOTOOLCHAIN: auto
-        run: go build -C tests/outside -mod=readonly -o "$RUNNER_TEMP/outside/" tool ./crosscheck
+        run: go build -C tests/outside -mod=readonly -o "$RUNNER_TEMP/outside/" tool ./crosscheck ./unseal
+      - name: Take OpenSSL 3.5 out of the image that core/Dockerfile builds on
+        # Ubuntu 24.04 has 3.0, which knows no post-quantum signatures yet.
+        run: |
+          image="$(sed -n 's/^FROM \(python:[^ ]*\) AS base$/\1/p' core/Dockerfile)"
+          folder="$RUNNER_TEMP/outside/openssl35"
+          mkdir "$folder"
+          container="$(docker create "$image")"
+          for file in /usr/bin/openssl $(docker run --rm "$image" ldd /usr/bin/openssl | grep -o '/[^ ]*'); do
+            docker cp -q -L "$container:$file" "$folder/"
+          done
+          docker rm "$container"
+          printf '#!/bin/sh\nexec "%s/ld-linux-x86-64.so.2" --library-path "%s" "%s/openssl" "$@"\n' \
+            "$folder" "$folder" "$folder" > "$RUNNER_TEMP/outside/openssl"
+          chmod +x "$RUNNER_TEMP/outside/openssl"
+          "$RUNNER_TEMP/outside/openssl" version
       - name: Fetch rclone and an S3 server, by version and hash
         run: |
           cd "$RUNNER_TEMP"

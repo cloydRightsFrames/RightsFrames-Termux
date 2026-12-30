@@ -4,7 +4,7 @@ Most tests check this project's code with this project's code. The tests that im
 module (tests/test_outside_*.py) put real programs of others in its place. The ones written
 in Go are fixed to a version and a hash in tests/outside; build them once, then run:
 
-    go build -C tests/outside -mod=readonly -o "$HOME/rf-outside/" tool ./crosscheck
+    go build -C tests/outside -mod=readonly -o "$HOME/rf-outside/" tool ./crosscheck ./unseal
     RF_OUTSIDE_DIR=$HOME/rf-outside python -m pytest tests/test_outside_*.py
 
 A test whose program is missing is skipped, unless RF_REQUIRE_OUTSIDE=1 says that all of
@@ -45,6 +45,20 @@ def needs(*names: str) -> pytest.MarkDecorator:
     if missing and REQUIRED:
         raise RuntimeError(f'RF_REQUIRE_OUTSIDE=1 but {", ".join(missing)} cannot be found (tests/outside_programs.py)')
     return pytest.mark.skipif(bool(missing), reason=f'needs {", ".join(missing)} (tests/outside_programs.py)')
+
+
+def openssl() -> str | None:
+    """An OpenSSL that knows the post-quantum signatures: 3.5 or newer."""
+    name = find('openssl')
+    said = run(name, 'version').stdout.split() if name else ['', '0']
+    return name if said[0] == 'OpenSSL' and tuple(map(int, said[1].split('.')[:2])) >= (3, 5) else None
+
+
+def needs_openssl() -> pytest.MarkDecorator:
+    missing = openssl() is None
+    if missing and REQUIRED:
+        raise RuntimeError('RF_REQUIRE_OUTSIDE=1 but there is no OpenSSL 3.5 or newer (tests/outside_programs.py)')
+    return pytest.mark.skipif(missing, reason='needs OpenSSL 3.5 or newer (tests/outside_programs.py)')
 
 
 def free_port() -> int:

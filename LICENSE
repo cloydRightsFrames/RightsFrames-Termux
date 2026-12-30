@@ -9,8 +9,9 @@ in LICENSING.md.
    buyer or auditor uses to check the product without trusting its owner.
    These are verifier/, tools/rf_buyer_check.py, tools/rf-buyer-check.ps1,
    tools/requirements-buyer-check.txt, tools/verify_release_external.sh,
-   docs/EVIDENCE-BUNDLE-SPEC.md, docs/EXTERNAL-VERIFICATION.md, and the tests
-   and fuzz targets that exercise them, as listed in REUSE.toml.
+   tools/check_by_hand.sh, docs/EVIDENCE-BUNDLE-SPEC.md,
+   docs/EXTERNAL-VERIFICATION.md, and the tests and fuzz targets that exercise
+   them, as listed in REUSE.toml.
 
 2. Functional Source License, Version 1.1, ALv2 Future License
    (FSL-1.1-ALv2, LICENSES/FSL-1.1-ALv2.txt): all other content of this
