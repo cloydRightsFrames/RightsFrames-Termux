@@ -145,7 +145,7 @@ class World:
                 rf_core.prepare_next_keys(self.dir / 'kit-1')
             if step == 'rotate':
                 rf_core.rotate_keys(self.dir / 'kit-1', self.dir / 'kit-2')
-                self.rotated_anchors = rf_core._read_anchors()
+                self.rotated_anchors = list(rf_core._read_anchors())
             else:
                 self.rotated_anchors.append(rf_core.create_anchor())
         self.rotated_key_id = self.rotated_anchors[0]['key_id']
@@ -197,7 +197,7 @@ class World:
                 rf_core.rotate_keys(self.dir / 'kit-u2', self.dir / 'kit-u3')
             else:
                 rf_core.create_anchor()
-        self.upgraded_anchors = rf_core._read_anchors()
+        self.upgraded_anchors = list(rf_core._read_anchors())
         self.upgraded_key_id = self.upgraded_anchors[0]['key_id']
         self.upgraded_entries = self._entries()
         self.upgraded_receipts = [
@@ -238,7 +238,7 @@ class World:
                 rf_core.rotate_keys(self.dir / 'kit-r2', self.dir / 'kit-r3')
             else:
                 rf_core.create_anchor()
-        self.replaced_anchors = rf_core._read_anchors()
+        self.replaced_anchors = list(rf_core._read_anchors())
         self.replaced_key_id = self.replaced_anchors[0]['key_id']
         self.replaced_entries = self._entries()
         self.replaced_receipts = [
@@ -272,11 +272,12 @@ class World:
             core._store_private_key(core.pq_private_key_path(), pq, 'mldsa65')
 
     def _count(self) -> int:
-        return len(self._core._ledger_snapshot())
+        return len(self._entries())
 
     def _entries(self) -> list[dict[str, Any]]:
-        return [{'id': row[0], 'ts': row[1], 'entry_type': row[2], 'payload': row[3],
-                 'prev_hash': row[4], 'entry_hash': row[5]} for row in self._core._ledger_snapshot()]
+        with self._core._ledger_snapshot() as rows:
+            return [{'id': row[0], 'ts': row[1], 'entry_type': row[2], 'payload': row[3],
+                     'prev_hash': row[4], 'entry_hash': row[5]} for row in rows]
 
     def write(self, data: bytes) -> str:
         self.scratch.write_bytes(data)

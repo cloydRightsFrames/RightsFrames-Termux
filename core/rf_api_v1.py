@@ -171,7 +171,7 @@ def _exporter() -> Any:
 def ledger_head(principal: dict = Depends(require('ledger:read'))):
     count, head = _head()
     try:
-        anchors = len(rf_core._read_anchors())
+        anchors = len(rf_core._anchorlog.shown(rf_core.ANCHOR_PATH))
     except (ValueError, OSError):
         raise HTTPException(status_code=500, detail='anchor log unreadable') from None
     return {'ledger_count': count, 'ledger_head': head, 'anchor_count': anchors}
@@ -207,10 +207,10 @@ def ledger_verify(principal: dict = Depends(require('ledger:read'))):
 def anchors_list(after_seq: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000),
                  principal: dict = Depends(require('ledger:read'))):
     try:
-        anchors = rf_core._read_anchors()
+        anchors = rf_core._anchorlog.shown(rf_core.ANCHOR_PATH)
+        return {'anchors': anchors[after_seq:after_seq + limit], 'total': len(anchors)}
     except (ValueError, OSError):
         raise HTTPException(status_code=500, detail='anchor log unreadable') from None
-    return {'anchors': anchors[after_seq:after_seq + limit], 'total': len(anchors)}
 
 
 @router.post('/anchors', status_code=201)

@@ -10,23 +10,32 @@ the rest of the ledger. Verify with:
     python verifier/rf_verify.py receipt.json --receipt --pin-anchor SEQ:HASH
 
 Read-only: opens the ledger database read-only and reads PUBLIC keys only; never a
-private key. Refuses to emit a receipt that would not verify (self-check of the
-Merkle root and key identities against the chosen anchor).
+private key. Refuses to emit a receipt that would not verify: the entry must have its
+entry hash, the path must lead from it to the Merkle root of the chosen anchor, and the
+key identities must be the anchor's. It takes little memory at any size of the ledger,
+and a process that builds many of them reads the ledger only once (rf_merkle_tiles).
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import sqlite3
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
 try:  # imported as core.rf_receipt (package) or as rf_receipt (core/ on sys.path)
+    from . import rf_anchorlog as _anchorlog
     from . import rf_keys as _keys
     from . import rf_merkle as _merkle
+    from . import rf_merkle_tiles as _tiles
     from . import rf_rotation as _rotation
 except ImportError:
+    import rf_anchorlog as _anchorlog  # type: ignore[no-redef]
     import rf_keys as _keys  # type: ignore[no-redef]
     import rf_merkle as _merkle  # type: ignore[no-redef]
+    import rf_merkle_tiles as _tiles  # type: ignore[no-redef]
     import rf_rotation as _rotation  # type: ignore[no-redef]
 
 RECEIPT_SCHEMA = 'rf.receipt.v1'
@@ -36,32 +45,27 @@ PUBLIC_KEY_NAME = 'signing_key.pub.pem'
 PQ_PUBLIC_KEY_NAME = 'signing_key_mldsa65.pub.pem'
 # The SLH-DSA key of an rf.anchor.v6 anchor; receipts for earlier anchors leave it out.
 SLH_KEY_FIELD = 'slh_signing_key_pem'
-MAX_ANCHOR_LINE_BYTES = 262144
 
 
 class ReceiptUnavailable(ValueError):
     """No anchor can prove this entry yet (for example, it is after the newest Merkle anchor)."""
 
 
-def _read_anchors(path: Path) -> list[dict[str, Any]]:
-    if not path.is_file():
-        return []
-    raw = path.read_bytes()
-    complete = raw[:raw.rfind(b'\n') + 1]
-    anchors: list[dict[str, Any]] = []
-    for number, line in enumerate(complete.split(b'\n'), 1):
-        if not line.strip():
-            continue
-        if len(line) > MAX_ANCHOR_LINE_BYTES:
-            raise ValueError(f'anchor line {number} exceeds size limit')
-        item = json.loads(line)
-        if not isinstance(item, dict):
-            raise ValueError(f'anchor line {number} is not an object')
-        anchors.append(item)
-    return anchors
+def ledger_of(data: Path) -> contextlib.closing[sqlite3.Connection]:
+    """The node's ledger, opened read-only and closed after the `with` it is used in."""
+    return contextlib.closing(sqlite3.connect((data / 'ledger.db').as_uri() + '?mode=ro', uri=True,
+                                              timeout=5, isolation_level=None))
 
 
-def _select_anchor(anchors: list[dict[str, Any]], entry_id: int,
+def check_size(ledger: sqlite3.Connection, anchor: dict[str, Any]) -> None:
+    """The ledger must still hold as many entries as `anchor` commits to."""
+    count = ledger.execute('SELECT MAX(id) FROM ledger_entries').fetchone()[0] or 0
+    if count < anchor['ledger_count']:
+        raise ValueError(f'ledger has {count} entries below anchor {anchor["seq"]}, which commits to '
+                         f'{anchor["ledger_count"]}')
+
+
+def _select_anchor(anchors: Sequence[dict[str, Any]], entry_id: int,
                    anchor_seq: int | None) -> dict[str, Any]:
     if anchor_seq is not None:
         if not 1 <= anchor_seq <= len(anchors):
@@ -90,7 +94,7 @@ def node_keys(data: Path, what: str, unavailable: type[ValueError]) -> tuple[tup
                           f'({exc.filename and Path(exc.filename).name} is missing)') from exc
 
 
-def period_pems(anchors: list[dict[str, Any]], anchor: dict[str, Any],
+def period_pems(anchors: Iterable[dict[str, Any]], anchor: dict[str, Any],
                 node: tuple[tuple[Any, ...], tuple[Any, ...]]) -> tuple[Any, Any, Any]:
     """The public key PEMs (Ed25519, ML-DSA, SLH-DSA or None) of the key period that
     signed `anchor`: the node's, or those a rotation anchor carries. Checked against
@@ -115,42 +119,42 @@ def build_receipt(data_dir: str | Path, entry_id: int,
     if not db_path.is_file():
         raise FileNotFoundError(f'ledger database not found: {db_path}')
 
-    anchors = _read_anchors(data / 'anchors.jsonl')
+    anchors = _anchorlog.shown(data / 'anchors.jsonl')
     anchor = _select_anchor(anchors, entry_id, anchor_seq)
     node = node_keys(data, 'receipts', ReceiptUnavailable)
     tree_size = int(anchor['ledger_count'])
 
-    conn = sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True, timeout=5)
-    try:
-        conn.execute('BEGIN')
-        entry_row = conn.execute(
-            'SELECT id, ts, entry_type, payload, prev_hash, entry_hash FROM ledger_entries '
-            'WHERE id = ?', (entry_id,)).fetchone()
-        hashes = [str(row[0]) for row in conn.execute(
-            'SELECT entry_hash FROM ledger_entries WHERE id <= ? ORDER BY id ASC',
-            (tree_size,)).fetchall()]
-    finally:
-        conn.close()
-    if entry_row is None:
-        raise LookupError(f'entry {entry_id} does not exist')
-    if len(hashes) != tree_size:
-        raise ValueError(f'ledger has {len(hashes)} entries below anchor {anchor["seq"]}, '
-                         f'which commits to {tree_size}')
+    with ledger_of(data) as ledger:
+        ledger.execute('BEGIN')
+        row = ledger.execute('SELECT id, ts, entry_type, payload, prev_hash, entry_hash FROM ledger_entries '
+                             'WHERE id = ?', (entry_id,)).fetchone()
+        if row is None:
+            raise LookupError(f'entry {entry_id} does not exist')
+        check_size(ledger, anchor)
+        entry = {'id': int(row[0]), 'ts': row[1], 'entry_type': row[2],
+                 'payload': row[3], 'prev_hash': row[4], 'entry_hash': row[5]}
+        material = f'{row[0]}|{row[4]}|{row[1]}|{row[2]}|{row[3]}'.encode()
+        if hashlib.sha256(material).hexdigest() != row[5]:
+            raise ValueError(f'entry {entry_id} does not match its entry hash; run integrity verification '
+                             'before issuing receipts')
 
-    if _merkle.merkle_root(hashes) != anchor['merkle_root']:
+        def path_to_the_anchor(tree: _tiles.LedgerTree) -> list[str] | None:
+            path = tree.inclusion_path(ledger, tree_size, entry_id - 1)
+            root = _merkle.root_from_inclusion_path(entry['entry_hash'], entry_id - 1, tree_size, path)
+            return path if root == anchor['merkle_root'] else None
+
+        path = _tiles.proven(db_path, path_to_the_anchor)
+    if path is None:
         raise ValueError(f'ledger does not match the Merkle root of anchor {anchor["seq"]}; '
                          'run integrity verification before issuing receipts')
 
     pub_pem, pq_pem, slh_pem = period_pems(anchors, anchor, node)
-
-    entry = {'id': int(entry_row[0]), 'ts': entry_row[1], 'entry_type': entry_row[2],
-             'payload': entry_row[3], 'prev_hash': entry_row[4], 'entry_hash': entry_row[5]}
     receipt = {
         'schema': RECEIPT_SCHEMA,
         'entry': entry,
         'leaf_index': entry_id - 1,
         'tree_size': tree_size,
-        'inclusion_path': _merkle.inclusion_path(hashes, entry_id - 1),
+        'inclusion_path': path,
         'anchor': anchor,
         'signing_key_pem': pub_pem.decode('ascii'),
         'pq_signing_key_pem': pq_pem.decode('ascii'),

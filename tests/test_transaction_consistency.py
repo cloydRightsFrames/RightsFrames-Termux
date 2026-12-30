@@ -72,9 +72,9 @@ def test_entry_written_after_verification_is_never_signed(data, monkeypatch):
         rf_core.append_entry('evt', {'n': n})
     real_check = rf_core._check_chain_rows
 
-    def check_then_race(rows):
-        result = real_check(rows)
-        _forge_row(len(rows) + 1)  # lands after the verified snapshot was taken
+    def check_then_race(rows, states):
+        result = real_check(rows, states)
+        _forge_row(4)  # lands after the verified snapshot was taken
         return result
 
     monkeypatch.setattr(rf_core, '_check_chain_rows', check_then_race)
@@ -92,7 +92,8 @@ def test_merkle_root_comes_from_the_verified_snapshot(data, monkeypatch):
     for n in range(5):
         rf_core.append_entry('evt', {'n': n})
     anchor = rf_core.create_anchor()
-    hashes = [row[5] for row in rf_core._ledger_snapshot()]
+    with rf_core._ledger_snapshot() as rows:
+        hashes = [row[5] for row in rows]
     import rf_merkle
     assert anchor['merkle_root'] == rf_merkle.merkle_root(hashes)
     assert anchor['ledger_head'] == hashes[-1]

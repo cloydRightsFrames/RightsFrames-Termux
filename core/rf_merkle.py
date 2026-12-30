@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 
 _HEX64 = re.compile(r'^[0-9a-f]{64}\Z')
 EMPTY_ROOT = hashlib.sha256(b'').hexdigest()
@@ -89,31 +89,25 @@ def merkle_root(entry_hashes: Iterable[str]) -> str:
     return tree.root()
 
 
-def roots_at(entry_hashes: Sequence[str], sizes: Iterable[int]) -> dict[int, str]:
-    """Return {size: root} for each requested prefix size in one pass over the leaves."""
-    wanted = sorted(set(sizes))
-    if wanted and (wanted[0] < 0 or wanted[-1] > len(entry_hashes)):
-        raise ValueError('requested tree size outside the ledger')
-    result: dict[int, str] = {}
-    tree = CompactRange()
-    position = 0
-    for size in wanted:
-        while tree.size < size:
-            tree.append(entry_hashes[position])
-            position += 1
-        result[size] = tree.root()
-    return result
-
-
 def _largest_power_of_two_below(n: int) -> int:
     return 1 << ((n - 1).bit_length() - 1)
 
 
-def _subtree_root(leaves: Sequence[bytes], lo: int, hi: int) -> bytes:
-    tree = CompactRange()
-    for index in range(lo, hi):
-        tree.append_leaf(leaves[index])
-    return tree.root_bytes()
+# The root over leaves lo to hi - 1, for the ranges the paths below ask for.
+SubtreeRoot = Callable[[int, int], bytes]
+
+
+def _roots_over(entry_hashes: Sequence[str]) -> SubtreeRoot:
+    """Every subtree's root, computed from the entry hashes."""
+    leaves = [leaf_hash(item) for item in entry_hashes]
+
+    def subtree_root(lo: int, hi: int) -> bytes:
+        tree = CompactRange()
+        for index in range(lo, hi):
+            tree.append_leaf(leaves[index])
+        return tree.root_bytes()
+
+    return subtree_root
 
 
 def inclusion_path(entry_hashes: Sequence[str], index: int) -> list[str]:
@@ -121,16 +115,22 @@ def inclusion_path(entry_hashes: Sequence[str], index: int) -> list[str]:
     size = len(entry_hashes)
     if not 0 <= index < size:
         raise IndexError('leaf index outside the tree')
-    leaves = [leaf_hash(item) for item in entry_hashes]
+    return inclusion_path_over(_roots_over(entry_hashes), size, index)
+
+
+def inclusion_path_over(subtree_root: SubtreeRoot, size: int, index: int) -> list[str]:
+    """inclusion_path() in a tree of `size` leaves whose subtree roots someone else has."""
+    if not 0 <= index < size:
+        raise IndexError('leaf index outside the tree')
     path: list[bytes] = []
-    lo, hi, target = 0, size, index
+    lo, hi = 0, size
     while hi - lo > 1:
         split = lo + _largest_power_of_two_below(hi - lo)
-        if target < split:
-            path.append(_subtree_root(leaves, split, hi))
+        if index < split:
+            path.append(subtree_root(split, hi))
             hi = split
         else:
-            path.append(_subtree_root(leaves, lo, split))
+            path.append(subtree_root(lo, split))
             lo = split
     return [item.hex() for item in reversed(path)]
 
@@ -187,13 +187,16 @@ def consistency_path(entry_hashes: Sequence[str], first_size: int) -> list[str]:
     Empty when first_size is 0 (the empty tree is a prefix of every tree) or equals the
     full size (the roots must then be equal).
     """
-    size = len(entry_hashes)
+    return consistency_path_over(_roots_over(entry_hashes), len(entry_hashes), first_size)
+
+
+def consistency_path_over(subtree_root: SubtreeRoot, size: int, first_size: int) -> list[str]:
+    """consistency_path() in a tree of `size` leaves whose subtree roots someone else has."""
     if not isinstance(first_size, int) or isinstance(first_size, bool) \
             or not 0 <= first_size <= size:
         raise ValueError('first tree size outside the tree')
     if first_size in (0, size):
         return []
-    leaves = [leaf_hash(item) for item in entry_hashes]
     path: list[bytes] = []
     lo, hi, m, whole = 0, size, first_size, True
     # Iterative SUBPROOF: descend towards the boundary between old and new leaves,
@@ -201,13 +204,13 @@ def consistency_path(entry_hashes: Sequence[str], first_size: int) -> list[str]:
     while m != hi - lo:
         split = _largest_power_of_two_below(hi - lo)
         if m <= split:
-            path.append(_subtree_root(leaves, lo + split, hi))
+            path.append(subtree_root(lo + split, hi))
             hi = lo + split
         else:
-            path.append(_subtree_root(leaves, lo, lo + split))
+            path.append(subtree_root(lo, lo + split))
             lo, m, whole = lo + split, m - split, False
     if not whole:
-        path.append(_subtree_root(leaves, lo, hi))
+        path.append(subtree_root(lo, hi))
     return [item.hex() for item in reversed(path)]
 
 

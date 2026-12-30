@@ -278,6 +278,23 @@ def read_json(path):
         return None
 
 
+def newest_line(path):
+    """The last whole line of a file of JSON lines, read from its end: an anchor log can have
+    hundreds of megabytes. None if there is none."""
+    with contextlib.suppress(OSError, ValueError), open(path, 'rb') as handle:
+        position, tail = handle.seek(0, os.SEEK_END), b''
+        while position:
+            step = min(position, 1 << 18)
+            position -= step
+            handle.seek(position)
+            tail = handle.read(step) + tail
+            lines = tail[:tail.rfind(b'\n') + 1].split(b'\n')  # without a torn line at the end
+            whole = [line for line in (lines if position == 0 else lines[1:]) if line.strip()]
+            if whole:
+                return json.loads(whole[-1])
+    return None
+
+
 def jsonl(path):
     rows = []
     try:
@@ -341,7 +358,7 @@ report_time = parse_time((report or {}).get('generated_at'))
 
 # ledger: size, newest anchor, suite, key custody, and the last verification.
 db = os.path.join(data_dir, 'ledger.db')
-anchors = []
+newest_anchor = None
 if not os.path.isfile(db):
     out('fail', 'ledger', f'no ledger at {tilde(db)} (set RF_DATA_DIR)', 'rf doctor')
 else:
@@ -350,16 +367,16 @@ else:
         uri = 'file:' + db.replace('?', '%3f').replace('#', '%23') + '?mode=ro'
         with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
             entries = conn.execute('SELECT COALESCE(MAX(id), 0) FROM ledger_entries').fetchone()[0]
-    anchors = jsonl(os.path.join(data_dir, 'anchors.jsonl')) or []
+    newest_anchor = newest_line(os.path.join(data_dir, 'anchors.jsonl'))
     parts, status, fix = [], 'ok', ''
     parts.append('unreadable' if entries is None else f'{entries} ' + ('entry' if entries == 1 else 'entries'))
     if entries is None:
         status, fix = 'fail', 'rf verify'
-    if anchors:
-        last = anchors[-1]
-        made = parse_time(last.get('created_at'))
-        parts.append(f'anchor #{last.get("seq")} {ago(made)} ({SUITES.get(last.get("schema"), "Ed25519 only")})')
-        unanchored = (entries or 0) - int(last.get('ledger_count') or 0)
+    if newest_anchor:
+        made = parse_time(newest_anchor.get('created_at'))
+        parts.append(f'anchor #{newest_anchor.get("seq")} {ago(made)} '
+                     f'({SUITES.get(newest_anchor.get("schema"), "Ed25519 only")})')
+        unanchored = (entries or 0) - int(newest_anchor.get('ledger_count') or 0)
         if unanchored > 0:
             parts.append(f'{unanchored} newer unsigned')
         if made is not None and now - made > 30 * 3600:
@@ -396,8 +413,8 @@ else:
     newest = pins[-1]
     parts = [f'{plural(len(pins), "pin")}, newest #{newest.get("seq")} {ago(parse_time(newest.get("pinned_at")))}']
     status, fix = 'ok', ''
-    if anchors and isinstance(newest.get('seq'), int) and anchors[-1].get('seq', 0) > newest['seq']:
-        parts.append(f'anchor #{anchors[-1]["seq"]} not pinned')
+    if newest_anchor and isinstance(newest.get('seq'), int) and newest_anchor.get('seq', 0) > newest['seq']:
+        parts.append(f'anchor #{newest_anchor["seq"]} not pinned')
         status, fix = 'warn', 'rf up --anchor'
     if published is None:
         parts.append(f'{pins_branch} not fetched from GitHub yet')

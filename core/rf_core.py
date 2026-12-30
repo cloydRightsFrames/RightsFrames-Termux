@@ -6,20 +6,23 @@ import base64
 import contextlib
 import datetime as dt
 import hashlib
+import itertools
 import json
+import logging
 import os
 import secrets
 import sqlite3
 import stat
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, NamedTuple
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 try:  # imported as core.rf_core (package) or as rf_core (core/ on sys.path)
+    from . import rf_anchorlog as _anchorlog
     from . import rf_keys as _keys
     from . import rf_keyseal as _keyseal
     from . import rf_merkle as _merkle
@@ -27,12 +30,15 @@ try:  # imported as core.rf_core (package) or as rf_core (core/ on sys.path)
     from . import rf_signer as _signer
     from .rf_filelock import exclusive_file_lock
 except ImportError:
+    import rf_anchorlog as _anchorlog  # type: ignore[no-redef]
     import rf_keys as _keys  # type: ignore[no-redef]
     import rf_keyseal as _keyseal  # type: ignore[no-redef]
     import rf_merkle as _merkle  # type: ignore[no-redef]
     import rf_rotation as _rotation  # type: ignore[no-redef]
     import rf_signer as _signer  # type: ignore[no-redef]
     from rf_filelock import exclusive_file_lock
+
+LOG = logging.getLogger('rightsframes.core')
 
 DATA_DIR = Path(os.environ.get('RF_DATA_DIR', '/data')).absolute()
 DB_PATH = DATA_DIR / 'ledger.db'
@@ -44,15 +50,13 @@ LOCK_PATH = DATA_DIR / 'anchors.lock'
 
 MAX_ENTRY_TYPE = 128
 MAX_PAYLOAD_BYTES = 262144
-# The log cap matches the verifier's 256 MiB member limit: about 54,000 anchors of suite
-# v5 (Ed25519 + ML-DSA-65, ~4.9 KB per line) or 5,700 of suite v6 (~47 KB per line, most
-# of it the 29,792-byte SLH-DSA signature): over 15 years of daily anchors.
-MAX_ANCHOR_BYTES = 268435456
-# The hashed core of an anchor stays small; a whole line holds its signatures too, and a
-# v6 rotation from v6 keys (new and previous keys' signatures) is ~100 KB.
+# An anchor log has at most a million anchors and 16 GiB, as the verifier reads: about 350,000
+# anchors of suite v6 (~48 KB per line, most of it the SLH-DSA signature), 40 years of hourly ones.
+MAX_ANCHOR_BYTES = _anchorlog.MAX_BYTES
+MAX_ANCHORS = _anchorlog.MAX_ANCHORS
+# The hashed core of an anchor stays small; a whole line holds its signatures too.
 MAX_ANCHOR_CORE_BYTES = 65536
-MAX_ANCHOR_LINE_BYTES = 262144
-MAX_ANCHOR_CHAIN_LENGTH = 1000000
+MAX_ANCHOR_LINE_BYTES = _anchorlog.MAX_LINE_BYTES
 
 ANCHOR_SCHEMA_V2 = 'rf.anchor.v2'
 ANCHOR_SCHEMA_V3 = 'rf.anchor.v3'
@@ -100,10 +104,12 @@ DEFAULT_SUITE = 'v6'
 # keys sealed under RF_KEY_PASSPHRASE when set); keep it OFF the node, so stealing the
 # node's keys does not also steal the keys that can rotate past them. next_key.json in
 # the data directory names the prepared pair (public ids only) until anchors commit to it.
-# Verification results reach the API and /health, so they never carry exception text;
-# the independent verifier names the exact rotation rule broken.
+# Verification results reach the API and /health, so they never carry exception text (the
+# log does); the independent verifier names the exact rotation rule broken.
 ROTATION_FAILED = ('key rotation rules broken at anchor {index}; verify an exported bundle '
                    'with verifier/rf_verify.py for the reason')
+LEDGER_UNREADABLE = 'ledger unreadable'
+NO_ANCHORS = 'no anchors'
 NEXT_KEY_NAME = 'next_key.json'
 NEXT_KEY_SCHEMA = 'rf.next-key.v1'      # a kit of suite v5 keys (Ed25519 + ML-DSA-65)
 NEXT_KEY_SCHEMA_V2 = 'rf.next-key.v2'   # a kit of suite v6 keys (+ ML-DSA-87, SLH-DSA)
@@ -725,20 +731,75 @@ def _ledger_rows(conn: sqlite3.Connection) -> sqlite3.Cursor:
     )
 
 
-def _ledger_snapshot() -> list[tuple[Any, ...]]:
-    """Every ledger row from ONE read (a single SQLite snapshot, even under concurrent appends)."""
-    conn = _connect()
-    try:
-        return _ledger_rows(conn).fetchall()
-    finally:
-        conn.close()
+@contextlib.contextmanager
+def _ledger_snapshot() -> Iterator[sqlite3.Cursor]:
+    """Every ledger row in order, one at a time, from ONE read (a single SQLite snapshot, even
+    under concurrent appends)."""
+    with contextlib.closing(_connect()) as conn:
+        yield _ledger_rows(conn)
+
+
+class _LedgerStates:
+    """What anchors commit to at some ledger sizes: the hash of the last entry (`heads`) and the
+    Merkle root over all of them (`roots`), by size. Fed every entry in order, it keeps no more
+    than that. `whole` keeps the tree growing after the last of `sizes`, for root()."""
+
+    def __init__(self, sizes: Iterable[Any] = (), whole: bool = False) -> None:
+        self.heads: dict[int, str] = {0: '0' * 64}
+        self.roots: dict[int, str] = {0: _merkle.EMPTY_ROOT}
+        self.count, self.head = 0, '0' * 64  # of the last entry it was fed
+        self._sizes = {size for size in sizes if type(size) is int and size > 0}
+        self.last = max(self._sizes, default=0)
+        self._whole = whole
+        self._tree: _merkle.CompactRange | None = _merkle.CompactRange()
+
+    def add(self, entry_id: int, entry_hash: str) -> None:
+        self.count, self.head = entry_id, entry_hash
+        if entry_id in self._sizes:
+            self.heads[entry_id] = entry_hash
+        tree = self._tree
+        if tree is None or not self._whole and tree.size >= self.last:
+            return
+        try:
+            tree.append(entry_hash)
+        except ValueError:  # no hash at all: there is no root from here on
+            self._tree = None
+            return
+        if tree.size in self._sizes:
+            self.roots[tree.size] = tree.root()
+
+    def root(self) -> str:
+        """The Merkle root over every entry it was fed (`whole` only)."""
+        if self._tree is None:
+            raise ValueError('an entry has no entry hash')
+        return self._tree.root()
+
+
+def _states_at(conn: sqlite3.Connection, sizes: Iterable[Any]) -> _LedgerStates:
+    """The states of a ledger at `sizes`, from its entry hashes as they are stored."""
+    states = _LedgerStates(sizes)
+    for entry_id, entry_hash in conn.execute(
+            'SELECT id, entry_hash FROM ledger_entries WHERE id <= ? ORDER BY id ASC', (states.last,)):
+        states.add(entry_id, str(entry_hash))
+    return states
 
 
 def verify_chain() -> tuple[bool, str]:
-    return _check_chain_rows(_ledger_snapshot())
+    return _check_chain()
 
 
-def _check_chain_rows(rows: Iterable[tuple[Any, ...]]) -> tuple[bool, str]:
+def _check_chain(states: _LedgerStates | None = None) -> tuple[bool, str]:
+    """Verify every entry in one read; `states`, if given, learns the entries that verified."""
+    try:
+        with _ledger_snapshot() as rows:
+            return _check_chain_rows(rows, states)
+    except sqlite3.DatabaseError as exc:
+        LOG.warning('the ledger cannot be read: %s', exc)
+        return False, LEDGER_UNREADABLE
+
+
+def _check_chain_rows(rows: Iterable[tuple[Any, ...]],
+                      states: _LedgerStates | None = None) -> tuple[bool, str]:
     expected_id = 1
     expected_previous = '0' * 64
 
@@ -766,9 +827,11 @@ def _check_chain_rows(rows: Iterable[tuple[Any, ...]]) -> tuple[bool, str]:
             )
         )
 
-        if not secrets.compare_digest(expected_hash, entry_hash):
+        if expected_hash != entry_hash:
             return False, f'hash mismatch at {entry_id}'
 
+        if states is not None:
+            states.add(entry_id, entry_hash)
         expected_previous = entry_hash
         expected_id += 1
 
@@ -797,33 +860,16 @@ def _anchor_log_is_torn() -> bool:
         return handle.read(1) != b'\n'
 
 
-def _read_anchors() -> list[dict[str, Any]]:
-    if not ANCHOR_PATH.exists():
-        return []
-
-    if ANCHOR_PATH.stat().st_size > MAX_ANCHOR_BYTES:
-        raise ValueError('anchor log exceeds maximum size')
-
+def _read_anchors() -> _anchorlog.AnchorLog:
+    """The anchor log, once every line of it is known to be an object. Nothing of it is held in
+    memory: each look at an anchor reads it again."""
+    anchors = _anchorlog.AnchorLog(ANCHOR_PATH)
     # Every anchor is written as one line ending in a newline. A missing final newline
     # means an append was cut short; refuse to parse (or append after) a torn tail.
-    if _anchor_log_is_torn():
+    if anchors.torn:
         raise AnchorLogTornError(ANCHOR_TORN_MESSAGE)
-
-    anchors: list[dict[str, Any]] = []
-
-    with ANCHOR_PATH.open('r', encoding='utf-8') as handle:
-        for line_number, line in enumerate(handle, 1):
-            if len(line.encode('utf-8')) > MAX_ANCHOR_LINE_BYTES:
-                raise ValueError(f'anchor line too large at {line_number}')
-            if not line.strip():
-                continue
-            item = json.loads(line)
-            if not isinstance(item, dict):
-                raise ValueError(f'anchor is not an object at {line_number}')
-            anchors.append(item)
-            if len(anchors) > MAX_ANCHOR_CHAIN_LENGTH:
-                raise ValueError('anchor chain exceeds maximum length')
-
+    for _ in anchors:
+        pass
     return anchors
 
 
@@ -848,6 +894,10 @@ def _append_anchor_line(anchor: dict[str, Any]) -> None:
 
     if len(line) > MAX_ANCHOR_LINE_BYTES:
         raise ValueError('anchor exceeds maximum size')
+    # Past these limits neither the node nor the verifier would read the log any more.
+    if ANCHOR_PATH.exists() and ANCHOR_PATH.stat().st_size + len(line) > MAX_ANCHOR_BYTES \
+            or anchor.get('seq', 0) > MAX_ANCHORS:
+        raise ValueError('the anchor log is full; nothing was written')
 
     with ANCHOR_PATH.open('ab') as handle:
         handle.write(line)
@@ -872,7 +922,7 @@ def _select_slh_signer(pq_signer: tuple[Any, str] | None) -> tuple[Any, str] | N
         raise ValueError(f'SLH-DSA anchor signing unavailable: {exc}') from exc
 
 
-def _select_pq_signer(anchors: list[dict[str, Any]]) -> tuple[Any, str] | None:
+def _select_pq_signer(anchors: Sequence[dict[str, Any]]) -> tuple[Any, str] | None:
     """Decide whether the next anchor is hybrid; refuse any post-quantum downgrade."""
     mode = pq_mode()
     already_pq = any(item.get('schema') in HYBRID_SCHEMAS for item in anchors)
@@ -889,7 +939,20 @@ def _select_pq_signer(anchors: list[dict[str, Any]]) -> tuple[Any, str] | None:
         raise ValueError(f'post-quantum anchor signing unavailable: {exc}') from exc
 
 
-def _check_extends_newest_anchor(rows: list[tuple[Any, ...]], anchors: list[dict[str, Any]],
+def _verified_ledger(anchors: Sequence[dict[str, Any]]) -> _LedgerStates:
+    """The state to anchor after `anchors`: a ledger that does not verify is a ValueError.
+
+    One read verifies the entries, takes the head and builds the Merkle tree, so an entry
+    written (or forged) after verification can never be signed unverified.
+    """
+    states = _LedgerStates([anchors[-1].get('ledger_count')] if anchors else (), whole=True)
+    ok, reason = _check_chain(states)
+    if not ok:
+        raise ValueError(f'ledger verification failed: {reason}')
+    return states
+
+
+def _check_extends_newest_anchor(states: _LedgerStates, anchors: Sequence[dict[str, Any]],
                                  created_at: str) -> None:
     """Refuse to anchor state that contradicts what the newest anchor already signed.
 
@@ -901,8 +964,8 @@ def _check_extends_newest_anchor(rows: list[tuple[Any, ...]], anchors: list[dict
     predecessor, so the anchor log could never verify again. The same is true of an
     anchor dated before its predecessor, which the independent verifier rejects.
 
-    `rows` must already have passed _check_chain_rows (ids 1..n, hashes chained). This
-    is a consistency guard for the signer, not a defence against an attacker who can
+    `states` comes from _verified_ledger (ids 1..n, hashes chained). This is a
+    consistency guard for the signer, not a defence against an attacker who can
     rewrite the data directory, anchor log included: only anchor pins held elsewhere
     detect that.
     """
@@ -917,11 +980,10 @@ def _check_extends_newest_anchor(rows: list[tuple[Any, ...]], anchors: list[dict
             or not isinstance(head, str) or not isinstance(previous_created, str)
             or not isinstance(newest.get('anchor_hash'), str)):
         raise ValueError(f'anchor {seq} is malformed; refusing to anchor after it')
-    if count > len(rows):
-        raise ValueError(f'ledger has {len(rows)} entries but anchor {seq} signed {count}; '
+    if count > states.count:
+        raise ValueError(f'ledger has {states.count} entries but anchor {seq} signed {count}; '
                          'refusing to anchor a truncated ledger')
-    stored = str(rows[count - 1][5]) if count else '0' * 64
-    if stored != head:
+    if states.heads[count] != head:
         raise ValueError(f'ledger entry {count} differs from the head signed by anchor {seq}; '
                          'refusing to anchor rewritten history')
     if created_at < previous_created:
@@ -966,7 +1028,7 @@ def _read_next_key() -> dict[str, Any] | None:
     return record
 
 
-def _check_node_keys_sign_newest(anchors: list[dict[str, Any]], key_id: str,
+def _check_node_keys_sign_newest(anchors: Sequence[dict[str, Any]], key_id: str,
                                  pq_signer: tuple[Any, str] | None,
                                  slh_signer: tuple[Any, str] | None = None) -> None:
     """The node's keys must be the keys of the newest anchor's key period."""
@@ -981,7 +1043,7 @@ def _check_node_keys_sign_newest(anchors: list[dict[str, Any]], key_id: str,
                          'was interrupted, finish it: tools/rf_rotate_keys.py rotate --kit KIT')
 
 
-def _next_commitment(anchors: list[dict[str, Any]], key_id: str,
+def _next_commitment(anchors: Sequence[dict[str, Any]], key_id: str,
                      pq_signer: tuple[Any, str] | None,
                      slh_signer: tuple[Any, str] | None = None,
                      at: str | None = None) -> tuple[str | None, dict[str, Any] | None]:
@@ -1031,7 +1093,7 @@ def create_anchor() -> dict[str, Any]:
         return _append_anchor(private, key_id, _read_anchors())
 
 
-def _append_anchor(private: Any, key_id: str, anchors: list[dict[str, Any]],
+def _append_anchor(private: Any, key_id: str, anchors: Sequence[dict[str, Any]],
                    replacement: tuple[str, dt.timedelta] | None = None) -> dict[str, Any]:
     """Sign and append the next anchor after `anchors`; the caller holds the anchor lock.
 
@@ -1040,16 +1102,9 @@ def _append_anchor(private: Any, key_id: str, anchors: list[dict[str, Any]],
     passed (replace_lost_kit). An anchor that restates a pending replacement, or makes
     one, is checked against the key-period rules before it is written.
     """
-    # Verify, take the head and build the Merkle leaves from ONE snapshot, so an
-    # entry written (or forged) after verification can never be signed unverified.
-    rows = _ledger_snapshot()
-    ok, reason = _check_chain_rows(rows)
-    if not ok:
-        raise ValueError(f'ledger verification failed: {reason}')
-    row = (rows[-1][0], rows[-1][5]) if rows else None
-
+    ledger = _verified_ledger(anchors)
     created_at = _utc_now()
-    _check_extends_newest_anchor(rows, anchors, created_at)
+    _check_extends_newest_anchor(ledger, anchors, created_at)
     pq_signer = _select_pq_signer(anchors)
     slh_signer = _select_slh_signer(pq_signer)
     _check_node_keys_sign_newest(anchors, key_id, pq_signer, slh_signer)
@@ -1058,9 +1113,6 @@ def _append_anchor(private: Any, key_id: str, anchors: list[dict[str, Any]],
     previous_anchor_hash = (
         anchors[-1]['anchor_hash'] if anchors else '0' * 64
     )
-
-    last_id = int(row[0]) if row else 0
-    head_hash = str(row[1]) if row else '0' * 64
 
     sequence = len(anchors) + 1
     if replacement is not None:
@@ -1080,15 +1132,15 @@ def _append_anchor(private: Any, key_id: str, anchors: list[dict[str, Any]],
         'schema': ANCHOR_SCHEMA_V2,
         'seq': sequence,
         'created_at': created_at,
-        'ledger_count': last_id,
-        'ledger_head': head_hash,
+        'ledger_count': ledger.count,
+        'ledger_head': ledger.head,
         'prev_anchor_hash': previous_anchor_hash,
         'key_id': key_id,
     }
     if pq_signer is not None:
         core['schema'] = ANCHOR_SCHEMA_V5 if commitment else ANCHOR_SCHEMA_V4
         core['pq_key_id'] = pq_signer[1]
-        core['merkle_root'] = _merkle.merkle_root(str(item[5]) for item in rows)
+        core['merkle_root'] = ledger.root()
         if commitment:
             core['next_key_digest'] = commitment
         if slh_signer is not None:
@@ -1119,7 +1171,7 @@ def _append_anchor(private: Any, key_id: str, anchors: list[dict[str, Any]],
         # Never write an anchor the key-period rules (and so every verifier) would refuse.
         periods = _rotation.KeyPeriods.for_log(anchors, key_id, core['pq_key_id'],
                                                core.get('slh_key_id'))
-        for index, item in enumerate(anchors + [anchor], 1):
+        for index, item in enumerate(itertools.chain(anchors, [anchor]), 1):
             periods.anchor(item, index)
             periods.signed(item.get('schema') in HYBRID_SCHEMAS)
 
@@ -1128,20 +1180,39 @@ def _append_anchor(private: Any, key_id: str, anchors: list[dict[str, Any]],
     return anchor
 
 
+class _AnchorsUnverifiable(Exception):
+    """The anchor log cannot even be read, or the node's key not opened: why, in words for /health."""
+
+
+def _anchors_and_key_id(node_key_id: Callable[[], str]) -> tuple[_anchorlog.AnchorLog, str]:
+    try:
+        key_id = node_key_id()
+        return _read_anchors(), key_id
+    except (AnchorLogTornError, _AnchorsUnverifiable) as exc:
+        raise _AnchorsUnverifiable(str(exc)) from exc
+    except Exception as exc:
+        LOG.warning('the anchors cannot be verified: %s', exc)
+        raise _AnchorsUnverifiable('anchor verification initialization failed') from exc
+
+
+def _signing_key_id() -> str:
+    return load_or_create_keypair()[2]
+
+
+def _public_key_id() -> str:
+    key_id = _node_public_ids()[1]
+    if KEY_ID_PATH.exists() and KEY_ID_PATH.read_text(encoding='utf-8').strip() != key_id:
+        raise _AnchorsUnverifiable('signing key identity mismatch')
+    return key_id
+
+
 def verify_anchors() -> tuple[bool, str]:
     """Verify the anchor log; also fails when the node cannot open its signing key (health)."""
     try:
-        _, _, current_key_id = load_or_create_keypair()
-        anchors = _read_anchors()
-    except AnchorLogTornError:
-        return False, ANCHOR_TORN_MESSAGE
-    except Exception:
-        return False, 'anchor verification initialization failed'
-
-    if not anchors:
-        return True, 'no anchors'
-
-    return _verify_anchor_records(anchors, current_key_id)
+        anchors, key_id = _anchors_and_key_id(_signing_key_id)
+    except _AnchorsUnverifiable as exc:
+        return False, str(exc)
+    return _verify_anchor_records(anchors, key_id)
 
 
 def verify_anchor_log() -> tuple[bool, str]:
@@ -1152,41 +1223,72 @@ def verify_anchor_log() -> tuple[bool, str]:
     so verify_anchors) refuses as ambiguous.
     """
     try:
-        _, current_key_id, _, _ = _node_public_ids()
-        if KEY_ID_PATH.exists() and KEY_ID_PATH.read_text(encoding='utf-8').strip() != current_key_id:
-            return False, 'signing key identity mismatch'
-        anchors = _read_anchors()
-    except AnchorLogTornError:
-        return False, ANCHOR_TORN_MESSAGE
-    except Exception:
-        return False, 'anchor verification initialization failed'
+        anchors, key_id = _anchors_and_key_id(_public_key_id)
+    except _AnchorsUnverifiable as exc:
+        return False, str(exc)
+    return _verify_anchor_records(anchors, key_id)
 
-    if not anchors:
-        return True, 'no anchors'
 
-    return _verify_anchor_records(anchors, current_key_id)
+def verify_node() -> tuple[tuple[bool, str], tuple[bool, str]]:
+    """What verify_chain() and verify_anchors() say, from one read of the ledger."""
+    # Anchors first, so that concurrently appended anchors never outrun the ledger's snapshot.
+    try:
+        anchors, key_id = _anchors_and_key_id(_signing_key_id)
+    except _AnchorsUnverifiable as exc:
+        return verify_chain(), (False, str(exc))
+    survey = _survey_anchors(anchors)
+    states = _LedgerStates(survey.sizes)
+    chain = _check_chain(states)
+    # After an entry that does not verify, the anchors are compared with the hashes as stored.
+    return chain, _verify_anchor_records(anchors, key_id, survey, states if chain[0] else None)
 
 
 def verify_existing_ledger() -> tuple[tuple[bool, str], tuple[bool, str]]:
     """Check an existing ledger and its anchors using public keys and one read transaction."""
     # Read anchors first so concurrently appended anchors never outrun the DB snapshot.
     anchors = _read_anchors()
+    survey = _survey_anchors(anchors)
+    states = _LedgerStates(survey.sizes)
     uri = DB_PATH.as_uri() + '?mode=ro'
     with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
-        conn.execute('BEGIN')
-        chain = _check_chain_rows(_ledger_rows(conn))
-        if not chain[0]:
-            return chain, (False, 'anchor checks skipped after chain failure')
-        if not anchors:
-            return chain, (True, 'no anchors')
-        public_key = serialization.load_pem_public_key(PUBLIC_KEY_PATH.read_bytes())
-        if not isinstance(public_key, Ed25519PublicKey):
-            return chain, (False, 'expected an Ed25519 public key')
-        key_id = _key_id(public_key.public_bytes(serialization.Encoding.Raw,
-                                                 serialization.PublicFormat.Raw))
-        if KEY_ID_PATH.exists() and KEY_ID_PATH.read_text(encoding='utf-8').strip() != key_id:
-            return chain, (False, 'signing key identity mismatch')
-        return chain, _verify_anchor_records(anchors, key_id, conn, public_key)
+        chain = _check_chain_rows(_ledger_rows(conn), states)
+    if not chain[0]:
+        return chain, (False, 'anchor checks skipped after chain failure')
+    if not len(anchors):
+        return chain, (True, NO_ANCHORS)
+    public_key = serialization.load_pem_public_key(PUBLIC_KEY_PATH.read_bytes())
+    if not isinstance(public_key, Ed25519PublicKey):
+        return chain, (False, 'expected an Ed25519 public key')
+    key_id = _key_id(public_key.public_bytes(serialization.Encoding.Raw,
+                                             serialization.PublicFormat.Raw))
+    if KEY_ID_PATH.exists() and KEY_ID_PATH.read_text(encoding='utf-8').strip() != key_id:
+        return chain, (False, 'signing key identity mismatch')
+    return chain, _verify_anchor_records(anchors, key_id, survey, states, public_key)
+
+
+class _AnchorSurvey(NamedTuple):
+    """What verifying an anchor log needs to know before its first anchor."""
+    sizes: set[int]                         # the ledger sizes its anchors name
+    first_hybrid: int | None                # the first anchor with a post-quantum signature
+    first_v6: int | None                    # the first one of signature suite v6
+    rotations: list[tuple[int, dict[str, Any]]]  # they carry the keys of the other key periods
+
+
+def _survey_anchors(anchors: Iterable[dict[str, Any]]) -> _AnchorSurvey:
+    sizes: set[int] = set()
+    first_hybrid = first_v6 = None
+    rotations = []
+    for index, anchor in enumerate(anchors, 1):
+        if type(anchor.get('ledger_count')) is int:
+            sizes.add(anchor['ledger_count'])
+        schema = anchor.get('schema')
+        if first_hybrid is None and schema in HYBRID_SCHEMAS:
+            first_hybrid = index
+        if first_v6 is None and schema == ANCHOR_SCHEMA_V6:
+            first_v6 = index
+        if _rotation.is_rotation(anchor):
+            rotations.append((index, anchor))
+    return _AnchorSurvey(sizes, first_hybrid, first_v6, rotations)
 
 
 def _anchor_fields(anchor: dict[str, Any]) -> tuple[tuple[str, ...], set[str]]:
@@ -1210,18 +1312,17 @@ def _anchor_fields(anchor: dict[str, Any]) -> tuple[tuple[str, ...], set[str]]:
     return ANCHOR_CORE_V2, {'anchor_hash', 'signature'}
 
 
-def _period_public_keys(anchors: list[dict[str, Any]]) -> dict[str, Any]:
+def _period_public_keys(rotations: Iterable[dict[str, Any]]) -> dict[str, Any]:
     """Public key objects of every earlier key period, from the rotation anchors."""
     keys: dict[str, Any] = {}
-    for anchor in anchors:
-        if _rotation.is_rotation(anchor):
-            parsed = _rotation.parse_rotation(anchor)
-            for prefix, suite in (('', parsed['suite']), ('prev_', parsed['prev_suite'])):
-                keys[parsed[f'{prefix}key_id']] = Ed25519PublicKey.from_public_bytes(parsed[f'{prefix}ed_raw'])
-                keys[parsed[f'{prefix}pq_key_id']] = _keys.public_from_raw(suite.pq, parsed[f'{prefix}pq_raw'])
-                if suite.slh is not None:
-                    keys[parsed[f'{prefix}slh_key_id']] = _keys.public_from_raw(
-                        suite.slh, parsed[f'{prefix}slh_raw'])
+    for anchor in rotations:
+        parsed = _rotation.parse_rotation(anchor)
+        for prefix, suite in (('', parsed['suite']), ('prev_', parsed['prev_suite'])):
+            keys[parsed[f'{prefix}key_id']] = Ed25519PublicKey.from_public_bytes(parsed[f'{prefix}ed_raw'])
+            keys[parsed[f'{prefix}pq_key_id']] = _keys.public_from_raw(suite.pq, parsed[f'{prefix}pq_raw'])
+            if suite.slh is not None:
+                keys[parsed[f'{prefix}slh_key_id']] = _keys.public_from_raw(
+                    suite.slh, parsed[f'{prefix}slh_raw'])
     return keys
 
 
@@ -1244,26 +1345,29 @@ def _verify_slh(public: Any, signature: bytes, message: bytes, context: bytes) -
     _SLH_VERIFIED.add(digest)
 
 
-def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
-                           snapshot: sqlite3.Connection | None = None,
+def _verify_anchor_records(anchors: Sequence[dict[str, Any]], current_key_id: str,
+                           survey: _AnchorSurvey | None = None,
+                           states: _LedgerStates | None = None,
                            public_key: Ed25519PublicKey | None = None) -> tuple[bool, str]:
+    """Verify every anchor and compare it with the ledger: with `states`, its states at the
+    survey's sizes, or with the entry hashes as they are stored."""
+    if not len(anchors):
+        return True, NO_ANCHORS
     previous_anchor_hash = '0' * 64
     previous_ledger_count = 0
     previous_created = ''
     seen_pq = False
     seen_merkle = False
     seen_v6 = False
-    ledger_heads: list[str] = []
-    merkle_claims: dict[int, list[tuple[int, str]]] = {}
+    claims: list[tuple[int, str, str | None]] = []  # each anchor's ledger count, head and root
 
     # The node's keys are the keys of the newest key period; earlier periods' public keys
     # come from the rotation anchors, which carry them.
     node_pq: tuple[Any, str] | None = None
     node_slh: tuple[Any, str] | None = None
-    first_hybrid = next((i for i, a in enumerate(anchors, 1)
-                         if isinstance(a, dict) and a.get('schema') in HYBRID_SCHEMAS), None)
-    first_v6 = next((i for i, a in enumerate(anchors, 1)
-                     if isinstance(a, dict) and a.get('schema') == ANCHOR_SCHEMA_V6), None)
+    survey = survey or _survey_anchors(anchors)
+    first_hybrid, first_v6 = survey.first_hybrid, survey.first_v6
+    rotations = [anchor for _, anchor in survey.rotations]
     if first_hybrid is not None:
         try:
             node_pq = load_pq_public_key()
@@ -1275,13 +1379,12 @@ def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
         if first_v6 is not None and node_slh is None:
             return False, f'SLH-DSA public key missing for anchor {first_v6}'
     try:
-        period_keys = _period_public_keys(anchors)
-        periods = _rotation.KeyPeriods.for_log(anchors, current_key_id,
+        period_keys = _period_public_keys(rotations)
+        periods = _rotation.KeyPeriods.for_log(rotations, current_key_id,
                                                node_pq[1] if node_pq else None,
                                                node_slh[1] if node_slh else None)
     except _rotation.RotationError:
-        return False, ROTATION_FAILED.format(index=next(
-            (i for i, a in enumerate(anchors, 1) if _rotation.is_rotation(a)), 1))
+        return False, ROTATION_FAILED.format(index=survey.rotations[0][0])
     except Exception:
         return False, 'anchor verification initialization failed'
     if public_key is not None:
@@ -1295,9 +1398,7 @@ def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
         try:
             sequence = int(anchor['seq'])
             ledger_count = int(anchor['ledger_count'])
-            # Compared with the ledger entry it names once the signature
-            # chain is verified (below).
-            ledger_heads.append(str(anchor['ledger_head']))
+            ledger_head = str(anchor['ledger_head'])
             previous_hash = str(anchor['prev_anchor_hash'])
             anchor_hash = str(anchor['anchor_hash'])
             signature = _b64_canonical(anchor['signature'])
@@ -1326,6 +1427,7 @@ def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
         hybrid = schema in HYBRID_SCHEMAS
         merkle = schema in MERKLE_SCHEMAS
         v6 = schema == ANCHOR_SCHEMA_V6
+        root = None
 
         if legacy and hybrid:
             return False, f'anchor {index} claims {schema} without a key identity'
@@ -1359,11 +1461,10 @@ def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
                     if not isinstance(root, str) or len(root) != 64 or \
                             root.strip('0123456789abcdef'):
                         return False, f'anchor {index} malformed'
-                    merkle_claims.setdefault(ledger_count, []).append((index, root))
         except (KeyError, ValueError):
             return False, f'anchor {index} malformed'
 
-        if not secrets.compare_digest(expected_hash, anchor_hash):
+        if expected_hash != anchor_hash:
             return False, f'anchor hash mismatch at {index}'
 
         try:
@@ -1398,6 +1499,8 @@ def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
             seen_v6 = True
         periods.signed(hybrid)
 
+        # Compared with the ledger once the signature chain is verified (below).
+        claims.append((ledger_count, ledger_head, root))
         previous_anchor_hash = anchor_hash
         previous_ledger_count = ledger_count
         previous_created = created
@@ -1407,67 +1510,24 @@ def _verify_anchor_records(anchors: list[dict[str, Any]], current_key_id: str,
         return False, ('the node keys are not the keys of the newest key period; if a key '
                        'rotation was interrupted, finish it: tools/rf_rotate_keys.py rotate --kit KIT')
 
-    try:
-        with (contextlib.nullcontext(snapshot) if snapshot is not None
-              else contextlib.closing(_connect())) as anchor_conn:
-            if snapshot is None:
-                anchor_conn.execute('BEGIN')
-            row = anchor_conn.execute(
-                'SELECT id, entry_hash FROM ledger_entries ORDER BY id DESC LIMIT 1'
-            ).fetchone()
-            for index, item in enumerate(anchors, 1):
-                anchored_count = int(item['ledger_count'])
-                if anchored_count == 0:
-                    stored_head = '0' * 64
-                else:
-                    found = anchor_conn.execute(
-                        'SELECT entry_hash FROM ledger_entries WHERE id = ?',
-                        (anchored_count,),
-                    ).fetchone()
-                    if found is None:
-                        return (
-                            False,
-                            f'anchor {index} references missing ledger entry '
-                            f'{anchored_count}',
-                        )
-                    stored_head = str(found[0])
-                if not secrets.compare_digest(
-                    stored_head, ledger_heads[index - 1]
-                ):
-                    return (
-                        False,
-                        f'anchor {index} ledger head differs from ledger '
-                        f'entry {anchored_count}',
-                    )
-            if merkle_claims:
-                hashes = [str(item[0]) for item in anchor_conn.execute(
-                    'SELECT entry_hash FROM ledger_entries WHERE id <= ? ORDER BY id ASC',
-                    (max(merkle_claims),),
-                ).fetchall()]
-                try:
-                    roots = _merkle.roots_at(hashes, merkle_claims)
-                except ValueError:
-                    return False, 'merkle commitment references missing ledger entries'
-                for count, claims in merkle_claims.items():
-                    for index, claimed in claims:
-                        if not secrets.compare_digest(roots[count], claimed):
-                            return False, f'merkle root mismatch at anchor {index}'
-    except sqlite3.Error:
-        return False, 'ledger unreadable'
-
-    current_count = int(row[0]) if row else 0
-    current_head = str(row[1]) if row else '0' * 64
-
-    latest = anchors[-1]
-
-    if int(latest['ledger_count']) > current_count:
-        return False, 'ledger is shorter than latest anchor'
-
-    if int(latest['ledger_count']) == current_count:
-        if latest['ledger_head'] != current_head:
-            return False, 'ledger head differs from latest anchor'
-
-    return True, f'verified {len(anchors)} anchors'
+    if states is None:
+        try:
+            with contextlib.closing(_connect()) as conn:
+                states = _states_at(conn, survey.sizes)
+        except sqlite3.DatabaseError as exc:
+            LOG.warning('the ledger cannot be read: %s', exc)
+            return False, LEDGER_UNREADABLE
+    for index, (count, head, _) in enumerate(claims, 1):
+        if count not in states.heads:
+            return False, f'anchor {index} references missing ledger entry {count}'
+        if states.heads[count] != head:
+            return False, f'anchor {index} ledger head differs from ledger entry {count}'
+    for index, (count, _, root) in enumerate(claims, 1):
+        if root is not None and count not in states.roots:
+            return False, 'merkle commitment references missing ledger entries'
+        if root is not None and states.roots[count] != root:
+            return False, f'merkle root mismatch at anchor {index}'
+    return True, f'verified {len(claims)} anchors'
 
 
 def _write_kit_file(directory: Path, name: str, data: bytes) -> None:
@@ -1527,7 +1587,7 @@ def _device_signer(role: str, public: Any) -> Any:
     return _signer.ExternalSigner(role, public)
 
 
-def _used_key_ids(anchors: list[dict[str, Any]]) -> set[str]:
+def _used_key_ids(anchors: Iterable[dict[str, Any]]) -> set[str]:
     """Every key id the ledger has used, and the node's own; a kit may reuse none of them."""
     used: set[str] = set()
     for anchor in anchors:
@@ -1959,11 +2019,8 @@ def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
                 raise ValueError('the node private keys do not match its public keys')
         new_ed, new_pq, new_slh = _kit_signers(kit)
 
-        rows = _ledger_snapshot()
-        ok, reason = _check_chain_rows(rows)
-        if not ok:
-            raise ValueError(f'ledger verification failed: {reason}')
-        _check_extends_newest_anchor(rows, anchors, created_at)
+        ledger = _verified_ledger(anchors)
+        _check_extends_newest_anchor(ledger, anchors, created_at)
         following = _generate_kit(new_kit_dir, new_device_roles,
                                   forbidden=set(periods.used) | {i for i in kit_ids if i},
                                   suite=following_suite)
@@ -1975,11 +2032,11 @@ def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
         }
         core = {
             'schema': suite.schema, 'seq': len(anchors) + 1, 'created_at': created_at,
-            'ledger_count': int(rows[-1][0]) if rows else 0,
-            'ledger_head': str(rows[-1][5]) if rows else '0' * 64,
+            'ledger_count': ledger.count,
+            'ledger_head': ledger.head,
             'prev_anchor_hash': newest['anchor_hash'],
             'key_id': kit['key_id'], 'pq_key_id': kit['pq_key_id'],
-            'merkle_root': _merkle.merkle_root(str(item[5]) for item in rows),
+            'merkle_root': ledger.root(),
             'next_key_digest': following['next_key_digest'],
             'rotation': rotation,
         }
@@ -2190,16 +2247,15 @@ def repair_anchor_log() -> dict[str, Any]:
     Under the anchor lock: if the log does not end in a newline, the trailing fragment
     is copied to anchors.torn.<UTC timestamp>.bin (mode 0600), the repair is recorded in
     the ledger itself as a `maintenance.anchor_log.repaired` entry with the fragment's
-    SHA-256, so it is tamper-evident, and the log is rewritten atomically: either terminated (the fragment is a complete JSON object that only lost
-    its newline; verify_anchors still checks its hash and signatures) or truncated to its
-    last complete line. A log that is not torn is left untouched.
+    SHA-256, so it is tamper-evident, and the log's last line is either terminated (the
+    fragment is a complete JSON object that only lost its newline; verify_anchors still
+    checks its hash and signatures) or cut off. Nothing before it is written again, and a
+    log that is not torn is left untouched.
     """
     with _anchor_lock():
         if not ANCHOR_PATH.exists() or not _anchor_log_is_torn():
             return {'status': 'clean'}
-        raw = ANCHOR_PATH.read_bytes()
-        cut = raw.rfind(b'\n') + 1
-        fragment = raw[cut:]
+        fragment = _anchorlog.torn_fragment(ANCHOR_PATH)
         try:
             complete = isinstance(json.loads(fragment.decode('utf-8')), dict)
         except ValueError:
@@ -2216,20 +2272,24 @@ def repair_anchor_log() -> dict[str, Any]:
             'fragment_sha256': _sha256(fragment),
             'quarantine': quarantine.name,
         })
-        _atomic_write(ANCHOR_PATH, raw + b'\n' if complete else raw[:cut], 0o600)
+        with ANCHOR_PATH.open('r+b') as handle:
+            end = handle.seek(0, os.SEEK_END)
+            if complete:
+                handle.write(b'\n')
+            else:
+                handle.truncate(end - len(fragment))
+            handle.flush()
+            os.fsync(handle.fileno())
     return {'status': 'repaired', 'action': action, 'fragment_bytes': len(fragment),
             'quarantine': str(quarantine), 'ledger_entry': entry['id']}
 
 
 def health() -> dict[str, Any]:
-    import logging
-    log = logging.getLogger('rightsframes.core')
-    chain_ok, chain_reason = verify_chain()
-    anchor_ok, anchor_reason = verify_anchors()
+    (chain_ok, chain_reason), (anchor_ok, anchor_reason) = verify_node()
     if not chain_ok:
-        log.warning('ledger verification failed: %s', chain_reason)
+        LOG.warning('ledger verification failed: %s', chain_reason)
     if not anchor_ok:
-        log.warning('anchor verification failed: %s', anchor_reason)
+        LOG.warning('anchor verification failed: %s', anchor_reason)
 
     return {
         'service': 'rightsframes-core',

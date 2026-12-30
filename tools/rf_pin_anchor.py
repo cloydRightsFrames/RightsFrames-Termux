@@ -19,6 +19,7 @@ import re
 import shutil
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -40,9 +41,6 @@ def _load(name: str, rel: str):
 
 _verifier = _load('rf_verify_pintool', 'verifier/rf_verify.py')
 _exporter = _load('rf_export_pintool', 'tools/rf_export_evidence.py')
-# The verifier's limit protects a buyer from a stranger's bundle. Here a node checks its own
-# ledger, which has to go on, and to be backed up, beyond the size of a bundle for others.
-_verifier.MAX_MEMBER_BYTES = sys.maxsize // 2
 
 
 def read_pins(path) -> list[dict[str, Any]]:
@@ -70,7 +68,16 @@ def read_pins(path) -> list[dict[str, Any]]:
     return pins
 
 
+def _newest_anchor(bundle: Path) -> dict[str, Any] | None:
+    line = b''
+    with zipfile.ZipFile(bundle) as archive, archive.open('anchors.jsonl') as lines:
+        for line in lines:
+            pass
+    return json.loads(line) if line else None
+
+
 def _inspect(data_dir, pins):
+    """What the verifier says of the ledger as it is now, and its newest anchor."""
     tmp = tempfile.mkdtemp(prefix='rf-pin-')
     try:
         bundle = Path(tmp) / 'bundle.zip'
@@ -81,12 +88,13 @@ def _inspect(data_dir, pins):
                 str(bundle),
                 pin_anchors=[(p['seq'], p['anchor_hash']) for p in pins],
                 min_anchors=max([p['seq'] for p in pins], default=0),
+                # The limit protects a buyer from a stranger's bundle. Here a node checks its own
+                # ledger, which has to go on beyond the size of a bundle for others.
+                max_member_bytes=sys.maxsize,
             )
         except _verifier.VerificationError as exc:
             raise PinError(f'verification against pins failed: {exc}') from exc
-        members = _verifier._read_members(str(bundle))
-        anchors = _verifier._parse_lines(members['anchors.jsonl'], 'anchors')
-        return report, anchors
+        return report, _newest_anchor(bundle)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -118,10 +126,9 @@ def pin(data_dir, pins_path, create_anchor: bool = False) -> dict[str, Any]:
     pins = read_pins(pins_path)
     if create_anchor:
         _create_anchor(data_dir)
-    report, anchors = _inspect(data_dir, pins)
-    if not anchors:
+    report, latest = _inspect(data_dir, pins)
+    if latest is None:
         raise PinError('no anchors to pin; run with --create-anchor')
-    latest = anchors[-1]
     if any(p['seq'] == latest['seq'] for p in pins):
         return {'status': 'already_pinned', 'seq': latest['seq'],
                 'anchor_hash': latest['anchor_hash'], 'trust_level': report['trust_level']}

@@ -367,7 +367,7 @@ def test_builder_checks_public_keys_and_anchor_form(ledger, monkeypatch):
     with pytest.raises(ValueError, match='not an object'):
         rf_consistency.build_consistency_proof(base, 1)
     anchors_path.write_text(_canon(rows[0]) + '\n' + ' ' * 270000 + '{}\n', encoding='utf-8')
-    with pytest.raises(ValueError, match='exceeds size limit'):
+    with pytest.raises(ValueError, match='anchor line too large at 2'):
         rf_consistency.build_consistency_proof(base, 1)
     # A torn final line (interrupted append) is ignored, as for receipts.
     anchors_path.write_text(''.join(_canon(r) + '\n' for r in rows) + '{"seq": 6', encoding='utf-8')

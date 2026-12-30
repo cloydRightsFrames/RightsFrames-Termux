@@ -294,7 +294,7 @@ else:
 if not ledger_ok:
     out('ledger.pinned', 'skip', 'ledger did not verify')
     out('ledger.pin_age', 'skip', 'ledger did not verify')
-elif not rf_core._read_anchors():
+elif not rf_core._anchorlog.shown(rf_core.ANCHOR_PATH):
     # Nothing is signed yet, so there is nothing to pin (and no public key to export).
     out('ledger.pinned', 'warn', 'no anchors yet: entries are hash-chained but unsigned, so a '
         'database-level attacker could rewrite them. Create and pin the first anchor: python '
@@ -320,7 +320,7 @@ else:
 
     # ledger.pin_age: everything after the newest pin could be rewritten by a key holder.
     try:
-        anchor_list = rf_core._read_anchors()
+        anchor_list = rf_core._anchorlog.shown(rf_core.ANCHOR_PATH)
         pins = []
         if os.path.exists(pins_file):
             for raw in Path(pins_file).read_text(encoding='utf-8').splitlines():

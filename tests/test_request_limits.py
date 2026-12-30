@@ -50,7 +50,8 @@ def _chunks(body, size=16384):
 
 
 def _ledger_count():
-    return len(pkg_rf_core._ledger_snapshot())
+    with pkg_rf_core._ledger_snapshot() as rows:
+        return len(rows.fetchall())
 
 
 def test_chunked_body_over_the_limit_is_refused_even_with_a_valid_key(client):

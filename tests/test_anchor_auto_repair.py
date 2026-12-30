@@ -118,20 +118,19 @@ def test_a_failed_repair_is_logged_and_the_service_still_starts(node, monkeypatc
     assert rf_core.ANCHOR_PATH.read_bytes() == torn
 
 
-def test_a_crash_between_the_record_and_the_rewrite_is_repaired_on_the_next_start(node, monkeypatch):
+def test_a_crash_between_the_record_and_the_repair_is_repaired_on_the_next_start(node, monkeypatch):
     good = rf_core.ANCHOR_PATH.read_bytes()
     _tear()
-    real = rf_core._atomic_write
+    torn, real = rf_core.ANCHOR_PATH.read_bytes(), rf_core.append_entry
 
-    def dies_at_the_log(path, data, mode):
-        if path == rf_core.ANCHOR_PATH:
-            raise OSError('power lost')
-        real(path, data, mode)
+    def dies_after_the_record(entry_type, payload):
+        real(entry_type, payload)
+        raise OSError('power lost')
 
-    monkeypatch.setattr(rf_core, '_atomic_write', dies_at_the_log)
+    monkeypatch.setattr(rf_core, 'append_entry', dies_after_the_record)
     _start()
-    assert len(_repairs()) == 1 and rf_core.ANCHOR_PATH.read_bytes() != good
-    monkeypatch.setattr(rf_core, '_atomic_write', real)
+    assert len(_repairs()) == 1 and rf_core.ANCHOR_PATH.read_bytes() == torn != good
+    monkeypatch.setattr(rf_core, 'append_entry', real)
     _start()
     assert len(_repairs()) == 2 and rf_core.ANCHOR_PATH.read_bytes() == good
     assert rf_core.verify_chain()[0] and rf_core.verify_anchors()[0]

@@ -321,10 +321,10 @@ def test_rf_validate_stored_payload_paths(tmp_path, monkeypatch):
 def test_rf_anchor_read_paths(tmp_path, monkeypatch):
     isolate_rf(tmp_path, monkeypatch)
 
-    assert rf._read_anchors() == []
+    assert list(rf._read_anchors()) == []
 
     rf.ANCHOR_PATH.write_text('\n{}\n', encoding='utf-8')
-    assert rf._read_anchors() == [{}]
+    assert list(rf._read_anchors()) == [{}]
 
     rf.ANCHOR_PATH.write_text('[]\n', encoding='utf-8')
     with pytest.raises(
@@ -344,7 +344,7 @@ def test_rf_anchor_read_paths(tmp_path, monkeypatch):
         rf._read_anchors()
 
     rf.ANCHOR_PATH.write_text('{}\n', encoding='utf-8')
-    monkeypatch.setattr(rf, 'MAX_ANCHOR_CHAIN_LENGTH', 0)
+    monkeypatch.setattr(rf._anchorlog, 'MAX_ANCHORS', 0)
     with pytest.raises(
         ValueError,
         match='anchor chain exceeds maximum length',
@@ -374,9 +374,10 @@ def test_rf_anchor_hash_and_append_limits(tmp_path, monkeypatch):
 def test_rf_anchor_log_size_limit(tmp_path, monkeypatch):
     isolate_rf(tmp_path, monkeypatch)
 
-    oversized = tmp_path / 'oversized.jsonl'
-    oversized.write_bytes(b'x' * (rf.MAX_ANCHOR_BYTES + 1))
-    monkeypatch.setattr(rf, 'ANCHOR_PATH', oversized)
+    monkeypatch.setattr(rf._anchorlog, 'MAX_BYTES', 100)
+    rf.ANCHOR_PATH.write_bytes(b'{}\n' * 33)
+    assert len(rf._read_anchors()) == 33
+    rf.ANCHOR_PATH.write_bytes(b'{}\n' * 34)
 
     with pytest.raises(
         ValueError,
@@ -542,15 +543,14 @@ def test_rf_health_ok_and_degraded(tmp_path, monkeypatch):
     assert healthy['ledger']['ok'] is True
     assert healthy['anchors']['ok'] is True
 
-    monkeypatch.setattr(
-        rf,
-        'verify_chain',
-        lambda: (False, 'broken'),
-    )
+    rf.append_entry('evt', {'n': 1})
+    with sqlite3.connect(rf.DB_PATH) as conn:
+        conn.execute('UPDATE ledger_entries SET payload = \'{"n":2}\'')
 
     degraded = rf.health()
     assert degraded['status'] == 'degraded'
-    assert degraded['ledger']['reason'] == 'broken'
+    assert degraded['ledger'] == {'ok': False, 'reason': 'hash mismatch at 1'}
+    assert degraded['anchors']['ok'] is True
 
 
 def test_evidence_envelope_remaining_paths():

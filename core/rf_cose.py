@@ -34,16 +34,23 @@ import base64
 import datetime as _dt
 import importlib.util
 import json
-import sqlite3
+import os
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
 try:  # imported as core.rf_cose (package) or as rf_cose (core/ on sys.path)
+    from . import rf_anchorlog as _anchorlog
+    from . import rf_consistency as _consistency
     from . import rf_keys as _keys
-    from . import rf_merkle as _merkle
+    from . import rf_merkle_tiles as _tiles
+    from . import rf_receipt as _receipt
 except ImportError:
+    import rf_anchorlog as _anchorlog  # type: ignore[no-redef]
+    import rf_consistency as _consistency  # type: ignore[no-redef]
     import rf_keys as _keys  # type: ignore[no-redef]
-    import rf_merkle as _merkle  # type: ignore[no-redef]
+    import rf_merkle_tiles as _tiles  # type: ignore[no-redef]
+    import rf_receipt as _receipt  # type: ignore[no-redef]
 
 SIDECAR_NAME = 'cose_roots.jsonl'
 SCHEMA = 'rf.cose-roots.v1'
@@ -113,7 +120,7 @@ def encode(value: Any) -> bytes:
 
 # ------------------------------------------------------------- structures ---
 
-def origin_of(anchors: list[dict[str, Any]]) -> str:
+def origin_of(anchors: Sequence[dict[str, Any]]) -> str:
     return ORIGIN_PREFIX + anchors[0]['anchor_hash']
 
 
@@ -140,20 +147,38 @@ def receipt(protected: bytes, signature: bytes, proof_kind: int, proof: list[Any
 
 # ------------------------------------------------------------------ store ---
 
+def stored_roots(data_dir: str | Path) -> Iterator[dict[str, Any]]:
+    """The stored root signatures, one line at a time."""
+    path = Path(data_dir) / SIDECAR_NAME
+    if not path.is_file():
+        return
+    with path.open('rb') as handle:
+        for number, line in enumerate(handle, 1):
+            if not line.endswith(b'\n'):
+                return  # an append was interrupted: sign_roots cuts this off and signs again
+            if not line.strip():
+                continue
+            item = json.loads(line)
+            if not isinstance(item, dict) or item.get('schema') != SCHEMA or not isinstance(item.get('seq'), int):
+                raise ValueError(f'{SIDECAR_NAME} line {number} is malformed')
+            yield item
+
+
 def read_roots(data_dir: str | Path) -> dict[int, dict[str, Any]]:
     """The stored root signatures, by anchor seq."""
-    path = Path(data_dir) / SIDECAR_NAME
-    roots: dict[int, dict[str, Any]] = {}
-    if not path.is_file():
-        return roots
-    for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
-        if not line.strip():
-            continue
-        item = json.loads(line)
-        if not isinstance(item, dict) or item.get('schema') != SCHEMA or not isinstance(item.get('seq'), int):
-            raise ValueError(f'{SIDECAR_NAME} line {number} is malformed')
-        roots[item['seq']] = item
-    return roots
+    return {item['seq']: item for item in stored_roots(data_dir)}
+
+
+def _append_roots(data_dir: Path, items: list[dict[str, Any]]) -> None:
+    lines = b''.join((json.dumps(item, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
+                     for item in items)
+    path = data_dir / SIDECAR_NAME
+    with open(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), 'r+b') as handle:
+        handle.truncate(handle.seek(0, os.SEEK_END) - len(_anchorlog.torn_fragment(path)))
+        handle.seek(0, os.SEEK_END)
+        handle.write(lines)
+        handle.flush()
+        os.fsync(handle.fileno())
 
 
 def _verifier() -> Any:
@@ -168,13 +193,11 @@ def _verifier() -> Any:
 
 # ----------------------------------------------------------------- signing ---
 
-def _ledger_hashes(db_path: Path, count: int) -> list[str]:
-    conn = sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True, timeout=5)
-    try:
-        return [str(row[0]) for row in conn.execute(
-            'SELECT entry_hash FROM ledger_entries WHERE id <= ? ORDER BY id ASC', (count,)).fetchall()]
-    finally:
-        conn.close()
+def _ledger_has_root(data: Path, anchor: dict[str, Any]) -> bool:
+    """Whether the ledger's Merkle root at the anchor's size is the one the anchor commits to."""
+    with _receipt.ledger_of(data) as ledger:
+        return _tiles.proven(data / 'ledger.db', lambda tree: tree.root(
+            ledger, int(anchor['ledger_count'])) == anchor['merkle_root'] or None) is True
 
 
 def _current_signers(core: Any) -> dict[str, tuple[Any, str]]:
@@ -226,10 +249,10 @@ def sign_roots(core: Any, verify: bool = True) -> dict[str, Any]:
         return {'signed': [], 'skipped': {}, 'stored': 0}
     origin = origin_of(anchors)
     data = Path(core.DATA_DIR)
-    stored = read_roots(data)
+    stored = {item['seq'] for item in stored_roots(data)}
     signers = _current_signers(core)
     checker = _verifier()
-    lines, signed, skipped = [], [], {}
+    new, skipped = [], {}
     for anchor in anchors:
         seq = anchor['seq']
         if seq in stored or anchor.get('schema') not in MERKLE_SCHEMAS:
@@ -243,7 +266,7 @@ def sign_roots(core: Any, verify: bool = True) -> dict[str, Any]:
             skipped[seq] = 'signed by an earlier key period'
             continue
         root = bytes.fromhex(anchor['merkle_root'])
-        if _merkle.merkle_root(_ledger_hashes(core.DB_PATH, int(anchor['ledger_count']))) != anchor['merkle_root']:
+        if not _ledger_has_root(data, anchor):
             raise ValueError(f'the ledger does not match the Merkle root of anchor {seq}; no root is signed')
         signatures = []
         for role, kid in usable:
@@ -256,23 +279,18 @@ def sign_roots(core: Any, verify: bool = True) -> dict[str, Any]:
             signatures.append({'alg': COSE_ALGORITHMS[role], 'kid': kid,
                                'protected': base64.b64encode(protected).decode('ascii'),
                                'signature': base64.b64encode(signature).decode('ascii')})
-        lines.append({'schema': SCHEMA, 'seq': seq, 'anchor_hash': anchor['anchor_hash'],
-                      'merkle_root': anchor['merkle_root'], 'tree_size': int(anchor['ledger_count']),
-                      'signatures': signatures})
-        signed.append(seq)
-    if lines:
-        path = data / SIDECAR_NAME
-        existing = path.read_bytes() if path.exists() else b''
-        added = b''.join((json.dumps(line, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
-                         for line in lines)
-        core._atomic_write(path, existing + added, 0o600)
-    return {'signed': signed, 'skipped': skipped, 'stored': len(stored) + len(signed)}
+        new.append({'schema': SCHEMA, 'seq': seq, 'anchor_hash': anchor['anchor_hash'],
+                    'merkle_root': anchor['merkle_root'], 'tree_size': int(anchor['ledger_count']),
+                    'signatures': signatures})
+    if new:
+        _append_roots(data, new)
+    return {'signed': [item['seq'] for item in new], 'skipped': skipped, 'stored': len(stored) + len(new)}
 
 
 # --------------------------------------------------------------- receipts ---
 
 def _root_signatures(data_dir: Path, anchor: dict[str, Any]) -> list[dict[str, Any]]:
-    stored = read_roots(data_dir).get(anchor['seq'])
+    stored = next((item for item in stored_roots(data_dir) if item['seq'] == anchor['seq']), None)
     if stored is None:
         raise CoseUnavailable(f'anchor {anchor["seq"]} has no COSE root signature yet (the daily run '
                               'signs new anchors; python tools/rf_cose_roots.py sign signs the current '
@@ -318,10 +336,6 @@ def _build(data_dir: Path, anchor: dict[str, Any], pems: list[str | None], kind:
 def inclusion_receipts(data_dir: str | Path, entry_id: int, anchor_seq: int | None = None) -> dict[str, Any]:
     """COSE inclusion receipts for one entry, from the JSON receipt's anchor and path.
     Read-only; returns {'receipt': the rf.receipt.v1 dict, 'cose': [(algorithm, bytes)]}."""
-    try:
-        from . import rf_receipt as _receipt
-    except ImportError:
-        import rf_receipt as _receipt  # type: ignore[no-redef]
     data = Path(data_dir).resolve()
     built = _receipt.build_receipt(data, entry_id, anchor_seq)
     proof = [built['tree_size'], built['leaf_index'], [bytes.fromhex(h) for h in built['inclusion_path']]]
@@ -334,12 +348,6 @@ def inclusion_receipts(data_dir: str | Path, entry_id: int, anchor_seq: int | No
 def consistency_receipts(data_dir: str | Path, first_seq: int, second_seq: int | None = None) -> dict[str, Any]:
     """COSE consistency receipts from anchor first_seq to second_seq (default: the newest
     Merkle anchor), signed over the second anchor's root. Read-only."""
-    try:
-        from . import rf_consistency as _consistency
-        from . import rf_receipt as _receipt
-    except ImportError:
-        import rf_consistency as _consistency  # type: ignore[no-redef]
-        import rf_receipt as _receipt  # type: ignore[no-redef]
     data = Path(data_dir).resolve()
     built = _consistency.build_consistency_proof(data, first_seq, second_seq)
     first, second = built['first_anchor'], built['second_anchor']
@@ -347,7 +355,7 @@ def consistency_receipts(data_dir: str | Path, first_seq: int, second_seq: int |
     proof = [size1, size2, [bytes.fromhex(h) for h in built['consistency_path']]]
     # The receipt is signed over the second anchor's root, by the second anchor's key period.
     node = _receipt.node_keys(data, 'COSE receipts', CoseUnavailable)
-    anchors = _receipt._read_anchors(data / 'anchors.jsonl')
+    anchors = _anchorlog.shown(data / 'anchors.jsonl')
     pems = [pem.decode('ascii') if pem else None for pem in _receipt.period_pems(anchors, second, node)[:2]]
     if size1 == size2:
         raise CoseUnavailable('both anchors commit to the same ledger size; nothing to prove')

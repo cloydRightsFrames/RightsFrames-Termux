@@ -21,10 +21,13 @@ existing output file. Entries are exported exactly as stored (forensic export); 
 them is the verifier's job. The checkpoint is read BEFORE the anchors and the anchors
 BEFORE the ledger snapshot, so every exported anchor refers to a ledger prefix present
 in the snapshot and the checkpoint to anchors present in the bundle (both only grow).
+Anchors and entries go into the bundle as they are read, so exporting takes little
+memory at any size of the ledger.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import importlib.util
@@ -33,8 +36,9 @@ import os
 import sqlite3
 import sys
 import zipfile
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -50,7 +54,12 @@ WITNESSED_NAME = 'witnessed_checkpoint.txt'
 CHECKPOINT_PUBLIC_NAME = 'checkpoint_key.pub.pem'
 ZERO_HASH = '0' * 64
 # What the independent verifier reads of one file in a bundle (verifier/rf_verify.py).
-MAX_MEMBER_BYTES = 256 * 1024 * 1024
+# Verifiers before 0.3.0 read 256 MiB, about 600,000 entries.
+MAX_MEMBER_BYTES = 16 * 1024 ** 3
+PIECE_BYTES = 256 * 1024
+# The lines of a ledger take at most twice what the database does, and a ZIP member needs
+# the 64-bit form from 2 GiB on.
+ZIP64_FROM_DATABASE_BYTES = 900 * 1024 ** 2
 
 
 class BundleTooLarge(ValueError):
@@ -106,6 +115,100 @@ def _canonical(value: Any) -> str:
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+class _Members:
+    """The files of a bundle, each written as its pieces come: `files` is what the manifest
+    says of them."""
+
+    def __init__(self, archive: zipfile.ZipFile, limit: float, zip64: bool) -> None:
+        self._archive, self._limit, self._zip64 = archive, limit, zip64
+        self.files: dict[str, dict[str, Any]] = {}
+
+    def add(self, name: str, pieces: Iterable[bytes]) -> None:
+        info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.external_attr = 0o600 << 16
+        digest, size = hashlib.sha256(), 0
+        with self._archive.open(info, 'w', force_zip64=self._zip64) as member:
+            for piece in pieces:
+                size += len(piece)
+                if size > self._limit:
+                    raise BundleTooLarge(
+                        f'{name} would have more than {self._limit / 1e6:.0f} MB, the most that the '
+                        'independent verifier reads of a file: nobody could check this bundle. A receipt '
+                        'for an entry (tools/rf_export_receipt.py) and a proof that the record only grew '
+                        '(tools/rf_export_consistency.py) stay small at any size of the ledger')
+                digest.update(piece)
+                member.write(piece)
+        self.files[name] = {'sha256': digest.hexdigest(), 'bytes': size}
+
+
+def _in_pieces(lines: Iterable[bytes]) -> Iterator[bytes]:
+    piece = bytearray()
+    for line in lines:
+        piece += line
+        if len(piece) >= PIECE_BYTES:
+            yield bytes(piece)
+            piece.clear()
+    yield bytes(piece)
+
+
+class _Anchors:
+    """The complete lines of an anchor log; an append in progress or interrupted is left out."""
+
+    def __init__(self, path: Path, hashes: bool) -> None:
+        self._path, self._wanted = path, hashes
+        self.count = 0
+        self.hashes: list[str] = []  # each anchor's, if they are wanted
+
+    def __iter__(self) -> Iterator[bytes]:
+        if not self._path.is_file():
+            return
+        with self._path.open('rb') as handle:
+            for line in handle:
+                if not line.endswith(b'\n'):
+                    return
+                if line := line.strip():
+                    self.count += 1
+                    if self._wanted:
+                        self.hashes.append(json.loads(line)['anchor_hash'])
+                    yield line + b'\n'
+
+
+class _Entries:
+    """Every entry of a ledger as a line, from one snapshot of the database."""
+
+    def __init__(self, db_path: Path) -> None:
+        self._uri = db_path.as_uri() + '?mode=ro'
+        self.count, self.head = 0, ZERO_HASH
+
+    def __iter__(self) -> Iterator[bytes]:
+        with contextlib.closing(sqlite3.connect(self._uri, uri=True, timeout=5)) as conn:
+            for r in conn.execute('SELECT id, ts, entry_type, payload, prev_hash, entry_hash '
+                                  'FROM ledger_entries ORDER BY id ASC'):
+                self.count, self.head = self.count + 1, str(r[5])
+                yield (_canonical({'id': r[0], 'ts': r[1], 'entry_type': r[2], 'payload': r[3],
+                                   'prev_hash': r[4], 'entry_hash': r[5]}) + '\n').encode('utf-8')
+
+
+def _checkpoint_summary(note: bytes, pem: bytes, anchor_hashes: list[str]) -> dict[str, Any]:
+    """What the manifest says of a witnessed checkpoint, once it matches the exported anchors."""
+    key = serialization.load_pem_public_key(pem)
+    if not isinstance(key, Ed25519PublicKey):
+        raise TypeError('the checkpoint public key is not Ed25519')
+    raw = key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    try:
+        checked = _witness_module().verify_rightsframes_checkpoint(note, anchor_hashes, log_public_raw=raw)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f'{WITNESSED_NAME} does not match the anchor log ({exc}); refusing to '
+                         'export it (export with --no-checkpoint)') from exc
+    return {'checkpoint_size': checked['size'], 'checkpoint_key_id': 'ed25519:' + _sha(raw)}
+
+
+def _is_large(db_path: Path) -> bool:
+    log = db_path.with_name(db_path.name + '-wal')
+    return db_path.stat().st_size + (log.stat().st_size if log.exists() else 0) > ZIP64_FROM_DATABASE_BYTES
 
 
 def export_bundle(data_dir: str | os.PathLike, out_path: str | os.PathLike,
@@ -166,99 +269,52 @@ def export_bundle(data_dir: str | os.PathLike, out_path: str | os.PathLike,
                 raise FileNotFoundError(f'{WITNESSED_NAME} exists but {CHECKPOINT_PUBLIC_NAME} does not')
             checkpoint_pem = (data / CHECKPOINT_PUBLIC_NAME).read_bytes()
 
-    anchor_bytes = b''
-    anchor_count = 0
-    if anchors_path.is_file():
-        raw = anchors_path.read_bytes()
-        cut = raw.rfind(b'\n')
-        complete = raw[:cut + 1] if cut >= 0 else b''
-        lines = [line.strip() for line in complete.split(b'\n') if line.strip()]
-        anchor_bytes = b''.join(line + b'\n' for line in lines)
-        anchor_count = len(lines)
-
-    conn = sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
-    try:
-        ledger_bytes, ledger_count, ledger_head = bytearray(), 0, ZERO_HASH
-        conn.execute('BEGIN')
-        for r in conn.execute('SELECT id, ts, entry_type, payload, prev_hash, entry_hash '
-                              'FROM ledger_entries ORDER BY id ASC'):
-            ledger_bytes += (_canonical({'id': r[0], 'ts': r[1], 'entry_type': r[2], 'payload': r[3],
-                                         'prev_hash': r[4], 'entry_hash': r[5]}) + '\n').encode('utf-8')
-            ledger_count, ledger_head = ledger_count + 1, str(r[5])
-    finally:
-        conn.close()
-
-    checkpoint_summary: dict[str, Any] = {}
-    if checkpoint_note is not None:
-        checkpoint_key = serialization.load_pem_public_key(checkpoint_pem)
-        if not isinstance(checkpoint_key, Ed25519PublicKey):
-            raise TypeError('the checkpoint public key is not Ed25519')
-        checkpoint_raw = checkpoint_key.public_bytes(serialization.Encoding.Raw,
-                                                     serialization.PublicFormat.Raw)
-        hashes = [json.loads(line)['anchor_hash'] for line in anchor_bytes.splitlines()]
-        try:
-            checked = _witness_module().verify_rightsframes_checkpoint(
-                checkpoint_note, hashes, log_public_raw=checkpoint_raw)
-        except (ValueError, KeyError, TypeError) as exc:
-            raise ValueError(f'{WITNESSED_NAME} does not match the anchor log ({exc}); refusing to '
-                             'export it (export with --no-checkpoint)') from exc
-        checkpoint_summary = {'checkpoint_size': checked['size'],
-                              'checkpoint_key_id': 'ed25519:' + _sha(checkpoint_raw)}
-
-    members = {'ledger.jsonl': ledger_bytes, 'anchors.jsonl': anchor_bytes,
-               'signing_key.pub.pem': pub_pem}
-    if pq_pem is not None:
-        members[pq_name] = pq_pem
-    if slh_pem is not None:
-        members[SLH_PUBLIC_KEY_NAME] = slh_pem
-    if checkpoint_note is not None:
-        members['checkpoint'] = checkpoint_note
-        members[CHECKPOINT_PUBLIC_NAME] = checkpoint_pem
-    for name, blob in members.items():
-        if len(blob) > MAX_MEMBER_BYTES and not any_size:
-            raise BundleTooLarge(
-                f'{name} would have {len(blob) / 1e6:.0f} MB, and the independent verifier reads at most '
-                f'{MAX_MEMBER_BYTES / 1e6:.0f} MB of a file: nobody could check this bundle. A receipt for '
-                'an entry (tools/rf_export_receipt.py) and a proof that the record only grew '
-                '(tools/rf_export_consistency.py) stay small at any size of the ledger')
     if v6:
         schema = BUNDLE_SCHEMA_V4
     elif pq_pem is not None:
         schema = BUNDLE_SCHEMA_V3 if checkpoint_note is not None else BUNDLE_SCHEMA_V2
     else:
         schema = BUNDLE_SCHEMA
-    manifest = {
-        'schema': schema,
-        'created_at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z'),
-        'files': {name: {'sha256': _sha(blob), 'bytes': len(blob)} for name, blob in members.items()},
-        'ledger_count': ledger_count,
-        'ledger_head': ledger_head,
-        'anchor_count': anchor_count,
-        'key_id': key_id,
-    }
-    if pq_key_id is not None:
-        manifest['pq_key_id'] = pq_key_id
-    if slh_key_id is not None:
-        manifest['slh_key_id'] = slh_key_id
-    manifest.update(checkpoint_summary)
-    members = {'manifest.json': _canonical(manifest).encode('utf-8'), **members}
 
-    try:
-        with open(out, 'xb') as handle, zipfile.ZipFile(handle, 'w') as archive:
-            for name, blob in members.items():
-                info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-                info.compress_type = zipfile.ZIP_DEFLATED
-                info.external_attr = 0o600 << 16
-                archive.writestr(info, blob)
-    except FileExistsError:
-        raise
-    except Exception:
+    def write(handle: BinaryIO) -> dict[str, Any]:
+        with zipfile.ZipFile(handle, 'w') as archive:
+            members = _Members(archive, float('inf') if any_size else MAX_MEMBER_BYTES, _is_large(db_path))
+            anchors, entries = _Anchors(anchors_path, checkpoint_note is not None), _Entries(db_path)
+            members.add('anchors.jsonl', _in_pieces(anchors))
+            checkpoint = {} if checkpoint_note is None else _checkpoint_summary(
+                checkpoint_note, checkpoint_pem, anchors.hashes)
+            members.add('ledger.jsonl', _in_pieces(entries))
+            for name, blob in (('signing_key.pub.pem', pub_pem), (pq_name, pq_pem),
+                               (SLH_PUBLIC_KEY_NAME, slh_pem), ('checkpoint', checkpoint_note),
+                               (CHECKPOINT_PUBLIC_NAME, checkpoint_pem)):
+                if blob is not None:
+                    members.add(name, [blob])
+            manifest = {
+                'schema': schema,
+                'created_at': dt.datetime.now(dt.timezone.utc).isoformat(
+                    timespec='microseconds').replace('+00:00', 'Z'),
+                'files': dict(members.files),
+                'ledger_count': entries.count,
+                'ledger_head': entries.head,
+                'anchor_count': anchors.count,
+                'key_id': key_id,
+                **({'pq_key_id': pq_key_id} if pq_key_id is not None else {}),
+                **({'slh_key_id': slh_key_id} if slh_key_id is not None else {}),
+                **checkpoint,
+            }
+            members.add('manifest.json', [_canonical(manifest).encode('utf-8')])
+        return manifest
+
+    with open(out, 'xb') as handle:
         try:
-            out.unlink()
-        except OSError as cleanup_err:
-            print(f'warning: failed to remove incomplete output {out}: {cleanup_err}', file=sys.stderr)
-        raise
-    return manifest
+            return write(handle)
+        except BaseException:
+            handle.close()  # Windows deletes no open file
+            try:
+                out.unlink()
+            except OSError as cleanup_err:
+                print(f'warning: failed to remove incomplete output {out}: {cleanup_err}', file=sys.stderr)
+            raise
 
 
 def main() -> int:

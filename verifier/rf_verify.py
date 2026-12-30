@@ -67,11 +67,16 @@ verifies an rf.consistency.v1 append-only proof: the ledger signed by a later an
 is the ledger signed by an earlier one with entries appended, shown with an RFC 9162
 consistency path and no ledger entry. A holder of a pin for the earlier anchor learns
 that nothing it covered was edited, removed or reordered, and gets the next pin.
+
+Size: the ledger and the anchors of a bundle are read as streams, twice: once to compare
+each file with the manifest, once to check what it says. The memory this takes stays the
+same however long the ledger is.
 """
 from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import datetime as _dt
 import hashlib
 import hmac
@@ -83,7 +88,7 @@ import re
 import sys
 import time
 import zipfile
-from typing import Any, Sequence
+from typing import Any, Iterable, Iterator, Sequence
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -115,8 +120,15 @@ SCHEMA_MEMBERS = {BUNDLE_SCHEMA: (DATA_MEMBERS,), BUNDLE_SCHEMA_V2: (DATA_MEMBER
 MAX_CHECKPOINT_BYTES = 65536
 PQ_SIGNATURE_CONTEXT = b'rf.anchor.v3'
 PQ_KEY_PREFIX = 'mldsa65:'
-MAX_MEMBER_BYTES = 256 * 1024 * 1024
+# ledger.jsonl and anchors.jsonl are read as streams, in little memory at any size, so their
+# limit only bounds how long a hostile bundle can keep its reader busy (--max-member-gib). The
+# other members, the manifest and the public keys, are held in memory.
+MAX_MEMBER_BYTES = 16 * 1024 ** 3
+MAX_SMALL_MEMBER_BYTES = 1024 * 1024
+MAX_ANCHORS = 1_000_000
 MAX_LINE_BYTES = 2 * 1024 * 1024
+CHUNK_BYTES = 256 * 1024
+MAX_READ_BYTES = 1024 * 1024
 MAX_PAYLOAD_BYTES = 262144
 MAX_ENTRY_TYPE = 128
 ZERO_HASH = '0' * 64
@@ -223,9 +235,11 @@ def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+_CANONICAL = json.JSONEncoder(sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
+
+
 def canonical_json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(',', ':'),
-                      ensure_ascii=False, allow_nan=False)
+    return _CANONICAL.encode(value)
 
 
 def sha256_hex(value: bytes) -> str:
@@ -253,65 +267,133 @@ def _finite_float(text: str) -> float:
     return value
 
 
+_STRICT = json.JSONDecoder(object_pairs_hook=_no_duplicates, parse_constant=_reject_constant,
+                           parse_float=_finite_float)
+
+
 def _loads(text: str) -> Any:
     try:
-        return json.loads(text, object_pairs_hook=_no_duplicates,
-                          parse_constant=_reject_constant, parse_float=_finite_float)
+        return _STRICT.decode(text)
     except (ValueError, RecursionError) as exc:
         _fail(f'invalid JSON: {exc}')
         raise  # unreachable; keeps control flow explicit for static analysis
 
 
-def _read_members(path: str) -> dict[str, bytes]:
+class _Source:
+    """The bundle's file as zipfile sees it: it never hands out more than MAX_READ_BYTES at once.
+
+    zipfile reads an archive's directory in one piece, as large as the archive says it is.
+    Without this a hostile file could fill the memory before any other limit applies.
+    """
+
+    def __init__(self, handle: Any) -> None:
+        self._handle = handle
+        self.seek, self.tell, self.seekable = handle.seek, handle.tell, handle.seekable
+
+    def read(self, size: int = -1) -> bytes:
+        if 0 <= size <= MAX_READ_BYTES:
+            return self._handle.read(size)
+        data = self._handle.read(MAX_READ_BYTES + 1)
+        if len(data) > MAX_READ_BYTES:
+            raise ValueError('the archive directory is too large')
+        return data
+
+
+def _zip(function: Any, *args: Any) -> Any:
+    """Call zipfile, or the decompressor behind it. They report a malformed archive with many
+    exception types (BadZipFile, OSError, EOFError, NotImplementedError, RuntimeError, zlib.error,
+    UnicodeDecodeError, struct.error, ...). Each of them means the same here: this is not a
+    readable bundle."""
     try:
-        with zipfile.ZipFile(path) as archive:
-            infos = archive.infolist()
-            names = [info.filename for info in infos]
-            if len(names) != len(set(names)) or sorted(names) not in (
-                    sorted(MEMBERS), sorted(MEMBERS_V2), sorted(MEMBERS_V3),
-                    sorted(MEMBERS_V4), sorted(MEMBERS_V4_WITNESSED)):
-                _fail(f'unexpected archive members: {names}')
-            members: dict[str, bytes] = {}
-            for info in infos:
-                if info.file_size > MAX_MEMBER_BYTES:
-                    _fail(f'member {info.filename} exceeds size limit')
-                with archive.open(info) as handle:
-                    data = handle.read(MAX_MEMBER_BYTES + 1)
-                if len(data) > MAX_MEMBER_BYTES:
-                    _fail(f'member {info.filename} exceeds size limit')
-                members[info.filename] = data
-            return members
-    except VerificationError:
-        raise
+        return function(*args)
     except Exception as exc:
-        # zipfile and the decompressors behind it report a malformed archive with many
-        # exception types (BadZipFile, OSError, EOFError, NotImplementedError, RuntimeError,
-        # zlib.error, lzma.LZMAError, UnicodeDecodeError, struct.error, ...). Each of them
-        # means the same thing here: this is not a readable bundle.
         _fail(f'cannot read bundle: {type(exc).__name__}: {exc}')
-    return {}
 
 
-def _parse_lines(data: bytes, what: str) -> list[dict[str, Any]]:
-    if not data:
-        return []
-    if not data.endswith(b'\n'):
-        _fail(f'{what} is not newline-terminated')
-    rows: list[dict[str, Any]] = []
-    for number, raw in enumerate(data[:-1].split(b'\n'), 1):
-        if not raw.strip():
-            _fail(f'{what} line {number} is blank')
-        if len(raw) > MAX_LINE_BYTES:
-            _fail(f'{what} line {number} exceeds size limit')
-        try:
-            text = raw.decode('utf-8')
-        except UnicodeDecodeError:
-            _fail(f'{what} line {number} is not UTF-8')
-        item = _loads(text)
-        if not isinstance(item, dict):
-            _fail(f'{what} line {number} is not an object')
-        rows.append(item)
-    return rows
+class _Bundle:
+    """An open bundle, whose members are read as streams.
+
+    A member is read more than once: first to compare it with the manifest, then to check
+    what it says. Every reading is of the same open file and has to have the same SHA-256,
+    so nothing can change between them.
+    """
+
+    def __init__(self, handle: Any, max_member_bytes: int) -> None:
+        self._archive = _zip(zipfile.ZipFile, _Source(handle))
+        self._sha256: dict[str, str] = {}
+        infos = self._archive.infolist()
+        names = [info.filename for info in infos]
+        if len(names) != len(set(names)) or sorted(names) not in (
+                sorted(MEMBERS), sorted(MEMBERS_V2), sorted(MEMBERS_V3),
+                sorted(MEMBERS_V4), sorted(MEMBERS_V4_WITNESSED)):
+            _fail(f'unexpected archive members: {names[:20]}')
+        self._infos = {info.filename: info for info in infos}
+        self._limits = {name: max_member_bytes if name in ('ledger.jsonl', 'anchors.jsonl')
+                        else MAX_SMALL_MEMBER_BYTES for name in names}
+        for info in infos:
+            # The other methods can unpack to gigabytes in one step, which no limit here could stop.
+            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                _fail(f'cannot read bundle: {info.filename} is neither stored nor deflated')
+            if info.file_size > self._limits[info.filename]:
+                _fail(f'member {info.filename} exceeds size limit')
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._infos
+
+    @property
+    def names(self) -> set[str]:
+        return set(self._infos)
+
+    def _chunks(self, name: str) -> Iterator[bytes]:
+        """A member's bytes, unpacked, piece by piece."""
+        size, digest = 0, hashlib.sha256()
+        with _zip(self._archive.open, self._infos[name]) as handle:
+            while chunk := _zip(handle.read, CHUNK_BYTES):
+                size += len(chunk)
+                if size > self._limits[name]:
+                    _fail(f'member {name} exceeds size limit')
+                digest.update(chunk)
+                yield chunk
+        if self._sha256.setdefault(name, digest.hexdigest()) != digest.hexdigest():
+            _fail('the bundle changed while it was being checked')
+
+    def fingerprint(self, name: str) -> tuple[str, int]:
+        """A member's SHA-256 and size."""
+        size = sum(len(chunk) for chunk in self._chunks(name))
+        return self._sha256[name], size
+
+    def read(self, name: str) -> bytes:
+        """A small member whole: the manifest, a public key or the checkpoint."""
+        return b''.join(self._chunks(name))
+
+    def objects(self, name: str, what: str) -> Iterator[dict[str, Any]]:
+        """The JSON objects of ledger.jsonl or anchors.jsonl, one per line."""
+        number, rest = 0, b''
+        for chunk in self._chunks(name):
+            lines = (rest + chunk).split(b'\n')
+            rest = lines.pop()
+            for raw in lines:
+                number += 1
+                yield _parse_line(raw, what, number)
+            if len(rest) > MAX_LINE_BYTES:
+                _fail(f'{what} line {number + 1} exceeds size limit')
+        if rest:
+            _fail(f'{what} is not newline-terminated')
+
+
+def _parse_line(raw: bytes, what: str, number: int) -> dict[str, Any]:
+    if not raw.strip():
+        _fail(f'{what} line {number} is blank')
+    if len(raw) > MAX_LINE_BYTES:
+        _fail(f'{what} line {number} exceeds size limit')
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        _fail(f'{what} line {number} is not UTF-8')
+    item = _loads(text)
+    if not isinstance(item, dict):
+        _fail(f'{what} line {number} is not an object')
+    return item
 
 
 def _load_public_key(pem: bytes) -> tuple[Ed25519PublicKey, str]:
@@ -394,26 +476,27 @@ def _mt_node(left: bytes, right: bytes) -> bytes:
     return hashlib.sha256(b'\x01' + left + right).digest()
 
 
-def _merkle_roots(heads: list[str], sizes: set[int]) -> dict[int, str]:
-    """Roots of the trees over entry hashes 1..size for every requested size, in one pass."""
-    peaks: list[tuple[int, bytes]] = []
-    roots: dict[int, str] = {}
-    for size in range(0, max(sizes, default=0) + 1):
-        if size:
-            height, digest = 0, _mt_leaf(heads[size])
-            while peaks and peaks[-1][0] == height:
-                digest = _mt_node(peaks.pop()[1], digest)
-                height += 1
-            peaks.append((height, digest))
-        if size in sizes:
-            if not peaks:
-                roots[size] = hashlib.sha256(b'').hexdigest()
-            else:
-                digest = peaks[-1][1]
-                for _, left in reversed(peaks[:-1]):
-                    digest = _mt_node(left, digest)
-                roots[size] = digest.hex()
-    return roots
+class _Tree:
+    """The tree over entry hashes added one by one. It holds only the roots of its complete
+    subtrees, at most one per bit of its size, and gives the root of the whole at any time."""
+
+    def __init__(self) -> None:
+        self._peaks: list[tuple[int, bytes]] = []
+
+    def add(self, entry_hash: str) -> None:
+        height, digest = 0, _mt_leaf(entry_hash)
+        while self._peaks and self._peaks[-1][0] == height:
+            digest = _mt_node(self._peaks.pop()[1], digest)
+            height += 1
+        self._peaks.append((height, digest))
+
+    def root(self) -> str:
+        if not self._peaks:
+            return EMPTY_MERKLE_ROOT
+        digest = self._peaks[-1][1]
+        for _, left in reversed(self._peaks[:-1]):
+            digest = _mt_node(left, digest)
+        return digest.hex()
 
 
 def _root_from_path(entry_hash: str, index: int, size: int, path: list[Any]) -> str:
@@ -481,9 +564,9 @@ def _roots_from_consistency_path(first_size: int, second_size: int, path: list[A
     return first.hex(), second.hex()
 
 
-def _verify_manifest(members: dict[str, bytes]) -> dict[str, Any]:
+def _verify_manifest(bundle: _Bundle) -> dict[str, Any]:
     try:
-        text = members['manifest.json'].decode('utf-8')
+        text = bundle.read('manifest.json').decode('utf-8')
     except UnicodeDecodeError:
         _fail('manifest is not UTF-8')
     manifest = _loads(text)
@@ -493,7 +576,7 @@ def _verify_manifest(members: dict[str, bytes]) -> dict[str, Any]:
     if not isinstance(schema, str) or schema not in SCHEMA_MEMBERS:
         _fail(f'unsupported bundle schema {schema!r}')
     data_members = next((names for names in SCHEMA_MEMBERS[schema]
-                         if set(members) == {'manifest.json', *names}), None)
+                         if bundle.names == {'manifest.json', *names}), None)
     if data_members is None:
         _fail(f'archive members do not match bundle schema {schema}')
     files = manifest.get('files')
@@ -503,9 +586,10 @@ def _verify_manifest(members: dict[str, bytes]) -> dict[str, Any]:
         entry = files[name]
         if not isinstance(entry, dict) or set(entry) != {'sha256', 'bytes'}:
             _fail(f'manifest entry for {name} is invalid')
-        if entry['sha256'] != sha256_hex(members[name]):
+        digest, size = bundle.fingerprint(name)
+        if entry['sha256'] != digest:
             _fail(f'manifest sha256 mismatch for {name}')
-        if not _is_int(entry['bytes']) or entry['bytes'] != len(members[name]):
+        if not _is_int(entry['bytes']) or entry['bytes'] != size:
             _fail(f'manifest size mismatch for {name}')
     return manifest
 
@@ -547,10 +631,14 @@ def _check_entry(entry: dict[str, Any], index: int) -> None:
         _fail(f'hash mismatch at {index}')
 
 
-def _verify_ledger(rows: list[dict[str, Any]]) -> list[str]:
-    heads = [ZERO_HASH]
-    previous = ZERO_HASH
-    for index, entry in enumerate(rows, 1):
+def _verify_ledger(entries: Iterable[dict[str, Any]],
+                   counts: set[int]) -> tuple[int, dict[int, tuple[str, str]], str]:
+    """Check every entry and the hash chain. Returns how many entries there are, the ledger
+    head and the Merkle root after each number of entries in `counts`, and the ledger head."""
+    tree, last = _Tree(), max(counts, default=0)
+    states = {0: (ZERO_HASH, tree.root())}
+    total, previous = 0, ZERO_HASH
+    for index, entry in enumerate(entries, 1):
         if set(entry) != LEDGER_KEYS:
             _fail(f'ledger entry {index} has unexpected fields')
         entry_id = entry['id']
@@ -562,9 +650,12 @@ def _verify_ledger(rows: list[dict[str, Any]]) -> list[str]:
         if prev_hash != previous:
             _fail(f'previous hash mismatch at {index}')
         _check_entry(entry, index)
-        previous = entry['entry_hash']
-        heads.append(previous)
-    return heads
+        total, previous = index, entry['entry_hash']
+        if index <= last:
+            tree.add(previous)
+            if index in counts:
+                states[index] = (previous, tree.root())
+    return total, states, previous
 
 
 def next_key_digest(key_id: str, pq_key_id: str, slh_key_id: str | None = None) -> str:
@@ -1098,19 +1189,35 @@ def _check_transition(anchor: Any, index: int, previous: Any) -> None:
         _fail(f'anchor {index} changes to rf.anchor.v6 without a key rotation')
 
 
-def _verify_anchors(rows: list[dict[str, Any]], heads: list[str], total: int,
+def _survey_anchors(anchors: Iterable[dict[str, Any]]) -> tuple[set[int], dict[str, Any] | None]:
+    """What has to be known of the anchors before the ledger and the anchors are checked: every
+    ledger_count they name, and the first key rotation, as (its place, the anchor), if any."""
+    counts: set[int] = set()
+    rotation = None
+    for index, anchor in enumerate(anchors, 1):
+        if index > MAX_ANCHORS:
+            _fail(f'bundle has more than {MAX_ANCHORS} anchors')
+        if _is_int(anchor.get('ledger_count')):
+            counts.add(anchor['ledger_count'])
+        if rotation is None and _is_rotation(anchor):
+            rotation = (index, anchor)
+    return counts, rotation
+
+
+def _verify_anchors(anchors: Iterable[dict[str, Any]], first_rotation: tuple[int, dict[str, Any]] | None,
+                    states: dict[int, tuple[str, str]], total: int,
                     public_key: Ed25519PublicKey, key_id: str,
                     pq: tuple[Any, str] | None = None,
                     slh: tuple[Any, str] | None = None,
                     now: _dt.datetime | None = None) -> dict[str, Any]:
-    """Verify the anchor chain. The bundle's keys are the CURRENT keys: with rotations, the
-    first key period's keys come from the first rotation (which carries them) and every
-    rotation must follow from the period before; the last period must be the bundle's.
-    `now` is the clock kit replacements' waiting periods are held to (default: this
-    computer's)."""
-    first_rotation = next((i for i, a in enumerate(rows, 1) if _is_rotation(a)), None)
+    """Verify the anchor chain against the ledger of `total` entries, whose head and Merkle root
+    after each number of entries an anchor names are in `states`. The bundle's keys are the
+    CURRENT keys: with rotations, the first key period's keys come from the first rotation
+    (which carries them) and every rotation must follow from the period before; the last
+    period must be the bundle's. `now` is the clock kit replacements' waiting periods are
+    held to (default: this computer's)."""
     if first_rotation is not None:
-        start = _rotation(rows[first_rotation - 1], first_rotation)
+        start = _rotation(first_rotation[1], first_rotation[0])
         epoch = _epoch(start['prev_ed'], start['prev_pq'], slh=start['prev_slh'])
     else:
         epoch = _epoch((public_key, key_id), pq, slh=slh)
@@ -1128,9 +1235,10 @@ def _verify_anchors(rows: list[dict[str, Any]], heads: list[str], total: int,
     slh_through = 0
     rotations = 0
     suites: list[dict[str, Any]] = []
-    merkle_claims: list[tuple[int, int, str]] = []
+    hashes: list[str] = []
+    counts: list[int] = []
     previous: Any = None
-    for index, anchor in enumerate(rows, 1):
+    for index, anchor in enumerate(anchors, 1):
         _check_transition(anchor, index, previous)
         _settle(epoch, anchor, index)
         if _is_rotation(anchor):
@@ -1146,7 +1254,10 @@ def _verify_anchors(rows: list[dict[str, Any]], heads: list[str], total: int,
         legacy_count += legacy
         if count > total:
             _fail(f'ledger shorter than anchor {index}')
-        if not hmac.compare_digest(heads[count], anchor['ledger_head']):
+        if count not in states:  # not what _survey_anchors read
+            _fail('the bundle changed while it was being checked')
+        ledger_head, merkle_root = states[count]
+        if not hmac.compare_digest(ledger_head, anchor['ledger_head']):
             _fail(f'anchor {index} ledger_head does not match ledger entry {count}')
         if hybrid:
             pq_count += 1
@@ -1154,7 +1265,8 @@ def _verify_anchors(rows: list[dict[str, Any]], heads: list[str], total: int,
         if merkle:
             merkle_count += 1
             merkle_through = count
-            merkle_claims.append((index, count, anchor['merkle_root']))
+            if not hmac.compare_digest(merkle_root, anchor['merkle_root']):
+                _fail(f'merkle root mismatch at anchor {index}')
         if anchor['schema'] == ANCHOR_SCHEMA_V6:
             slh_count += 1
             slh_through = count
@@ -1163,6 +1275,8 @@ def _verify_anchors(rows: list[dict[str, Any]], heads: list[str], total: int,
             suites[-1]['to_anchor'] = index
         else:
             suites.append({'from_anchor': index, 'to_anchor': index, 'algorithms': label})
+        hashes.append(anchor['anchor_hash'])
+        counts.append(count)
         previous_hash = anchor['anchor_hash']
         previous_count = count
         previous_ts = created
@@ -1170,11 +1284,8 @@ def _verify_anchors(rows: list[dict[str, Any]], heads: list[str], total: int,
     bundle_ids = (key_id, pq[1] if pq else None, slh[1] if slh else None)
     if rotations and _ids(epoch) != bundle_ids:
         _fail('the bundle keys are not the keys of the newest key period')
-    roots = _merkle_roots(heads, {count for _, count, _ in merkle_claims})
-    for index, count, claimed in merkle_claims:
-        if not hmac.compare_digest(roots[count], claimed):
-            _fail(f'merkle root mismatch at anchor {index}')
-    return {'legacy': legacy_count, 'pq_anchors': pq_count, 'pq_through': pq_through,
+    return {'hashes': hashes, 'counts': counts, 'newest': previous,
+            'legacy': legacy_count, 'pq_anchors': pq_count, 'pq_through': pq_through,
             'merkle_anchors': merkle_count, 'merkle_through': merkle_through,
             'slh_anchors': slh_count, 'slh_through': slh_through, 'suites': suites,
             'rotations': rotations, 'key_ids': epoch['key_ids'], 'pq_key_ids': epoch['pq_key_ids'],
@@ -1215,14 +1326,14 @@ def parse_witness_keys(texts: Sequence[str]) -> list[dict[str, Any]]:
     return keys
 
 
-def _check_checkpoint(note: bytes, anchors: list[dict[str, Any]], log_raw: bytes | None,
+def _check_checkpoint(note: bytes, anchor_hashes: list[str], log_raw: bytes | None,
                       witnesses: Sequence[dict[str, Any]], quorum: int, now: int,
                       max_age: int | None, post_quantum_only: bool = False) -> dict[str, Any]:
-    if not anchors:
+    if not anchor_hashes:
         _fail('witnessed checkpoint: the bundle has no anchors for it to cover')
     try:
         return _witness_module().verify_rightsframes_checkpoint(
-            note, [anchor['anchor_hash'] for anchor in anchors], log_public_raw=log_raw,
+            note, anchor_hashes, log_public_raw=log_raw,
             witnesses=witnesses, quorum=quorum, now=now, max_age=max_age,
             post_quantum_only=post_quantum_only)
     except ValueError as exc:
@@ -1248,46 +1359,16 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
                   now: int | None = None,
                   pin_slh_key_id: str | None = None,
                   require_slh: bool = False,
-                  witness_pq_only: bool = False) -> dict[str, Any]:
-    members = _read_members(path)
-    manifest = _verify_manifest(members)
-    public_key, key_id = _load_public_key(members['signing_key.pub.pem'])
-    pq = _load_pq_public_key(members[PQ_MEMBER]) if PQ_MEMBER in members else \
-        _load_pq_public_key(members[PQ87_MEMBER], 'mldsa87') if PQ87_MEMBER in members else None
-    slh = _load_slh_public_key(members[SLH_MEMBER]) if SLH_MEMBER in members else None
-    entries = _parse_lines(members['ledger.jsonl'], 'ledger')
-    anchors = _parse_lines(members['anchors.jsonl'], 'anchors')
-    heads = _verify_ledger(entries)
-    total = len(entries)
-    current = int(time.time()) if now is None else now
-    stats = _verify_anchors(anchors, heads, total, public_key, key_id, pq, slh,
-                            now=_dt.datetime.fromtimestamp(current, _dt.timezone.utc))
-    head = heads[total]
+                  witness_pq_only: bool = False,
+                  max_member_bytes: int | None = None) -> dict[str, Any]:
+    """Check a bundle and say what it proves, or raise VerificationError.
 
-    if manifest.get('ledger_count') != total or manifest.get('ledger_head') != head:
-        _fail('manifest ledger summary does not match ledger')
-    if manifest.get('anchor_count') != len(anchors) or manifest.get('key_id') != key_id:
-        _fail('manifest anchor/key summary does not match bundle')
-    if manifest.get('pq_key_id') != (pq[1] if pq else None):
-        _fail('manifest post-quantum key summary does not match bundle')
-    if manifest.get('slh_key_id') != (slh[1] if slh else None):
-        _fail('manifest SLH-DSA key summary does not match bundle')
-
-    # Witnessed checkpoint (rf.evidence.v3, or --checkpoint): checked against the anchors.
-    log_raw = None
-    embedded = members.get(CHECKPOINT_MEMBER)
-    if CHECKPOINT_KEY_MEMBER in members:
-        checkpoint_key, checkpoint_key_id = _load_public_key(members[CHECKPOINT_KEY_MEMBER])
-        log_raw = checkpoint_key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-        if manifest.get('checkpoint_key_id') != checkpoint_key_id:
-            _fail('manifest checkpoint key summary does not match bundle')
-    elif 'checkpoint_key_id' in manifest or 'checkpoint_size' in manifest:
-        _fail('manifest names a witnessed checkpoint the bundle does not carry')
-    checked = None
-    if embedded is not None:
-        checked = _check_checkpoint(embedded, anchors, log_raw, (), 0, current, None)
-        if manifest.get('checkpoint_size') != checked['size']:
-            _fail('manifest checkpoint size does not match the checkpoint')
+    `path` names the bundle, or is a file opened for reading bytes. The ledger and the anchors
+    are read as streams: the memory this takes does not grow with the ledger, and by some 200
+    bytes per anchor. `max_member_bytes` is the largest ledger.jsonl or anchors.jsonl to read
+    (default MAX_MEMBER_BYTES).
+    """
+    # What the caller asked for, before any reading: a large bundle takes minutes.
     keys = parse_witness_keys(witnesses) if witnesses else []
     named = list(dict.fromkeys(key['name'] for key in keys))
     counted = [name for name in named if not witness_pq_only
@@ -1302,21 +1383,65 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
     if witness_max_age_hours is not None and not (isinstance(witness_max_age_hours, (int, float))
                                                   and 0 < witness_max_age_hours < 1e6):
         _fail('--witness-max-age must be a positive number of hours')
-    note = checkpoint if checkpoint is not None else embedded
-    quorum = 0
-    if keys:
-        if note is None:
+    if require_full_pin and not pin_anchors:
+        _fail('--require-full-pin needs at least one --pin-anchor')
+    current = int(time.time()) if now is None else now
+
+    with contextlib.nullcontext(path) if hasattr(path, 'read') else _zip(open, path, 'rb') as handle:
+        bundle = _Bundle(handle, MAX_MEMBER_BYTES if max_member_bytes is None else max_member_bytes)
+        manifest = _verify_manifest(bundle)
+        public_key, key_id = _load_public_key(bundle.read('signing_key.pub.pem'))
+        pq = _load_pq_public_key(bundle.read(PQ_MEMBER)) if PQ_MEMBER in bundle else \
+            _load_pq_public_key(bundle.read(PQ87_MEMBER), 'mldsa87') if PQ87_MEMBER in bundle else None
+        slh = _load_slh_public_key(bundle.read(SLH_MEMBER)) if SLH_MEMBER in bundle else None
+        embedded = bundle.read(CHECKPOINT_MEMBER) if CHECKPOINT_MEMBER in bundle else None
+        checkpoint_pem = bundle.read(CHECKPOINT_KEY_MEMBER) if CHECKPOINT_KEY_MEMBER in bundle else None
+        note = checkpoint if checkpoint is not None else embedded
+        if keys and note is None:
             _fail('--witness given, but the bundle carries no witnessed checkpoint (rf.evidence.v3); '
                   'pass --checkpoint FILE')
+        states_at, first_rotation = _survey_anchors(bundle.objects('anchors.jsonl', 'anchors'))
+        total, states, head = _verify_ledger(bundle.objects('ledger.jsonl', 'ledger'), states_at)
+        stats = _verify_anchors(bundle.objects('anchors.jsonl', 'anchors'), first_rotation, states,
+                                total, public_key, key_id, pq, slh,
+                                now=_dt.datetime.fromtimestamp(current, _dt.timezone.utc))
+    # The hash of each anchor and the number of entries it covers, in order, and the newest anchor.
+    hashes, counts, newest = stats['hashes'], stats['counts'], stats['newest'] or {}
+
+    if manifest.get('ledger_count') != total or manifest.get('ledger_head') != head:
+        _fail('manifest ledger summary does not match ledger')
+    if manifest.get('anchor_count') != len(hashes) or manifest.get('key_id') != key_id:
+        _fail('manifest anchor/key summary does not match bundle')
+    if manifest.get('pq_key_id') != (pq[1] if pq else None):
+        _fail('manifest post-quantum key summary does not match bundle')
+    if manifest.get('slh_key_id') != (slh[1] if slh else None):
+        _fail('manifest SLH-DSA key summary does not match bundle')
+
+    # Witnessed checkpoint (rf.evidence.v3, or --checkpoint): checked against the anchors.
+    log_raw = None
+    if checkpoint_pem is not None:
+        checkpoint_key, checkpoint_key_id = _load_public_key(checkpoint_pem)
+        log_raw = checkpoint_key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        if manifest.get('checkpoint_key_id') != checkpoint_key_id:
+            _fail('manifest checkpoint key summary does not match bundle')
+    elif 'checkpoint_key_id' in manifest or 'checkpoint_size' in manifest:
+        _fail('manifest names a witnessed checkpoint the bundle does not carry')
+    checked = None
+    if embedded is not None:
+        checked = _check_checkpoint(embedded, hashes, log_raw, (), 0, current, None)
+        if manifest.get('checkpoint_size') != checked['size']:
+            _fail('manifest checkpoint size does not match the checkpoint')
+    quorum = 0
+    if keys:
         quorum = len(counted) if witness_quorum is None else witness_quorum
         max_age = None if witness_max_age_hours is None else int(witness_max_age_hours * 3600)
-        checked = _check_checkpoint(note, anchors, log_raw, keys, quorum, current, max_age, witness_pq_only)
-        if require_witnessed_head and checked['size'] != len(anchors):
-            _fail(f'the witnessed checkpoint covers anchors 1..{checked["size"]} of {len(anchors)} '
+        checked = _check_checkpoint(note, hashes, log_raw, keys, quorum, current, max_age, witness_pq_only)
+        if require_witnessed_head and checked['size'] != len(hashes):
+            _fail(f'the witnessed checkpoint covers anchors 1..{checked["size"]} of {len(hashes)} '
                   '(--require-witnessed-head)')
     elif checkpoint is not None:
-        checked = _check_checkpoint(checkpoint, anchors, log_raw, (), 0, current, None)
-    witnessed_through = anchors[checked['size'] - 1]['ledger_count'] if checked else 0
+        checked = _check_checkpoint(checkpoint, hashes, log_raw, (), 0, current, None)
+    witnessed_through = counts[checked['size'] - 1] if checked else 0
 
     # A key pin may name the keys of any key period: each rotation was authorised by the
     # period before it (and committed to, when a commitment was in force), and every
@@ -1339,31 +1464,27 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
         if pin_slh_key_id not in stats['slh_key_ids']:
             _fail(f'bundle SLH-DSA key {slh[1]} does not match pinned key {pin_slh_key_id}'
                   + (' (nor does any earlier key of this ledger)' if stats['rotations'] else ''))
-    if require_pq and (not anchors or anchors[-1]['schema'] not in HYBRID_SCHEMAS):
+    if require_pq and newest.get('schema') not in HYBRID_SCHEMAS:
         _fail('newest anchor carries no post-quantum signature (--require-pq)')
-    if require_slh and (not anchors or anchors[-1]['schema'] != ANCHOR_SCHEMA_V6):
+    if require_slh and newest.get('schema') != ANCHOR_SCHEMA_V6:
         _fail('newest anchor carries no SLH-DSA signature (--require-slh-dsa)')
-    if len(anchors) < min_anchors:
-        _fail(f'bundle has {len(anchors)} anchors, fewer than required {min_anchors}')
+    if len(hashes) < min_anchors:
+        _fail(f'bundle has {len(hashes)} anchors, fewer than required {min_anchors}')
     for seq, expected in pin_anchors:
-        if seq < 1 or seq > len(anchors):
-            _fail(f'pinned anchor {seq} is missing from bundle ({len(anchors)} anchors)')
-        if anchors[seq - 1]['anchor_hash'] != expected:
+        if seq < 1 or seq > len(hashes):
+            _fail(f'pinned anchor {seq} is missing from bundle ({len(hashes)} anchors)')
+        if hashes[seq - 1] != expected:
             _fail(f'pinned anchor {seq} hash mismatch')
-    pinned_through = max((anchors[seq - 1]['ledger_count'] for seq, _ in pin_anchors), default=0)
+    pinned_through = max((counts[seq - 1] for seq, _ in pin_anchors), default=0)
     beyond_pin = total - pinned_through if pin_anchors else None
-    if require_full_pin:
-        if not pin_anchors:
-            _fail('--require-full-pin needs at least one --pin-anchor')
-        if beyond_pin:
-            _fail(f'{beyond_pin} entries after pinned anchor coverage (entry {pinned_through})')
+    if require_full_pin and beyond_pin:
+        _fail(f'{beyond_pin} entries after pinned anchor coverage (entry {pinned_through})')
     if pin_anchors:
         trust = 'anchor_pinned'
     if keys:
         trust = 'witnessed'
 
-    anchored = anchors[-1]['ledger_count'] if anchors else 0
-    unanchored = total - anchored
+    unanchored = total - (counts[-1] if counts else 0)
     warnings: list[str] = []
     if trust == 'witnessed':
         if total - witnessed_through:
@@ -1375,7 +1496,7 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
     elif beyond_pin:
         warnings.append(f'{beyond_pin} entries after entry {pinned_through} are covered only by the '
                         'operator key, not by an external pin. Pin the newest anchor.')
-    if not anchors:
+    if not hashes:
         warnings.append('Bundle has no anchors: the ledger prefix carries no signature.')
     if unanchored:
         warnings.append(f'{unanchored} trailing entries are not covered by any anchor.')
@@ -1387,7 +1508,7 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
         warnings.append('The bundle carries a witnessed checkpoint, but no --witness key was given, so '
                         'its cosignatures were not checked. Name the witnesses you trust with '
                         '--witness VKEY.')
-    if anchors and not stats['pq_anchors']:
+    if hashes and not stats['pq_anchors']:
         warnings.append('No post-quantum anchor signatures: anchors rely on Ed25519 alone.')
     elif stats['pq_anchors'] and stats['pq_through'] < total:
         warnings.append(f'{total - stats["pq_through"]} entries are not yet covered by a '
@@ -1396,7 +1517,7 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
         warnings.append(f'{total - stats["slh_through"]} entries are not yet covered by an '
                         'SLH-DSA anchor signature.')
     report = {'status': 'VERIFIED', 'trust_level': trust, 'ledger_entries': total,
-              'ledger_head': head, 'anchors': len(anchors), 'unanchored_entries': unanchored,
+              'ledger_head': head, 'anchors': len(hashes), 'unanchored_entries': unanchored,
               'key_id': key_id, 'post_quantum': 'hybrid' if stats['pq_anchors'] else 'none',
               'pq_anchors': stats['pq_anchors'], 'pq_protected_through_entry': stats['pq_through'],
               'slh_anchors': stats['slh_anchors'],
@@ -1800,6 +1921,12 @@ def _parse_pin(text: str) -> tuple[int, str]:
     return int(seq_text), digest
 
 
+def _gib(text: str) -> int:
+    if not re.fullmatch(r'[1-9][0-9]{0,5}', text):
+        raise argparse.ArgumentTypeError('must be a whole number of GiB from 1 to 999999')
+    return int(text)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description='Verify a RightsFrames evidence bundle, or with --receipt a single-entry '
@@ -1815,6 +1942,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument('--pin-anchor', action='append', default=[], type=_parse_pin,
                         metavar='SEQ:HASH')
     parser.add_argument('--min-anchors', type=int, default=0)
+    parser.add_argument('--max-member-gib', type=_gib, metavar='GIB',
+                        help='the largest ledger or anchor log to read from a bundle, unpacked '
+                             f'(default: {MAX_MEMBER_BYTES // 1024 ** 3})')
     parser.add_argument('--pin-pq-key-id', metavar='mldsa65:HEX',
                         help='expected ML-DSA key id, mldsa65:HEX or mldsa87:HEX (post-quantum key pin)')
     parser.add_argument('--pin-slh-key-id', metavar='slhdsa-sha2-256s:HEX',
@@ -1844,8 +1974,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.receipt and args.consistency:
             raise VerificationError('--receipt and --consistency cannot be combined')
-        if (args.receipt or args.consistency) and (args.min_anchors or args.require_full_pin):
-            raise VerificationError('--min-anchors and --require-full-pin apply to bundles only')
+        if (args.receipt or args.consistency) and (args.min_anchors or args.require_full_pin or args.max_member_gib):
+            raise VerificationError('--min-anchors, --require-full-pin and --max-member-gib apply to bundles only')
         witness_options = (args.witness or args.checkpoint or args.require_witnessed_head or args.witness_pq_only
                            or args.witness_quorum is not None or args.witness_max_age is not None)
         if (args.receipt or args.consistency) and witness_options:
@@ -1877,7 +2007,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                    witness_max_age_hours=args.witness_max_age,
                                    pin_slh_key_id=args.pin_slh_key_id,
                                    require_slh=args.require_slh_dsa,
-                                   witness_pq_only=args.witness_pq_only)
+                                   witness_pq_only=args.witness_pq_only,
+                                   max_member_bytes=args.max_member_gib and args.max_member_gib * 1024 ** 3)
         code = 0 if report['trust_level'] in ('anchor_pinned', 'witnessed') else 10
     except VerificationError as exc:
         report, code = {'status': 'FAILED', 'error': str(exc)}, 1

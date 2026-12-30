@@ -1213,6 +1213,10 @@
             "symbol": "hashlib.sha256"
           },
           {
+            "location": "core/rf_receipt.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
             "location": "core/rf_signer.py",
             "symbol": "hashlib.sha256"
           },
@@ -1758,5 +1762,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:25ffcb5b-2701-8bff-9c2f-0c361926b0b8"
+  "serialNumber": "urn:uuid:82d55966-1643-8fc7-82c0-1e0085062fff"
 }

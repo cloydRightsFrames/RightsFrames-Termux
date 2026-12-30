@@ -202,7 +202,7 @@ def test_an_export_that_nobody_could_check_says_what_to_do_instead(env, monkeypa
     assert env.client.post('/v1/anchors', headers=_h(env.admin)).status_code == 201
     monkeypatch.setattr(rf_api_v1._exporter(), 'MAX_MEMBER_BYTES', 100)
     r = env.client.get('/v1/evidence/export', headers=_h(env.admin))
-    assert r.status_code == 507 and 'the independent verifier reads at most' in r.json()['detail']
+    assert r.status_code == 507 and 'the most that the independent verifier reads' in r.json()['detail']
 
 
 @pytest.mark.skipif(not rf_core.pq_available(), reason='cryptography build lacks ML-DSA-65')

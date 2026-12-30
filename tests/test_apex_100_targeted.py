@@ -12,63 +12,26 @@ from enterprise.control_plane import cli
 from enterprise.control_plane.audit import AuditLog
 
 
-def test_rf_core_verify_anchors_allows_longer_current_ledger():
-    anchor = {
-        "schema": "rightsframes.anchor.v1",
-        "seq": 1,
-        "created_at": "2026-10-05T00:00:00Z",
-        "ledger_count": 1,
-        "ledger_head": "a" * 64,
-        "prev_anchor_hash": "0" * 64,
-        "anchor_hash": "b" * 64,
-        "signature": base64.b64encode(b"signature").decode("ascii"),
-    }
+@pytest.fixture
+def ed25519_node(tmp_path, monkeypatch):
+    """A new node in a directory of its own, whose anchors carry one Ed25519 signature."""
+    base = tmp_path / "node"
+    monkeypatch.setenv("RF_PQ_SIGNING", "off")
+    for name, value in (("DATA_DIR", base), ("DB_PATH", base / "ledger.db"),
+                        ("PRIVATE_KEY_PATH", base / "signing_key.pem"),
+                        ("PUBLIC_KEY_PATH", base / "signing_key.pub.pem"),
+                        ("KEY_ID_PATH", base / "signing_key.id"),
+                        ("ANCHOR_PATH", base / "anchors.jsonl"), ("LOCK_PATH", base / "anchors.lock")):
+        monkeypatch.setattr(rf_core, name, value)
+    rf_core.init_db()
+    return base
 
-    class FakePublicKey:
-        def verify(self, signature, message):
-            return None
 
-    class FakeCursor:
-        def fetchone(self):
-            return (2, "c" * 64)
-
-    class FakeConnection:
-        def execute(self, *args, **kwargs):
-            return FakeCursor()
-
-        def close(self):
-            pass
-
-    with patch.object(
-        rf_core,
-        "load_or_create_keypair",
-        return_value=(None, object(), "unused"),
-    ), patch.object(
-        rf_core,
-        "_read_anchors",
-        return_value=[anchor],
-    ), patch.object(
-        rf_core,
-        "_legacy_anchor_hash",
-        return_value=anchor["anchor_hash"],
-    ), patch.object(
-        rf_core.secrets,
-        "compare_digest",
-        return_value=True,
-    ), patch.object(
-        Path,
-        "read_bytes",
-        return_value=b"public",
-    ), patch.object(
-        rf_core.serialization,
-        "load_pem_public_key",
-        return_value=FakePublicKey(),
-    ), patch.object(
-        rf_core,
-        "_connect",
-        return_value=FakeConnection(),
-    ):
-        assert rf_core.verify_anchors() == (True, "verified 1 anchors")
+def test_rf_core_verify_anchors_allows_longer_current_ledger(ed25519_node):
+    rf_core.append_entry("evt", {"n": 1})
+    rf_core.create_anchor()
+    rf_core.append_entry("evt", {"n": 2})
+    assert rf_core.verify_anchors() == (True, "verified 1 anchors")
 
 
 def test_audit_invalid_append_and_cleanup(tmp_path):
@@ -339,68 +302,27 @@ def test_rf_core_verify_anchors_rejects_broken_chain():
     assert reason == "anchor chain broken at 1"
 
 
-def test_rf_core_verify_anchors_rejects_ledger_count_regression():
-    from core import rf_core
+def test_rf_core_verify_anchors_rejects_ledger_count_regression(ed25519_node):
+    entries = [rf_core.append_entry("evt", {"n": number}) for number in range(5)]
+    first = rf_core.create_anchor()
+    private, _, key_id = rf_core.load_or_create_keypair()
 
-    anchors = [
-        {
-            "schema": "rightsframes.anchor.v1",
-            "seq": 1,
-            "created_at": "2026-10-05T00:00:00Z",
-            "ledger_count": 5,
-            "ledger_head": "a" * 64,
-            "prev_anchor_hash": "0" * 64,
-            "anchor_hash": "b" * 64,
-            "signature": base64.b64encode(b"signature").decode("ascii"),
-        },
-        {
-            "schema": "rightsframes.anchor.v1",
-            "seq": 2,
-            "created_at": "2026-10-05T00:01:00Z",
-            "ledger_count": 4,
-            "ledger_head": "c" * 64,
-            "prev_anchor_hash": "b" * 64,
-            "anchor_hash": "d" * 64,
-            "signature": base64.b64encode(b"signature").decode("ascii"),
-        },
-    ]
+    def second(count):
+        """What a holder of the key could sign and append: valid but for the ledger count."""
+        core = {"schema": rf_core.ANCHOR_SCHEMA_V2, "seq": 2, "created_at": first["created_at"],
+                "ledger_count": count, "ledger_head": entries[count - 1]["entry_hash"],
+                "prev_anchor_hash": first["anchor_hash"], "key_id": key_id}
+        assert set(core) == set(rf_core.ANCHOR_CORE_V2)
+        digest = rf_core._canonical_anchor_hash(core)
+        signature = base64.b64encode(private.sign(digest.encode("ascii"))).decode("ascii")
+        return {**core, "anchor_hash": digest, "signature": signature}
 
-    with patch.object(
-        rf_core,
-        "load_or_create_keypair",
-        return_value=(None, object(), "unused"),
-    ), patch.object(
-        rf_core,
-        "_read_anchors",
-        return_value=anchors,
-    ), patch.object(
-        rf_core,
-        "_legacy_anchor_hash",
-        side_effect=lambda core: (
-            "b" * 64 if core["seq"] == 1 else "d" * 64
-        ),
-    ), patch.object(
-        rf_core.secrets,
-        "compare_digest",
-        return_value=True,
-    ), patch.object(
-        rf_core.Path,
-        "read_bytes",
-        return_value=b"public",
-    ), patch.object(
-        rf_core.serialization,
-        "load_pem_public_key",
-    ) as load_key:
-        class FakePublicKey:
-            def verify(self, signature, message):
-                return None
+    log = rf_core.ANCHOR_PATH.read_bytes()
+    for count, result in ((5, (True, "verified 2 anchors")), (4, (False, "ledger count regressed at anchor 2"))):
+        rf_core.ANCHOR_PATH.write_bytes(log)
+        rf_core._append_anchor_line(second(count))
+        assert rf_core.verify_anchors() == result
 
-        load_key.return_value = FakePublicKey()
-
-        ok, reason = rf_core.verify_anchors()
-
-    assert ok is False
-    assert reason == "ledger count regressed at anchor 2"
 
 def test_audit_verify_empty_file():
     log = AuditLog(tmp_path := Path.cwd() / "artifacts" / "apex" / "empty-audit-test.jsonl")

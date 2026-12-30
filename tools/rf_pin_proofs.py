@@ -52,10 +52,11 @@ def read_anchor_schemas(data_dir: Path) -> dict[int, str]:
     path = data_dir / 'anchors.jsonl'
     if not path.exists():
         return schemas
-    for line in path.read_text(encoding='utf-8').splitlines():
-        if line.strip():
-            anchor = json.loads(line)
-            schemas[anchor['seq']] = anchor.get('schema', '')
+    with path.open('rb') as lines:
+        for line in lines:
+            if line.strip():
+                anchor = json.loads(line)
+                schemas[anchor['seq']] = anchor.get('schema', '')
     return schemas
 
 

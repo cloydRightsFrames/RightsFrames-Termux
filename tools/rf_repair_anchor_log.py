@@ -54,8 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         print(f'rf-repair-anchor-log: {exc}', file=sys.stderr)
         return 1
-    chain_ok, chain_reason = rf_core.verify_chain()
-    anchors_ok, anchors_reason = rf_core.verify_anchors()
+    (chain_ok, chain_reason), (anchors_ok, anchors_reason) = rf_core.verify_node()
     result['chain'] = chain_reason
     result['anchors'] = anchors_reason
     print(json.dumps(result, sort_keys=True))

@@ -172,11 +172,12 @@ def test_merkle_input_validation_and_prefix_roots():
         rf_merkle.leaf_hash('ABC')
     with pytest.raises(IndexError):
         rf_merkle.inclusion_path(HASHES[:3], 3)
-    with pytest.raises(ValueError):
-        rf_merkle.roots_at(HASHES[:3], [4])
-    roots = rf_merkle.roots_at(HASHES, [0, 1, 17, 80])
-    assert roots == {size: _mth(HASHES[:size]).hex() for size in (0, 1, 17, 80)}
-    assert verifier._merkle_roots([''] + HASHES, {0, 1, 17, 80}) == roots
+    node, independent = rf_merkle.CompactRange(), verifier._Tree()
+    for size in range(81):  # both grow one leaf at a time and know their root at every size
+        assert node.root() == independent.root() == _mth(HASHES[:size]).hex()
+        if size < 80:
+            node.append(HASHES[size])
+            independent.add(HASHES[size])
 
 
 def test_duplicate_trailing_leaf_never_collides_cve_2012_2459():

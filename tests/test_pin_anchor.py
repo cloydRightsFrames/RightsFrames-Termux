@@ -92,7 +92,7 @@ def test_a_ledger_beyond_the_size_of_a_bundle_is_still_checked_and_pinned(tmp_pa
     monkeypatch.setattr(sys, 'argv', ['rf_export_evidence.py', '--data-dir', str(rf_core.DATA_DIR), '--out', str(out)])
     assert exporter.main() == 1 and not out.exists()
     said = capsys.readouterr().err
-    assert said.startswith('error: ledger.jsonl would have') and 'tools/rf_export_receipt.py' in said
+    assert said.startswith('error: anchors.jsonl would have more than') and 'tools/rf_export_receipt.py' in said
     rf_core.append_entry('evt', {'n': 1})
     assert tool.pin(rf_core.DATA_DIR, pins, create_anchor=True)['seq'] == 2
     assert tool.check(rf_core.DATA_DIR, pins)['trust_level'] == 'anchor_pinned'

@@ -60,8 +60,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"stored: {result['stored']}")
         else:
             roots = rf_cose.read_roots(rf_core.DATA_DIR)
-            anchors = [a for a in rf_core._read_anchors() if a.get('schema') in rf_cose.MERKLE_SCHEMAS]
-            print(f'merkle_anchors: {len(anchors)}')
+            merkle_anchors = sum(anchor.get('schema') in rf_cose.MERKLE_SCHEMAS for anchor in rf_core._read_anchors())
+            print(f'merkle_anchors: {merkle_anchors}')
             print(f'root_signatures: {len(roots)}')
             for seq in sorted(roots):
                 algs = ', '.join(rf_cose.ALGORITHM_NAMES.get(item['alg'], str(item['alg']))

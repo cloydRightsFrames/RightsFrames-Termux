@@ -11,7 +11,8 @@ review can check everything written since without being given the records. Verif
 
 Read-only: opens the ledger database read-only and reads PUBLIC keys only; never a
 private key. Refuses to emit a proof that would not verify (self-check of both Merkle
-roots, the path and the key identities against the two anchors).
+roots, the path and the key identities against the two anchors). It takes little memory
+at any size of the ledger, as a receipt does.
 
 If the keys were rotated between the two anchors, the proof carries the first anchor's
 keys and `rotations`: every rotation anchor in between, through which the verifier
@@ -24,18 +25,22 @@ and holds it to its waiting period.
 from __future__ import annotations
 
 import json
-import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 try:  # imported as core.rf_consistency (package) or as rf_consistency (core/ on sys.path)
+    from . import rf_anchorlog as _anchorlog
     from . import rf_keys as _keys
     from . import rf_merkle as _merkle
+    from . import rf_merkle_tiles as _tiles
     from . import rf_receipt as _receipt
     from . import rf_rotation as _rotation
 except ImportError:
+    import rf_anchorlog as _anchorlog  # type: ignore[no-redef]
     import rf_keys as _keys  # type: ignore[no-redef]
     import rf_merkle as _merkle  # type: ignore[no-redef]
+    import rf_merkle_tiles as _tiles  # type: ignore[no-redef]
     import rf_receipt as _receipt  # type: ignore[no-redef]
     import rf_rotation as _rotation  # type: ignore[no-redef]
 
@@ -45,29 +50,10 @@ MERKLE_SCHEMAS = (ANCHOR_SCHEMA_V4,) + _rotation.ROTATION_SCHEMAS
 PUBLIC_KEY_NAME = 'signing_key.pub.pem'
 PQ_PUBLIC_KEY_NAME = 'signing_key_mldsa65.pub.pem'
 SLH_KEY_FIELD = _receipt.SLH_KEY_FIELD
-MAX_ANCHOR_LINE_BYTES = _receipt.MAX_ANCHOR_LINE_BYTES
 
 
 class ConsistencyUnavailable(ValueError):
     """The two anchors cannot carry a consistency proof (for example, one has no Merkle root)."""
-
-
-def _read_anchors(path: Path) -> list[dict[str, Any]]:
-    if not path.is_file():
-        return []
-    raw = path.read_bytes()
-    complete = raw[:raw.rfind(b'\n') + 1]
-    anchors: list[dict[str, Any]] = []
-    for number, line in enumerate(complete.split(b'\n'), 1):
-        if not line.strip():
-            continue
-        if len(line) > MAX_ANCHOR_LINE_BYTES:
-            raise ValueError(f'anchor line {number} exceeds size limit')
-        item = json.loads(line)
-        if not isinstance(item, dict):
-            raise ValueError(f'anchor line {number} is not an object')
-        anchors.append(item)
-    return anchors
 
 
 def _seq(value: Any, what: str) -> int:
@@ -76,7 +62,7 @@ def _seq(value: Any, what: str) -> int:
     return value
 
 
-def _merkle_anchor(anchors: list[dict[str, Any]], seq: int) -> dict[str, Any]:
+def _merkle_anchor(anchors: Sequence[dict[str, Any]], seq: int) -> dict[str, Any]:
     if seq > len(anchors):
         raise LookupError(f'anchor {seq} does not exist ({len(anchors)} anchors)')
     anchor = anchors[seq - 1]
@@ -99,7 +85,7 @@ def build_consistency_proof(data_dir: str | Path, first_seq: int,
     if not db_path.is_file():
         raise FileNotFoundError(f'ledger database not found: {db_path}')
 
-    anchors = _read_anchors(data / 'anchors.jsonl')
+    anchors = _anchorlog.shown(data / 'anchors.jsonl')
     second_seq = len(anchors) if second_seq is None else _seq(second_seq, 'second')
     if first_seq > len(anchors):
         raise LookupError(f'anchor {first_seq} does not exist ({len(anchors)} anchors)')
@@ -115,30 +101,31 @@ def build_consistency_proof(data_dir: str | Path, first_seq: int,
                          'run integrity verification')
     node = _receipt.node_keys(data, 'consistency proofs', ConsistencyUnavailable)
 
-    conn = sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True, timeout=5)
-    try:
-        hashes = [str(row[0]) for row in conn.execute(
-            'SELECT entry_hash FROM ledger_entries WHERE id <= ? ORDER BY id ASC',
-            (second_size,)).fetchall()]
-    finally:
-        conn.close()
-    if len(hashes) != second_size:
-        raise ValueError(f'ledger has {len(hashes)} entries below anchor {second_seq}, '
-                         f'which commits to {second_size}')
+    unlike: list[int] = []  # the anchors whose root is not the ledger's
+    with _receipt.ledger_of(data) as ledger:
+        ledger.execute('BEGIN')
+        _receipt.check_size(ledger, second)
 
-    roots = _merkle.roots_at(hashes, (first_size, second_size))
-    for anchor, size in ((first, first_size), (second, second_size)):
-        if roots[size] != anchor['merkle_root']:
-            raise ValueError(f'ledger does not match the Merkle root of anchor {anchor["seq"]}; '
-                             'run integrity verification before issuing consistency proofs')
+        def path_between(tree: _tiles.LedgerTree) -> list[str] | None:
+            unlike[:] = [anchor['seq'] for anchor in (first, second)
+                         if tree.root(ledger, anchor['ledger_count']) != anchor['merkle_root']]
+            return None if unlike else tree.consistency_path(ledger, second_size, first_size)
+
+        path = _tiles.proven(db_path, path_between)
+    if path is None:
+        raise ValueError(f'ledger does not match the Merkle root of anchor {unlike[0]}; '
+                         'run integrity verification before issuing consistency proofs')
 
     # The proof carries the first anchor's keys; the rotations in between lead the
     # verifier from them to the keys of the second anchor.
     pub_pem, pq_pem, slh_pem = _receipt.period_pems(anchors, first, node)
-    rotations = [a for a in anchors[first_seq:second_seq - 1] if _rotation.is_rotation(a)]
-    replacements = [a for a in anchors[first_seq:second_seq - 1]
-                    if not _rotation.is_rotation(a) and isinstance(a.get(_rotation.KIT_REPLACEMENT), dict)
-                    and a[_rotation.KIT_REPLACEMENT].get('replaced_at') == a.get('seq')]
+    rotations, replacements = [], []
+    for anchor in anchors.span(first_seq, second_seq - 1):
+        if _rotation.is_rotation(anchor):
+            rotations.append(anchor)
+        elif isinstance(anchor.get(_rotation.KIT_REPLACEMENT), dict) \
+                and anchor[_rotation.KIT_REPLACEMENT].get('replaced_at') == anchor.get('seq'):
+            replacements.append(anchor)
     expected = _keys.anchor_key_ids(first)
     for anchor in rotations + ([second] if _rotation.is_rotation(second) else []):
         parsed = _rotation.parse_rotation(anchor)
@@ -150,7 +137,6 @@ def build_consistency_proof(data_dir: str | Path, first_seq: int,
         raise ValueError(f'the keys of anchor {second_seq} do not follow from anchor {first_seq}; '
                          'run integrity verification')
 
-    path = _merkle.consistency_path(hashes, first_size)
     if not _merkle.verify_consistency(first_size, second_size, path,
                                       first['merkle_root'], second['merkle_root']):
         raise ValueError('consistency path self-check failed; run integrity verification')
