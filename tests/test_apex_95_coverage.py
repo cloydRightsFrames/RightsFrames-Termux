@@ -42,8 +42,11 @@ def test_rf_secure_directory_oserror(tmp_path, monkeypatch):
         'fchmod',
         lambda path, mode: (_ for _ in ()).throw(OSError('chmod denied')),
     )
+    tmp_path.chmod(0o755)
     with pytest.raises(OSError, match='chmod denied'):
         rf._secure_directory()
+    tmp_path.chmod(0o700)
+    rf._secure_directory()  # it is right already, as in a read-only mount
 
 
 def test_rf_atomic_write_chmod_failure(tmp_path, monkeypatch):

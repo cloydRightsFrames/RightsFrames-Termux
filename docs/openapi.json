@@ -206,24 +206,36 @@
     "additionalProperties": false,
     "properties": {
      "entry_type": {
+      "description": "What the entry is about, such as payment.approved: one line that can be seen, without a blank at either end, and none of the types that the node writes itself.",
       "maxLength": 128,
       "minLength": 1,
+      "not": {
+       "enum": [
+        "agent.authorization.accepted",
+        "agent.authorization.revoked",
+        "agent.execution.observed",
+        "audit.api",
+        "audit.cli",
+        "auth.principal.created",
+        "auth.principal.revoked",
+        "auth.principal.rotated",
+        "auth.store.migrated",
+        "honeypot.canary",
+        "honeypot.commitment",
+        "honeypot.interaction",
+        "maintenance.anchor_log.repaired",
+        "node.backup",
+        "node.backup.drill",
+        "oversight.closed",
+        "oversight.run",
+        "oversight.start",
+        "private.erased",
+        "system.bootstrap"
+       ]
+      },
+      "pattern": "^[^ \\x00-\\x1f\\x7f-\\xa0\\xad\\u061c\\u1680\\u180e\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff]([^\\x00-\\x1f\\x7f-\\xa0\\xad\\u061c\\u1680\\u180e\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff]*[^ \\x00-\\x1f\\x7f-\\xa0\\xad\\u061c\\u1680\\u180e\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff])?$",
       "title": "Entry Type",
       "type": "string"
-     },
-     "erase_after_days": {
-      "anyOf": [
-       {
-        "maximum": 36500.0,
-        "minimum": 1.0,
-        "type": "integer"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "description": "When the private part is due to be erased.",
-      "title": "Erase After Days"
      },
      "payload": {
       "additionalProperties": true,
@@ -233,29 +245,12 @@
      "private": {
       "anyOf": [
        {
-        "additionalProperties": true,
-        "type": "object"
+        "$ref": "#/components/schemas/PrivateBody"
        },
        {
         "type": "null"
        }
-      ],
-      "description": "What must be erasable. The ledger gets only its salted digest, as private_sha256 in the payload.",
-      "title": "Private"
-     },
-     "subject": {
-      "anyOf": [
-       {
-        "maxLength": 128,
-        "minLength": 1,
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "description": "Whom the private part is about, in your own terms, to find or erase all of it. It is not in the ledger either.",
-      "title": "Subject"
+      ]
      }
     },
     "required": [
@@ -298,8 +293,34 @@
     "additionalProperties": false,
     "properties": {
      "entry_type": {
+      "description": "What the entry is about, such as payment.approved: one line that can be seen, without a blank at either end, and none of the types that the node writes itself.",
       "maxLength": 128,
       "minLength": 1,
+      "not": {
+       "enum": [
+        "agent.authorization.accepted",
+        "agent.authorization.revoked",
+        "agent.execution.observed",
+        "audit.api",
+        "audit.cli",
+        "auth.principal.created",
+        "auth.principal.revoked",
+        "auth.principal.rotated",
+        "auth.store.migrated",
+        "honeypot.canary",
+        "honeypot.commitment",
+        "honeypot.interaction",
+        "maintenance.anchor_log.repaired",
+        "node.backup",
+        "node.backup.drill",
+        "oversight.closed",
+        "oversight.run",
+        "oversight.start",
+        "private.erased",
+        "system.bootstrap"
+       ]
+      },
+      "pattern": "^[^ \\x00-\\x1f\\x7f-\\xa0\\xad\\u061c\\u1680\\u180e\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff]([^\\x00-\\x1f\\x7f-\\xa0\\xad\\u061c\\u1680\\u180e\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff]*[^ \\x00-\\x1f\\x7f-\\xa0\\xad\\u061c\\u1680\\u180e\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff])?$",
       "title": "Entry Type",
       "type": "string"
      },
@@ -315,41 +336,74 @@
     "title": "EntryRequest",
     "type": "object"
    },
-   "EraseBody": {
+   "EraseDue": {
     "additionalProperties": false,
-    "description": "What to erase, in one of three ways.",
+    "description": "Everything whose `erase_after_days` are over.",
     "properties": {
      "due": {
+      "const": true,
+      "title": "Due",
+      "type": "boolean"
+     },
+     "reference": {
       "anyOf": [
        {
-        "const": true,
-        "type": "boolean"
+        "pattern": "^[A-Za-z0-9._-]{1,64}$",
+        "type": "string"
        },
        {
         "type": "null"
        }
       ],
-      "description": "Everything whose erase_after_days are over.",
-      "title": "Due"
-     },
+      "description": "A case number, say. It goes into the ledger: nothing personal here.",
+      "title": "Reference"
+     }
+    },
+    "required": [
+     "due"
+    ],
+    "title": "EraseDue",
+    "type": "object"
+   },
+   "EraseEntries": {
+    "additionalProperties": false,
+    "description": "The private parts of these entries.",
+    "properties": {
      "entry_ids": {
+      "items": {
+       "maximum": 9007199254740991.0,
+       "minimum": 1.0,
+       "type": "integer"
+      },
+      "maxItems": 10000,
+      "minItems": 1,
+      "title": "Entry Ids",
+      "type": "array"
+     },
+     "reference": {
       "anyOf": [
        {
-        "items": {
-         "maximum": 9.223372036854776e+18,
-         "minimum": 1.0,
-         "type": "integer"
-        },
-        "maxItems": 10000,
-        "minItems": 1,
-        "type": "array"
+        "pattern": "^[A-Za-z0-9._-]{1,64}$",
+        "type": "string"
        },
        {
         "type": "null"
        }
       ],
-      "title": "Entry Ids"
-     },
+      "description": "A case number, say. It goes into the ledger: nothing personal here.",
+      "title": "Reference"
+     }
+    },
+    "required": [
+     "entry_ids"
+    ],
+    "title": "EraseEntries",
+    "type": "object"
+   },
+   "EraseSubject": {
+    "additionalProperties": false,
+    "description": "Everything about this subject.",
+    "properties": {
      "reference": {
       "anyOf": [
        {
@@ -364,21 +418,16 @@
       "title": "Reference"
      },
      "subject": {
-      "anyOf": [
-       {
-        "maxLength": 128,
-        "minLength": 1,
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "description": "Everything about this subject.",
-      "title": "Subject"
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Subject",
+      "type": "string"
      }
     },
-    "title": "EraseBody",
+    "required": [
+     "subject"
+    ],
+    "title": "EraseSubject",
     "type": "object"
    },
    "Erased": {
@@ -853,6 +902,16 @@
      },
      "scopes": {
       "items": {
+       "enum": [
+        "admin:principals",
+        "anchor:create",
+        "entries:write",
+        "evidence:export",
+        "ledger:read",
+        "metrics:read",
+        "private:erase",
+        "private:read"
+       ],
        "type": "string"
       },
       "maxItems": 16,
@@ -883,6 +942,50 @@
      "principals"
     ],
     "title": "PrincipalList",
+    "type": "object"
+   },
+   "PrivateBody": {
+    "additionalProperties": false,
+    "description": "What must be erasable. The ledger gets only the salted digest of `content`, as\n`private_sha256` in the payload.",
+    "properties": {
+     "content": {
+      "additionalProperties": true,
+      "title": "Content",
+      "type": "object"
+     },
+     "erase_after_days": {
+      "anyOf": [
+       {
+        "maximum": 36500.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "When it is due to be erased.",
+      "title": "Erase After Days"
+     },
+     "subject": {
+      "anyOf": [
+       {
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Whom it is about, in your own terms, to find or erase all of it. It is not in the ledger either.",
+      "title": "Subject"
+     }
+    },
+    "required": [
+     "content"
+    ],
+    "title": "PrivateBody",
     "type": "object"
    },
    "Proof": {
@@ -979,7 +1082,7 @@
     "properties": {
      "after_id": {
       "default": 0,
-      "maximum": 9.223372036854776e+18,
+      "maximum": 9007199254740991.0,
       "minimum": 0.0,
       "title": "After Id",
       "type": "integer"
@@ -1531,16 +1634,9 @@
       "name": "to_seq",
       "required": false,
       "schema": {
-       "anyOf": [
-        {
-         "minimum": 1,
-         "type": "integer"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "To Seq"
+       "minimum": 1,
+       "title": "To Seq",
+       "type": "integer"
       }
      }
     ],
@@ -1658,15 +1754,9 @@
       "name": "idempotency-key",
       "required": false,
       "schema": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Idempotency-Key"
+       "pattern": "^[A-Za-z0-9._-]{8,128}$",
+       "title": "Idempotency-Key",
+       "type": "string"
       }
      }
     ],
@@ -1834,15 +1924,9 @@
       "name": "idempotency-key",
       "required": false,
       "schema": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Idempotency-Key"
+       "pattern": "^[A-Za-z0-9._-]{8,128}$",
+       "title": "Idempotency-Key",
+       "type": "string"
       }
      }
     ],
@@ -2240,16 +2324,9 @@
       "name": "anchor_seq",
       "required": false,
       "schema": {
-       "anyOf": [
-        {
-         "minimum": 1,
-         "type": "integer"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Anchor Seq"
+       "minimum": 1,
+       "title": "Anchor Seq",
+       "type": "integer"
       }
      }
     ],
@@ -2766,7 +2843,7 @@
      },
      "401": {
       "content": {
-       "text/plain": {
+       "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Error"
         }
@@ -2776,7 +2853,7 @@
      },
      "403": {
       "content": {
-       "text/plain": {
+       "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Error"
         }
@@ -2786,7 +2863,7 @@
      },
      "429": {
       "content": {
-       "text/plain": {
+       "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Error"
         }
@@ -2796,7 +2873,7 @@
      },
      "500": {
       "content": {
-       "text/plain": {
+       "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Error"
         }
@@ -2806,7 +2883,7 @@
      },
      "503": {
       "content": {
-       "text/plain": {
+       "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Error"
         }
@@ -3196,6 +3273,16 @@
       },
       "description": "The new token."
      },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "The request body is not JSON."
+     },
      "401": {
       "content": {
        "application/json": {
@@ -3317,7 +3404,18 @@
      "content": {
       "application/json": {
        "schema": {
-        "$ref": "#/components/schemas/EraseBody"
+        "oneOf": [
+         {
+          "$ref": "#/components/schemas/EraseEntries"
+         },
+         {
+          "$ref": "#/components/schemas/EraseSubject"
+         },
+         {
+          "$ref": "#/components/schemas/EraseDue"
+         }
+        ],
+        "title": "Body"
        }
       }
      },
@@ -3333,6 +3431,16 @@
        }
       },
       "description": "They are gone, if they were there."
+     },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "The request body is not JSON."
      },
      "401": {
       "content": {
@@ -3451,6 +3559,16 @@
        }
       },
       "description": "A page, in the order of the ledger."
+     },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "The request body is not JSON."
      },
      "401": {
       "content": {

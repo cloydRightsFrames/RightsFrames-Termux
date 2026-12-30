@@ -7,6 +7,9 @@ in Go are fixed to a version and a hash in tests/outside; build them once, then 
     go build -C tests/outside -mod=readonly -o "$HOME/rf-outside/" tool ./crosscheck ./unseal
     RF_OUTSIDE_DIR=$HOME/rf-outside python -m pytest tests/test_outside_*.py
 
+The API fuzzer goes into an environment of its own, from .github/scripts/requirements-schemathesis.txt,
+with a link to its program `schemathesis` in the same folder.
+
 A test whose program is missing is skipped, unless RF_REQUIRE_OUTSIDE=1 says that all of
 them must be there, as in the "Outside programs" job on GitHub.
 """

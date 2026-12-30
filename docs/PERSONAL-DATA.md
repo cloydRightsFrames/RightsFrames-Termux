@@ -14,7 +14,7 @@ Over the [API](API-V1.md#personal-data):
 
 ```json
 {"entry_type": "loan.decided", "payload": {"approved": true},
- "private": {"name": "Ada Lovelace"}, "subject": "customer-4711", "erase_after_days": 3650}
+ "private": {"content": {"name": "Ada Lovelace"}, "subject": "customer-4711", "erase_after_days": 3650}}
 ```
 
 `subject` is your own name for the person. It finds everything about them again: `POST /v1/private/search` shows

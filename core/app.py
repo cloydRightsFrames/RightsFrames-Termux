@@ -223,10 +223,7 @@ async def _not_understood(_request: Request, exc: RequestValidationError) -> Res
 class EntryRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
-    entry_type: str = Field(
-        min_length=1,
-        max_length=MAX_ENTRY_TYPE,
-    )
+    entry_type: _models.EntryType
     payload: dict[str, Any] = Field(default_factory=dict)
 
 

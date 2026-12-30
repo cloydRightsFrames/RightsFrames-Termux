@@ -58,13 +58,15 @@ mkdir "$TMP/keys"
 
 # hashes FOLDER: the SHA-256 of each file in it, one per line, in the order of their names.
 hashes() { (cd "$1" && find . -type f | sort | xargs "$OPENSSL" dgst -sha256 -r | cut -d ' ' -f 1); }
-# apart FOLDER: writes each NUL-terminated text of its input to a file of its own, 00000001 and so on.
+# apart FOLDER [escaped]: writes each NUL-terminated text of its input to a file of its own, 00000001
+# and so on. A text that can itself hold a NUL, as JSON can and bash cannot, comes escaped: a
+# backslash as \\ and a NUL as \0000.
 apart() {
   local text name number=0
   mkdir "$1"
   while IFS= read -r -d '' text; do
     printf -v name '%08d' "$((number += 1))"
-    printf '%s' "$text" > "$1/$name"
+    if [ "${2:-}" = escaped ]; then printf '%b' "$text"; else printf '%s' "$text"; fi > "$1/$name"
   done
 }
 # same A B: stops the script unless both files are the same; the line it names is the entry or anchor.
@@ -102,7 +104,8 @@ jq -e -n 'def hash: type == "string" and test("\\A[0-9a-f]{64}\\z");
     and (.payload | fromjson | type) == "object")' "$TMP/ledger" >/dev/null
 
 STEP='the hash of every entry is that of its content'
-jq -n -j 'inputs | "\(.id)|\(.prev_hash)|\(.ts)|\(.entry_type)|\(.payload)\u0000"' "$TMP/ledger" | apart "$TMP/entries"
+jq -n -j 'inputs | "\(.id)|\(.prev_hash)|\(.ts)|\(.entry_type)|\(.payload)"
+  | (split("\\") | join("\\\\") | split("\u0000") | join("\\0000")), "\u0000"' "$TMP/ledger" | apart "$TMP/entries" escaped
 hashes "$TMP/entries" > "$TMP/computed"
 jq -n -r 'inputs | .entry_hash' "$TMP/ledger" > "$TMP/entry_hashes"
 same "$TMP/entry_hashes" "$TMP/computed"

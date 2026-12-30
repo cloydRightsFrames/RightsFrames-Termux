@@ -1,0 +1,6 @@
+# Schemathesis, a fuzzer for APIs: tests/test_outside_api.py runs it against the server.
+# requirements-schemathesis.txt is generated from this file:
+#
+#   uv pip compile .github/scripts/requirements-schemathesis.in --universal --generate-hashes \
+#     --python-version 3.12 -o .github/scripts/requirements-schemathesis.txt
+schemathesis==4.36.5

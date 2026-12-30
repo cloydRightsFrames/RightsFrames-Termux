@@ -22,7 +22,8 @@ jobs:
   outside:
     # RightsFrames against programs and libraries that others wrote: two witness programs, two
     # storage servers behind rclone, other implementations of COSE, Merkle trees and signatures,
-    # and evidence, sealed keys and backups checked and opened without a line of its own code.
+    # evidence, sealed keys and backups checked and opened without a line of its own code, and a
+    # fuzzer that holds the API to its contract.
     name: Outside programs
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -54,6 +55,12 @@ jobs:
             "$folder" "$folder" "$folder" > "$RUNNER_TEMP/outside/openssl"
           chmod +x "$RUNNER_TEMP/outside/openssl"
           "$RUNNER_TEMP/outside/openssl" version
+      - name: Install the API fuzzer in an environment of its own, by hash
+        run: |
+          python -m venv "$RUNNER_TEMP/schemathesis"
+          "$RUNNER_TEMP/schemathesis/bin/python" -m pip install --require-hashes \
+            -r .github/scripts/requirements-schemathesis.txt
+          ln -s "$RUNNER_TEMP/schemathesis/bin/schemathesis" "$RUNNER_TEMP/outside/"
       - name: Fetch rclone and an S3 server, by version and hash
         run: |
           cd "$RUNNER_TEMP"

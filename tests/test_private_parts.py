@@ -42,8 +42,10 @@ def api(tmp_path, monkeypatch):
         yield Client(http, token)
 
 
-def _loan(**more):
-    return {'entry_type': 'loan.decided', 'payload': {'approved': True}, 'private': {'name': NAME}, **more}
+def _loan(private=None, payload=None, **more):
+    """An entry with a private part. What else is named goes into that part."""
+    return {'entry_type': 'loan.decided', 'payload': payload or {'approved': True},
+            'private': {'content': private or {'name': NAME}, **more}}
 
 
 def _write(api, **more):
@@ -170,15 +172,20 @@ def test_a_private_part_that_the_client_keeps_for_itself(api, tmp_path):
 def test_requests_that_make_no_sense_write_nothing(api):
     before = _rows('SELECT COUNT(*) FROM ledger_entries')
     for body, status in (
-            ({'entry_type': 'e', 'subject': 'x'}, 422), ({'entry_type': 'e', 'erase_after_days': 3}, 422),
+            ({'entry_type': 'e', 'subject': 'x'}, 422), ({'entry_type': 'e', 'private': {'subject': 'x'}}, 422),
+            ({'entry_type': 'e', 'private': {'name': NAME}}, 422), (_loan(name=NAME), 422),
             (_loan(private=[1]), 422), (_loan(subject=''), 422), (_loan(subject='x' * 129), 422),
-            (_loan(erase_after_days=0), 422), (_loan(payload={'private_sha256': 'a' * 64}), 400),
+            (_loan(erase_after_days=0), 422), (_loan(erase_after_days='3'), 422), (_loan(erase_after_days=True), 422),
+            (_loan(erase_after_days=3.5), 422), (_loan(payload={'private_sha256': 'a' * 64}), 400),
             (_loan(private={'x': 'y' * rf_core.MAX_PAYLOAD_BYTES}), 400)):
         answer = api('POST', '/v1/entries', body)
         assert answer.status_code == status, (body, answer.text[:300])
         assert api('POST', '/v1/entries/batch', {'entries': [{'entry_type': 'ok'}, body]}).status_code == status
-    for body in ({}, {'entry_ids': [1], 'due': True}, {'subject': 's', 'due': True}, {'due': False}, {'entry_ids': []},
-                 {'entry_ids': [0]}, {'due': True, 'reference': 'Ada Lovelace'}, {'due': True, 'reference': 'x' * 65}):
+    for body in ({}, {'entry_ids': [1], 'due': True}, {'subject': 's', 'due': True}, {'subject': 's', 'due': None}, [], None):
+        assert api('POST', '/v1/private/erase', body).status_code == 422, body
+    assert 'in one way' in api('POST', '/v1/private/erase', {'subject': 's', 'due': True}).text
+    for body in ({'due': False}, {'due': 1}, {'due': 'true'}, {'entry_ids': []}, {'entry_ids': [0]}, {'entry_ids': [True]},
+                 {'entry_ids': ['1']}, {'due': True, 'reference': 'Ada Lovelace'}, {'due': True, 'reference': 'x' * 65}):
         assert api('POST', '/v1/private/erase', body).status_code == 422, body
     assert _rows('SELECT COUNT(*) FROM ledger_entries') == before
     assert _rows('SELECT COUNT(*) FROM private_parts') == [(0,)]

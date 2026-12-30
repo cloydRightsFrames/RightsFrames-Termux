@@ -88,18 +88,27 @@ Appends write an `audit.api` entry (principal, action, digest of the request) in
 the entry. Anchors, exports and reads of private parts write theirs first and then act, so that the intent is in the
 ledger even if the action fails. Other reads are not recorded.
 
+`entry_type` is one line of visible text, such as `payment.approved`, without a blank at either end. The types that
+the node gives its own entries are refused (422), so that no client can write an entry that looks as if the node had
+said who did something: `agent.authorization.accepted`, `agent.authorization.revoked`, `agent.execution.observed`,
+`audit.api`, `audit.cli`, `auth.principal.created`, `auth.principal.revoked`, `auth.principal.rotated`,
+`auth.store.migrated`, `honeypot.canary`, `honeypot.commitment`, `honeypot.interaction`,
+`maintenance.anchor_log.repaired`, `node.backup`, `node.backup.drill`, `oversight.closed`, `oversight.run`,
+`oversight.start`, `private.erased` and `system.bootstrap`. Entries from before 0.9.0 were not held to this: there, go
+by the `audit.api` entry right before a client's entries, which says how many they are and has a digest of them.
+
 ## Personal data
 
 What may have to be deleted one day does not belong in `payload`. Send it as `private`:
 
 ```json
 {"entry_type": "loan.decided", "payload": {"approved": true},
- "private": {"name": "Ada Lovelace"}, "subject": "customer-4711", "erase_after_days": 3650}
+ "private": {"content": {"name": "Ada Lovelace"}, "subject": "customer-4711", "erase_after_days": 3650}}
 ```
 
 The ledger then gets `{"approved":true,"private_sha256":"…"}`, a salted digest, and the node keeps the rest beside it.
-`subject` finds everything about somebody again, to show it or to erase it. Neither `private` nor `subject` is ever in
-the ledger, a bundle, a receipt, the metrics or the log. [PERSONAL-DATA.md](PERSONAL-DATA.md) has the whole picture.
+`subject` finds everything about somebody again, to show it or to erase it. Nothing inside `private` is ever in the
+ledger, a bundle, a receipt, the metrics or the log. [PERSONAL-DATA.md](PERSONAL-DATA.md) has the whole picture.
 
 ## Write exactly once
 

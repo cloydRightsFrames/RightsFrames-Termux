@@ -261,7 +261,7 @@ def story(node: Compose | Kubernetes, work: Path, repository: Path) -> None:
     api = Api(node.base, re.search(r'^TOKEN=(\S+)$', made, re.M)[1])  # type: ignore[index]
     for _ in range(5):
         api.write(1000)
-    last = api.write(1, private={'name': 'Ada Lovelace'}, subject='customer-4711', erase_after_days=3650)
+    last = api.write(1, private={'content': {'name': 'Ada Lovelace'}, 'subject': 'customer-4711', 'erase_after_days': 3650})
     assert api.ask('POST', '/v1/anchors')[0] == 409, 'the API signs, although only the operator should'
     assert Api(node.base, 'rfp1.bank.wrong').ask('GET', '/v1/ledger/head')[0] == 401
     for service in ('api', 'operator'):

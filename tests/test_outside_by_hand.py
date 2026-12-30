@@ -141,6 +141,11 @@ class Keys:
         return _sha(_canon({name: id for name, id in zip(names, self.ids, strict=True) if id}).encode())
 
 
+# What an entry can hold, in its type as well: the API has refused some of it since 0.9.0, older records may have it.
+TEXTS = ('evt', 'a|b', '\\', '\\c \\n %s \\0000', '\x00', 'x\x00\x00\\y\x00', '\x1b[2J\r\n\x7f', ' ', '\u202e\u200b\ufeff', '\ufffe\uffff',
+         '\U0001f600\U0010ffff', '\'"$(id)`id`')
+
+
 class Rules:
     """A verifier for which every signature that is there is good, and an OpenSSL that says so too."""
 
@@ -166,8 +171,8 @@ class Rules:
         self.folder, self.numbers = folder, itertools.count()
         self.old, self.new = [Keys(5) for _ in range(4)], [Keys(6) for _ in range(4)]
         self.rows, self.heads = [], [ZERO]
-        for n in range(1, 13):
-            row = {'id': n, 'ts': _t(n / 100), 'entry_type': 'evt', 'payload': _canon({'n': n}), 'prev_hash': self.heads[-1]}
+        for n, text in enumerate(TEXTS, 1):
+            row = {'id': n, 'ts': _t(n / 100), 'entry_type': text, 'payload': _canon({'n': n, text: text}), 'prev_hash': self.heads[-1]}
             self.heads.append(_sha('|'.join(str(row[name]) for name in ('id', 'prev_hash', 'ts', 'entry_type', 'payload')).encode()))
             self.rows.append({**row, 'entry_hash': self.heads[-1]})
 

@@ -1,5 +1,6 @@
 """The API as a server: batches, pages, renewed tokens, limits, metrics, and what it says when
 something is wrong. Every answer is held against the contract in docs/openapi.json."""
+import ast
 import contextlib
 import datetime as dt
 import json
@@ -101,6 +102,46 @@ def test_an_entry_and_who_appended_it_are_one_commit(api):
         (created['id'], 'evt'), (created['id'] - 1, 'audit.api')]
     stored = api('GET', f"/v1/entries/{created['id']}").json()
     assert stored == {**created, 'payload': '{"n":1}'}
+
+
+@pytest.mark.parametrize('entry_type', [*sorted(rf_core.OWN_TYPES), 'audit.api ', ' audit.api', 'audit.\u200bapi', 'audit.api\n',
+                                        '\u202eipa.tidua', 'a\x00b', 'a\x1b[2J', 'a\u00a0b', '\u3000', ''])
+def test_nobody_can_write_what_looks_like_an_entry_of_the_node(api, monkeypatch, entry_type):
+    """Such as an audit.api entry that says that somebody else did something."""
+    monkeypatch.setattr(appmod, 'API_KEY', 'the-one-key-of-the-node')
+    before = api('GET', '/v1/ledger/head').json()
+    forged = {'entry_type': entry_type, 'payload': {'principal': 'somebody-else', 'action': 'entries.append'}}
+    for path, body, key in (('/v1/entries', forged, {}), ('/v1/entries/batch', {'entries': [_entry(1), forged]}, {}),
+                            ('/entries', forged, {'X-API-Key': 'the-one-key-of-the-node'})):
+        answer = api('POST', path, body, key)
+        assert answer.status_code == 422, (path, answer.text)
+        assert answer.json()['detail'][0]['loc'][-1] == 'entry_type'
+    assert api('GET', '/v1/ledger/head').json() == before
+
+
+def test_every_entry_that_our_programs_write_is_among_them():
+    """Each name that is given to a function which appends an entry, wherever the code does that."""
+    found = set()
+    for path in sorted([*(ROOT / 'core').rglob('*.py'), *(ROOT / 'tools').rglob('*.py')]):
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        named = {target.id: node.value.value for node in ast.walk(tree)
+                 if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                 for target in node.targets if isinstance(target, ast.Name)}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Tuple) and isinstance(node.targets[0], ast.Tuple):
+                named.update({name.id: value.value for name, value in zip(node.targets[0].elts, node.value.elts, strict=True)
+                              if isinstance(name, ast.Name) and isinstance(value, ast.Constant)})
+        for call in ast.walk(tree):
+            name = getattr(getattr(call, 'func', None), 'attr', getattr(getattr(call, 'func', None), 'id', ''))
+            if not isinstance(call, ast.Call) or name not in ('append_entry', 'append_entry_in', 'checked_entry', '_append', 'append'):
+                continue
+            for value in call.args[:2]:
+                value = named.get(value.id) if isinstance(value, ast.Name) else getattr(value, 'value', None)
+                if isinstance(value, str) and re.fullmatch(r'[a-z_]+(\.[a-z_]+)+', value):
+                    found.add(value)
+    assert found - {'demo.event'} == rf_core.OWN_TYPES  # tools/rf_demo.py plays a client
+    page = (ROOT / 'docs' / 'API-V1.md').read_text(encoding='utf-8')
+    assert all(f'`{entry_type}`' in page for entry_type in rf_core.OWN_TYPES)
 
 
 def test_an_entry_that_is_not_there(api):

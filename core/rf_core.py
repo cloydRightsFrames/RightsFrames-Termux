@@ -51,6 +51,16 @@ ANCHOR_PATH = DATA_DIR / 'anchors.jsonl'
 LOCK_PATH = DATA_DIR / 'anchors.lock'
 
 MAX_ENTRY_TYPE = 128
+# The entries that the node's own programs write. The API takes none of these types from a client,
+# so that an entry which says who did something is always the node's own.
+OWN_TYPES = frozenset({
+    'agent.authorization.accepted', 'agent.authorization.revoked', 'agent.execution.observed',
+    'audit.api', 'audit.cli',
+    'auth.principal.created', 'auth.principal.revoked', 'auth.principal.rotated', 'auth.store.migrated',
+    'honeypot.canary', 'honeypot.commitment', 'honeypot.interaction',
+    'maintenance.anchor_log.repaired', 'node.backup', 'node.backup.drill',
+    'oversight.closed', 'oversight.run', 'oversight.start',
+    'private.erased', 'system.bootstrap'})
 MAX_PAYLOAD_BYTES = 262144
 # An anchor log has at most a million anchors and 16 GiB, as the verifier reads: about 350,000
 # anchors of suite v6 (~48 KB per line, most of it the SLH-DSA signature), 40 years of hourly ones.

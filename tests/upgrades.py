@@ -220,7 +220,7 @@ def verify(today: Program, pins: list[dict[str, Any]], path: Path, *kind: str) -
 
 def goes_on_as_it_was(made: Made, today: Program, work: Path) -> None:
     """The way of a phone: the API signs, and the tools work on the same directory."""
-    old, private = lines(made.pins.read_bytes()), {'name': 'A. Person'}
+    old, private = lines(made.pins.read_bytes()), {'content': {'name': 'A. Person'}}
     first, *entries, check, replay, new = today.ask(
         made.token, ('GET', '/v1/ledger/verify'), *[('GET', f'/v1/entries/{row[0]}') for row in made.rows], ('GET', '/v1/ledger/verify'),
         made.repeated, ('POST', '/v1/entries', {'entry_type': 'upgrade.after', 'payload': {'n': 4}, 'private': private}))

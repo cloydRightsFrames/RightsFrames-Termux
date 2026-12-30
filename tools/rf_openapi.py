@@ -31,6 +31,7 @@ SCHEMES = {
 _ERROR = {'application/json': {'schema': {'$ref': '#/components/schemas/Error'}}}
 # What can be wrong with any request that has a body.
 BODY = {
+    '400': {'description': 'The request body is not JSON.', 'content': _ERROR},
     '408': {'description': 'The request body did not arrive in time.', 'content': _ERROR},
     '413': {'description': 'The request is larger than 393,216 bytes.', 'content': _ERROR},
 }
@@ -70,8 +71,14 @@ def document() -> dict[str, Any]:
             operation['operationId'] = route.name
             # The two headers with a token are the security schemes, not parameters of each operation.
             kept = [p for p in operation.pop('parameters', []) if p['name'].lower() not in ('authorization', 'x-api-key')]
+            for parameter in kept:  # one that may be left out cannot be sent as null
+                for choice in parameter['schema'].pop('anyOf', []):
+                    parameter['schema'].update({} if choice == {'type': 'null'} else choice)
             if kept:
                 operation['parameters'] = kept
+            for answer in operation['responses'].values():
+                if answer.get('content', {}).get('text/plain') == _ERROR['application/json']:
+                    answer['content'] = _ERROR  # FastAPI expects errors in the form of the answer
             if 'requestBody' in operation:
                 operation['responses'].update({code: answer for code, answer in BODY.items()
                                                if code not in operation['responses']})

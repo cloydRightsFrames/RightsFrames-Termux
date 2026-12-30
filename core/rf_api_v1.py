@@ -31,7 +31,7 @@ from anyio import CapacityLimiter, to_thread
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Discriminator, Field, Tag
 
 if __package__:
     from . import rf_api_models as models
@@ -64,7 +64,7 @@ VERIFY_SECONDS = 50.0
 SEND_SECONDS = 60.0
 MAX_BATCH = 1000
 NOT_KEPT = {'Cache-Control': 'no-store'}
-MAX_ID = 2 ** 63 - 1  # SQLite's largest
+MAX_ID = 2 ** 53 - 1  # the largest that every reader of JSON gets right (RFC 8259, section 6)
 # A page of entries or anchors ends when it has this much, whatever `limit` allows: one anchor
 # of suite v6 is 48 KB, and one entry can be 256 KB.
 PAGE_BYTES = 4 * 1024 ** 2
@@ -77,6 +77,7 @@ FAIL_TRACKED_MAX = 10000
 _FAILURES: dict[str, list[float]] = {}
 _FAIL_LOCK = threading.Lock()
 _KEY = re.compile(r'^[A-Za-z0-9._-]{8,128}\Z')
+_KEY_TOLD = {'pattern': r'^[A-Za-z0-9._-]{8,128}$'}
 _exporter_module: Any = None
 
 
@@ -215,24 +216,40 @@ def require(scope: str) -> Callable[..., dict[str, Any]]:
     return dependency
 
 
+def _number(value: Any) -> Any:
+    if isinstance(value, (bool, str)):
+        raise ValueError('a number is wanted here')
+    return value
+
+
+def _true(value: Any) -> Any:
+    if value is not True:
+        raise ValueError('true is wanted here')
+    return value
+
+
+# As the contract says it. pydantic by itself also takes true for 1, 1 for true, and "5" for 5.
+NUMBER, TRUE = BeforeValidator(_number), BeforeValidator(_true)
+Days = Annotated[int, Field(ge=1, le=rf_auth.MAX_TOKEN_DAYS), NUMBER]
+
+
+class PrivateBody(BaseModel):
+    """What must be erasable. The ledger gets only the salted digest of `content`, as
+    `private_sha256` in the payload."""
+    model_config = ConfigDict(extra='forbid')
+    content: dict[str, Any]
+    subject: str | None = Field(default=None, min_length=1, max_length=rf_private.MAX_SUBJECT,
+                                description='Whom it is about, in your own terms, to find or erase all of it. '
+                                            'It is not in the ledger either.')
+    erase_after_days: Annotated[int, Field(ge=1, le=rf_private.MAX_DAYS), NUMBER] | None = Field(
+        default=None, description='When it is due to be erased.')
+
+
 class EntryBody(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    entry_type: str = Field(min_length=1, max_length=rf_core.MAX_ENTRY_TYPE)
+    entry_type: models.EntryType
     payload: dict[str, Any] = Field(default_factory=dict)
-    private: dict[str, Any] | None = Field(
-        default=None, description='What must be erasable. The ledger gets only its salted digest, as '
-                                  'private_sha256 in the payload.')
-    subject: str | None = Field(default=None, min_length=1, max_length=rf_private.MAX_SUBJECT,
-                                description='Whom the private part is about, in your own terms, to find or erase '
-                                            'all of it. It is not in the ledger either.')
-    erase_after_days: int | None = Field(default=None, ge=1, le=rf_private.MAX_DAYS,
-                                         description='When the private part is due to be erased.')
-
-    @model_validator(mode='after')
-    def _together(self) -> EntryBody:
-        if self.private is None and (self.subject is not None or self.erase_after_days is not None):
-            raise ValueError('subject and erase_after_days go with a private part')
-        return self
+    private: PrivateBody | None = None
 
 
 class BatchBody(BaseModel):
@@ -243,40 +260,56 @@ class BatchBody(BaseModel):
 class SubjectBody(BaseModel):
     model_config = ConfigDict(extra='forbid')
     subject: str = Field(min_length=1, max_length=rf_private.MAX_SUBJECT)
-    after_id: int = Field(default=0, ge=0, le=MAX_ID)
-    limit: int = Field(default=100, ge=1, le=1000)
+    after_id: Annotated[int, Field(ge=0, le=MAX_ID), NUMBER] = 0
+    limit: Annotated[int, Field(ge=1, le=1000), NUMBER] = 100
 
 
-class EraseBody(BaseModel):
-    """What to erase, in one of three ways."""
+class _Erase(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    entry_ids: list[Annotated[int, Field(ge=1, le=MAX_ID)]] | None = Field(
-        default=None, min_length=1, max_length=rf_private.MAX_ERASED)
-    subject: str | None = Field(default=None, min_length=1, max_length=rf_private.MAX_SUBJECT,
-                                description='Everything about this subject.')
-    due: Literal[True] | None = Field(default=None, description='Everything whose erase_after_days are over.')
     reference: str | None = Field(default=None, pattern=r'^[A-Za-z0-9._-]{1,64}$',
                                   description='A case number, say. It goes into the ledger: nothing personal here.')
 
-    @model_validator(mode='after')
-    def _one_way(self) -> EraseBody:
-        if [self.entry_ids, self.subject, self.due].count(None) != 2:
-            raise ValueError('say what to erase in one way: entry_ids, subject or due')
-        return self
+
+class EraseEntries(_Erase):
+    """The private parts of these entries."""
+    entry_ids: list[Annotated[int, Field(ge=1, le=MAX_ID), NUMBER]] = Field(
+        min_length=1, max_length=rf_private.MAX_ERASED)
+
+
+class EraseSubject(_Erase):
+    """Everything about this subject."""
+    subject: str = Field(min_length=1, max_length=rf_private.MAX_SUBJECT)
+
+
+class EraseDue(_Erase):
+    """Everything whose `erase_after_days` are over."""
+    due: Annotated[Literal[True], TRUE]
+
+
+def _way(body: Any) -> str | None:
+    named = [way for way in ('entry_ids', 'subject', 'due') if isinstance(body, dict) and way in body]
+    return named[0] if len(named) == 1 else None
+
+
+EraseBody = Annotated[
+    Annotated[EraseEntries, Tag('entry_ids')] | Annotated[EraseSubject, Tag('subject')] | Annotated[EraseDue, Tag('due')],
+    Discriminator(_way, custom_error_type='one_way',
+                  custom_error_message='say what to erase in one way: entry_ids, subject or due')]
 
 
 class PrincipalBody(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str = Field(pattern=r'^[a-z0-9][a-z0-9-]{2,39}$')
-    scopes: list[str] = Field(min_length=1, max_length=16)
+    scopes: list[Annotated[str, Field(json_schema_extra={'enum': sorted(rf_auth.SCOPES)})]] = Field(
+        min_length=1, max_length=16)
     label: str = Field(default='', max_length=128)
-    expires_in_days: int | None = Field(default=None, ge=1, le=rf_auth.MAX_TOKEN_DAYS)
+    expires_in_days: Days | None = None
 
 
 class TokenBody(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    overlap_seconds: int = Field(default=0, ge=0, le=rf_auth.MAX_OVERLAP_SECONDS)
-    expires_in_days: int | None = Field(default=None, ge=1, le=rf_auth.MAX_TOKEN_DAYS)
+    overlap_seconds: Annotated[int, Field(ge=0, le=rf_auth.MAX_OVERLAP_SECONDS), NUMBER] = 0
+    expires_in_days: Days | None = None
 
 
 def _digest(value: Any) -> str:
@@ -411,9 +444,7 @@ async def anchors_create(principal: dict = Depends(require('anchor:create'))):
 def _as_sent(entry: EntryBody) -> dict[str, Any]:
     """What tells this entry from another one that is sent with the same Idempotency-Key."""
     sent = {'entry_type': entry.entry_type, 'payload': entry.payload}
-    if entry.private is not None:
-        sent.update(private=entry.private, subject=entry.subject, erase_after_days=entry.erase_after_days)
-    return sent
+    return sent if entry.private is None else {**sent, 'private': entry.private.model_dump()}
 
 
 async def _append(principal: dict[str, Any], audit: Callable[[list[dict[str, Any]]], dict[str, Any]],
@@ -427,7 +458,7 @@ async def _append(principal: dict[str, Any], audit: Callable[[list[dict[str, Any
     try:
         # Checked before anybody waits for them, so a refused entry writes nothing at all.
         text = rf_core._canonical_json(request).encode('utf-8')
-        sealed = [None if entry.private is None else rf_private.seal(entry.private) for entry in entries]
+        sealed = [None if entry.private is None else rf_private.seal(entry.private.content) for entry in entries]
         payloads = [entry.payload if part is None else rf_private.payload_with(entry.payload, part)
                     for entry, part in zip(entries, sealed, strict=True)]
         record = rf_core.checked_entry('audit.api', {'principal': principal['id'], **audit(payloads)})
@@ -442,7 +473,7 @@ async def _append(principal: dict[str, Any], audit: Callable[[list[dict[str, Any
         for entry_id, (entry, part, append) in enumerate(zip(entries, sealed, appends, strict=True), first):
             append(conn)
             if part is not None:
-                rf_private.keep(conn, entry_id, part, entry.subject, entry.erase_after_days)
+                rf_private.keep(conn, entry_id, part, entry.private.subject, entry.private.erase_after_days)
         return {'first': first, 'last': first + len(entries) - 1, **({'private': private} if private else {})}
 
     def request_hash(conn: sqlite3.Connection, which: dict[str, Any]) -> str | None:
@@ -489,7 +520,7 @@ def _writing(model: Any, description: str) -> dict[str, Any]:
 
 @router.post('/entries', **_writing(models.NewEntry, 'The new entry. It is on the disk.'))
 async def entries_create(body: EntryBody, principal: dict = Depends(require('entries:write')),
-                         idempotency_key: str | None = Header(default=None)):
+                         idempotency_key: str | None = Header(default=None, json_schema_extra=_KEY_TOLD)):
     """Append an entry, and before it an `audit.api` entry that says who did. With an
     `Idempotency-Key`, a request that is sent again writes nothing and gets the same answer."""
     def audit(payloads: list[dict[str, Any]]) -> dict[str, Any]:
@@ -500,7 +531,7 @@ async def entries_create(body: EntryBody, principal: dict = Depends(require('ent
 
 @router.post('/entries/batch', **_writing(models.NewBatch, 'The new entries. They are on the disk.'))
 async def entries_create_batch(body: BatchBody, principal: dict = Depends(require('entries:write')),
-                               idempotency_key: str | None = Header(default=None)):
+                               idempotency_key: str | None = Header(default=None, json_schema_extra=_KEY_TOLD)):
     """Append up to 1000 entries one after another in one transaction: all of them or none."""
     def audit(payloads: list[dict[str, Any]]) -> dict[str, Any]:
         entries = [{'entry_type': entry.entry_type, 'payload': payload}
@@ -561,8 +592,8 @@ async def private_erase(body: EraseBody, principal: dict = Depends(require('priv
     The entries stay, and verify as before. What was erased is an entry in the ledger. You can
     send this again without harm; at most 10,000 go at a time, and `more` says that others wait."""
     done = await _write(lambda conn: rf_private.erase(
-        conn, principal['id'], entry_ids=body.entry_ids, subject=body.subject, due=body.due is True,
-        reference=body.reference))
+        conn, principal['id'], entry_ids=getattr(body, 'entry_ids', None), subject=getattr(body, 'subject', None),
+        due=isinstance(body, EraseDue), reference=body.reference))
     # Also if there was nothing to erase: perhaps an earlier call could not empty the log.
     return {**done, 'overwritten': await asyncio.wrap_future(WRITER.empty_log())}
 

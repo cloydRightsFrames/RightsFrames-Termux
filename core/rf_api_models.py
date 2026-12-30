@@ -5,12 +5,37 @@ answers against these descriptions, so they cannot drift apart unnoticed.
 """
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+if __package__:
+    from . import rf_core
+else:
+    import rf_core
 
 HASH = r'^[0-9a-f]{64}$'
 TIME = r'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'
+
+
+# Control characters, blanks other than the space, and what has no width or turns the direction of
+# the text: they would make two types look the same, or a list of entries look like something else.
+_UNSEEN = (r'\x00-\x1f\x7f-\xa0\xad\u061c\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u206f'
+           r'\u3000\ufeff')
+
+
+def _not_our_own(entry_type: str) -> str:
+    if entry_type in rf_core.OWN_TYPES:
+        raise ValueError('the node writes entries of this type itself')
+    return entry_type
+
+
+# The type of an entry that a client sends. An older record can hold any other text as well.
+EntryType = Annotated[str, Field(
+    min_length=1, max_length=rf_core.MAX_ENTRY_TYPE, pattern=f'^[^ {_UNSEEN}]([^{_UNSEEN}]*[^ {_UNSEEN}])?$',
+    json_schema_extra={'not': {'enum': sorted(rf_core.OWN_TYPES)}},
+    description='What the entry is about, such as payment.approved: one line that can be seen, without a blank '
+                'at either end, and none of the types that the node writes itself.'), AfterValidator(_not_our_own)]
 
 
 class Answer(BaseModel):
