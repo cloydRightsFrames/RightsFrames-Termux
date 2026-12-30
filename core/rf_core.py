@@ -14,6 +14,7 @@ import secrets
 import sqlite3
 import stat
 import tempfile
+import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -549,6 +550,29 @@ def load_or_create_slh_keypair() -> tuple[Any, str]:
     return _load_or_create_role_key(_keys.SLHDSA)
 
 
+# The database files whose tables this process has made sure of, by path: what for, and which
+# file it was then (a new one in the same place is prepared again).
+_PREPARED: dict[tuple[str, str], tuple[int, int]] = {}
+
+
+def _database_file() -> tuple[int, int] | None:
+    """Which file is at DB_PATH now; None if there is none, or an empty one."""
+    with contextlib.suppress(FileNotFoundError):
+        status = os.stat(DB_PATH)
+        if status.st_size:
+            return status.st_dev, status.st_ino
+    return None
+
+
+def once_per_database(what: str, prepare: Callable[[], None]) -> None:
+    """Call prepare() unless this process has done so for the database file that is there now."""
+    key, now = (what, str(DB_PATH)), _database_file()
+    if now is None or _PREPARED.get(key) != now:
+        prepare()
+        if (now := _database_file()) is not None:
+            _PREPARED[key] = now
+
+
 def init_db() -> None:
     _secure_directory()
     conn = sqlite3.connect(DB_PATH)
@@ -569,10 +593,6 @@ def init_db() -> None:
             )
             '''
         )
-        conn.execute(
-            'CREATE INDEX IF NOT EXISTS idx_ledger_entries_entry_hash '
-            'ON ledger_entries(entry_hash)'
-        )
         conn.commit()
     except Exception:
         conn.rollback()
@@ -582,7 +602,8 @@ def init_db() -> None:
 
 
 def _connect() -> sqlite3.Connection:
-    init_db()
+    _secure_directory()
+    once_per_database('ledger', init_db)
     conn = sqlite3.connect(
         DB_PATH,
         timeout=5,
@@ -600,6 +621,44 @@ def _connect() -> sqlite3.Connection:
         conn.close()
         raise
     return conn
+
+
+class HeldConnection:
+    """A connection to the ledger that one thread keeps, where opening one each time would take
+    longer than the work. It is opened again if another file is at DB_PATH (a restored one)."""
+
+    def __init__(self) -> None:
+        self._conn: sqlite3.Connection | None = None
+        self._of: Any = None
+
+    def get(self) -> sqlite3.Connection:
+        _secure_directory()
+        if self._conn is None or self._of != (str(DB_PATH), _database_file()):
+            self.close()
+            self._conn = _connect()
+            self._of = (str(DB_PATH), _database_file())
+        return self._conn
+
+    def close(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            conn.close()
+
+    def __del__(self) -> None:  # with the thread that holds it
+        with contextlib.suppress(Exception):
+            self.close()
+
+
+_HELD = threading.local()
+
+
+def reading_connection() -> sqlite3.Connection:
+    """This thread's own connection for short reads. Whoever reads from it reads to the end:
+    an open cursor would keep SQLite's log from being emptied."""
+    held = getattr(_HELD, 'connection', None)
+    if held is None:
+        held = _HELD.connection = HeldConnection()
+    return held.get()
 
 
 def _entry_material(
@@ -710,9 +769,20 @@ def write_transaction() -> Iterator[sqlite3.Connection]:
 def append_entry_in(conn: sqlite3.Connection, entry_type: str,
                     payload: dict[str, Any]) -> dict[str, Any]:
     """Append an entry inside a write_transaction(), atomically with the caller's other writes."""
-    if not conn.in_transaction:
-        raise RuntimeError('append_entry_in requires an open write_transaction()')
-    return _insert_entry(conn, entry_type, payload, _validated_entry(entry_type, payload))
+    return checked_entry(entry_type, payload)(conn)
+
+
+def checked_entry(entry_type: str, payload: dict[str, Any]) -> Callable[[sqlite3.Connection], dict[str, Any]]:
+    """Check an entry now, or raise ValueError; what this returns appends it inside a
+    write_transaction(), so that nobody else waits for the check."""
+    payload_text = _validated_entry(entry_type, payload)
+
+    def append(conn: sqlite3.Connection) -> dict[str, Any]:
+        if not conn.in_transaction:
+            raise RuntimeError('an entry is appended inside an open write_transaction()')
+        return _insert_entry(conn, entry_type, payload, payload_text)
+
+    return append
 
 
 def _validate_stored_payload(payload: str) -> None:

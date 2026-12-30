@@ -34,7 +34,6 @@ def _point(monkeypatch, base):
 def client(tmp_path, monkeypatch):
     _point(monkeypatch, tmp_path / 'data')
     monkeypatch.setattr(appmod, 'API_KEY', KEY)
-    monkeypatch.setattr(appmod, '_HEALTH_CACHE', {})
     with TestClient(appmod.app, base_url='http://localhost') as test_client:
         yield test_client
 
@@ -158,53 +157,60 @@ def test_anchor_conflict_is_reported_as_an_anchor_error(client, monkeypatch):
     assert response.json() == {'detail': 'anchor not created'}
 
 
-class _CountingHealth:
-    def __init__(self, status='ok'):
-        self.calls = 0
-        self.status = status
+@pytest.fixture()
+def clock(monkeypatch):
+    """The clock of the checker, which stands still until a test moves it."""
+    now = [1000.0]
+    checker = appmod._api_v1.rf_checker
+    monkeypatch.setattr(appmod._api_v1, 'CHECKER',
+                        checker.Checker(lambda: checker.check_node(), lambda: now[0]))
+    return now
+
+
+class _CountingCheck:
+    def __init__(self, monkeypatch):
+        self.calls, self.ok = 0, True
+        monkeypatch.setattr(appmod._api_v1.rf_checker, 'check_node', self)
 
     def __call__(self):
         self.calls += 1
-        return {'status': self.status}
+        part = {'ok': self.ok, 'reason': 'counted'}
+        return {'status': 'ok' if self.ok else 'degraded', 'ledger': part, 'anchors': part}
 
 
-def test_health_verification_is_shared_between_callers(client, monkeypatch):
-    counter = _CountingHealth()
-    monkeypatch.setattr(appmod, 'health', counter)
+def test_health_verification_is_shared_between_callers(client, clock, monkeypatch):
+    counter = _CountingCheck(monkeypatch)
     monkeypatch.setattr(appmod, 'HEALTH_CACHE_SECONDS', 60.0)
     for _ in range(5):
-        assert client.get('/health').json() == {'status': 'ok'}
+        report = client.get('/health').json()
+        assert (report['status'], report['ledger_ok'], report['anchors_ok']) == ('ok', True, True)
     assert counter.calls == 1
 
 
-def test_health_is_verified_again_after_the_cache_expires(client, monkeypatch):
-    counter = _CountingHealth()
-    now = [1000.0]
-    monkeypatch.setattr(appmod, 'health', counter)
+def test_health_is_verified_again_after_the_cache_expires(client, clock, monkeypatch):
+    counter = _CountingCheck(monkeypatch)
     monkeypatch.setattr(appmod, 'HEALTH_CACHE_SECONDS', 5.0)
-    monkeypatch.setattr(appmod.time, 'monotonic', lambda: now[0])
     client.get('/health')
-    now[0] += 4.9
+    clock[0] += 4.9
     client.get('/health')
     assert counter.calls == 1
-    now[0] += 0.2
-    counter.status = 'degraded'
-    assert client.get('/health').json() == {'status': 'degraded'}
+    clock[0] += 0.2
+    counter.ok = False
+    assert client.get('/health').json()['status'] == 'degraded'
     assert counter.calls == 2
 
 
-def test_health_cache_can_be_disabled(client, monkeypatch):
-    counter = _CountingHealth()
-    monkeypatch.setattr(appmod, 'health', counter)
+def test_health_cache_can_be_disabled(client, clock, monkeypatch):
+    counter = _CountingCheck(monkeypatch)
     monkeypatch.setattr(appmod, 'HEALTH_CACHE_SECONDS', 0.0)
     for _ in range(3):
+        clock[0] += 0.001
         client.get('/health')
     assert counter.calls == 3
 
 
-def test_health_cache_is_not_reused_for_another_data_directory(client, tmp_path, monkeypatch):
-    counter = _CountingHealth()
-    monkeypatch.setattr(appmod, 'health', counter)
+def test_health_cache_is_not_reused_for_another_data_directory(client, clock, tmp_path, monkeypatch):
+    counter = _CountingCheck(monkeypatch)
     monkeypatch.setattr(appmod, 'HEALTH_CACHE_SECONDS', 60.0)
     client.get('/health')
     _point(monkeypatch, tmp_path / 'other')
@@ -212,13 +218,11 @@ def test_health_cache_is_not_reused_for_another_data_directory(client, tmp_path,
     assert counter.calls == 2
 
 
-def test_health_reports_a_tampered_ledger_once_the_cache_expires(client, monkeypatch):
+def test_health_reports_a_tampered_ledger_once_the_cache_expires(client, clock, monkeypatch):
     import contextlib
     import sqlite3
 
-    now = [50.0]
     monkeypatch.setattr(appmod, 'HEALTH_CACHE_SECONDS', 5.0)
-    monkeypatch.setattr(appmod.time, 'monotonic', lambda: now[0])
     pkg_rf_core.append_entry('limit', {'n': 1})
     assert client.get('/health').json()['ledger_ok'] is True
 
@@ -226,7 +230,7 @@ def test_health_reports_a_tampered_ledger_once_the_cache_expires(client, monkeyp
         conn.execute("UPDATE ledger_entries SET payload='{\"n\":2}' WHERE id=1")
         conn.commit()
 
-    now[0] += 5.1
+    clock[0] += 5.1
     report = client.get('/health').json()
     assert report['ledger_ok'] is False
     assert report['status'] == 'degraded'

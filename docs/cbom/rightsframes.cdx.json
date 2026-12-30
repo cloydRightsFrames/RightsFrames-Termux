@@ -480,6 +480,10 @@
       "evidence": {
         "occurrences": [
           {
+            "location": "core/rf_auth.py",
+            "symbol": "hmac.new"
+          },
+          {
             "location": "verifier/rf_slhdsa.py",
             "symbol": "hmac.new"
           }
@@ -792,6 +796,10 @@
           {
             "location": "core/rf_agent_gate.py",
             "symbol": "secrets.token_hex"
+          },
+          {
+            "location": "core/rf_auth.py",
+            "symbol": "secrets.token_bytes"
           },
           {
             "location": "core/rf_auth.py",
@@ -1186,6 +1194,10 @@
           },
           {
             "location": "core/rf_agent_sdk.py",
+            "symbol": "hashlib.sha256"
+          },
+          {
+            "location": "core/rf_anchorlog.py",
             "symbol": "hashlib.sha256"
           },
           {
@@ -1762,5 +1774,5 @@
       ]
     }
   ],
-  "serialNumber": "urn:uuid:82d55966-1643-8fc7-82c0-1e0085062fff"
+  "serialNumber": "urn:uuid:0014904c-4466-8ff8-8b85-11a710a79a74"
 }

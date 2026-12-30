@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import sys
 
 import pytest
-from starlette.requests import Request
 
 
 def test_policy_load_paths(tmp_path):
@@ -97,37 +95,28 @@ def test_provenance_repo_failure(monkeypatch):
     assert p._repo() == "unknown/unknown"
 
 
-def _request(headers=None):
-    raw_headers = []
-    for key, value in (headers or {}).items():
-        raw_headers.append((key.lower().encode(), str(value).encode()))
+def _client(monkeypatch, tmp_path, key="apex-test-key"):
+    import core.app as appmod
+    from core import rf_core
+    from fastapi.testclient import TestClient
 
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/health",
-        "raw_path": b"/health",
-        "query_string": b"",
-        "headers": raw_headers,
-        "scheme": "http",
-        "server": ("testserver", 80),
-        "client": ("127.0.0.1", 12345),
-        "root_path": "",
-    }
-    return Request(scope)
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setattr(rf_core, "DATA_DIR", data)
+    for name, leaf in (("DB_PATH", "ledger.db"), ("PRIVATE_KEY_PATH", "signing_key.pem"),
+                       ("PUBLIC_KEY_PATH", "signing_key.pub.pem"), ("KEY_ID_PATH", "signing_key.id"),
+                       ("ANCHOR_PATH", "anchors.jsonl"), ("LOCK_PATH", "anchors.lock")):
+        monkeypatch.setattr(rf_core, name, data / leaf)
+    monkeypatch.setattr(appmod, "API_KEY", key)
+    return TestClient(appmod.app, base_url="http://localhost")
 
 
-def test_app_security_and_routes(monkeypatch):
+def test_app_security_and_routes(monkeypatch, tmp_path):
     import core.app as appmod
 
-    monkeypatch.setattr(appmod, "API_KEY", "apex-test-key")
-
-    response = asyncio.run(
-        appmod.security_middleware(
-            _request({"content-length": "1"}),
-            _next_ok,
-        )
-    )
+    client = _client(monkeypatch, tmp_path)
+    response = client.get("/livez")
+    assert response.status_code == 200
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["X-Frame-Options"] == "DENY"
     assert response.headers["Referrer-Policy"] == "no-referrer"
@@ -138,55 +127,20 @@ def test_app_security_and_routes(monkeypatch):
     assert response.headers["Cross-Origin-Opener-Policy"] == "same-origin"
     assert response.headers["Cross-Origin-Resource-Policy"] == "same-origin"
 
-    oversized = asyncio.run(
-        appmod.security_middleware(
-            _request({"content-length": str(appmod.MAX_REQUEST_BYTES + 1)}),
-            _next_ok,
-        )
-    )
-    assert oversized.status_code == 413
+    for length, status in ((str(appmod.MAX_REQUEST_BYTES + 1), 413), ("not-a-number", 400), ("-1", 400)):
+        refused = client.post("/entries", content=b"{}", headers={"content-length": length})
+        assert refused.status_code == status
+        assert refused.headers["X-Content-Type-Options"] == "nosniff"
 
-    invalid = asyncio.run(
-        appmod.security_middleware(
-            _request({"content-length": "not-a-number"}),
-            _next_ok,
-        )
-    )
-    assert invalid.status_code == 400
+    assert client.get("/health").json()["status"] == "ok"
 
-    monkeypatch.setattr(appmod, "health", lambda: {"status": "ok"})
-    assert appmod.health_endpoint() == {"status": "ok"}
-
-    monkeypatch.setattr(
-        appmod,
-        "append_entry",
-        lambda entry_type, payload: {
-            "entry_type": entry_type,
-            "payload": payload,
-        },
-    )
-    body = appmod.EntryRequest(entry_type="test", payload={"x": 1})
-    assert appmod.create_entry(body, None, "apex-test-key") == {
-        "entry_type": "test",
-        "payload": {"x": 1},
-    }
-
-    monkeypatch.setattr(
-        appmod,
-        "create_anchor",
-        lambda: {"anchor": "ok"},
-    )
-    assert appmod.anchor(None, "apex-test-key") == {"anchor": "ok"}
-
-
-def _response():
-    from starlette.responses import Response
-
-    return Response("ok")
-
-
-async def _next_ok(request):
-    return _response()
+    key = {"X-API-Key": "apex-test-key"}
+    created = client.post("/entries", json={"entry_type": "test", "payload": {"x": 1}}, headers=key)
+    assert created.status_code == 201
+    assert (created.json()["entry_type"], created.json()["payload"]) == ("test", {"x": 1})
+    anchored = client.post("/anchor", headers=key)
+    assert anchored.status_code == 201
+    assert anchored.json()["ledger_head"] == created.json()["entry_hash"]
 
 
 def test_app_authentication_paths(monkeypatch):
@@ -211,33 +165,25 @@ def test_app_authentication_paths(monkeypatch):
     appmod._require_api_key("Bearer secret", None)
 
 
-def test_app_error_paths(monkeypatch):
-    import core.app as appmod
+def test_app_error_paths(monkeypatch, tmp_path):
+    import contextlib
+    import sqlite3
 
-    monkeypatch.setattr(appmod, "API_KEY", "secret")
+    from core import rf_core
 
-    def bad_append(*args):
-        raise ValueError("bad entry")
+    client = _client(monkeypatch, tmp_path, "secret")
+    key = {"X-API-Key": "secret"}
 
-    monkeypatch.setattr(appmod, "append_entry", bad_append)
+    refused = client.post("/entries", content=b'{"entry_type": "test", "payload": {"x": NaN}}',
+                          headers={**key, "Content-Type": "application/json"})
+    assert (refused.status_code, refused.json()["detail"]) == (400, "bad entry")
 
-    with pytest.raises(appmod.HTTPException) as exc:
-        appmod.create_entry(
-            appmod.EntryRequest(entry_type="test", payload={}),
-            None,
-            "secret",
-        )
-    assert exc.value.status_code == 400
-    assert exc.value.detail == "bad entry"
-
-    def bad_anchor():
-        raise ValueError("anchor conflict")
-
-    monkeypatch.setattr(appmod, "create_anchor", bad_anchor)
-
-    with pytest.raises(appmod.HTTPException) as exc:
-        appmod.anchor(None, "secret")
-    assert exc.value.status_code == 409
+    assert client.post("/entries", json={"entry_type": "test", "payload": {"n": 1}}, headers=key).status_code == 201
+    with contextlib.closing(sqlite3.connect(rf_core.DB_PATH)) as conn:
+        conn.execute("UPDATE ledger_entries SET ts = 'changed'")
+        conn.commit()
+    unsound = client.post("/anchor", headers=key)
+    assert (unsound.status_code, unsound.json()["detail"]) == (409, "anchor not created")
 
 
 def test_cli_audit_verify(monkeypatch, capsys):

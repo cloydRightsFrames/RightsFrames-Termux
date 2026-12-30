@@ -1,37 +1,68 @@
 """RightsFrames API v1: per-principal credentials, scopes, audited privileged operations.
 
-Every state-changing operation appends an `audit.api` entry (principal, action, request
-digest) to the ledger BEFORE the operation runs, so intent is recorded even if the
-operation fails. Read endpoints are scope-gated but not written to the ledger.
+An entry and the `audit.api` entry that says who appended it (principal, action, request
+digest) are committed together. An anchor or an export is recorded first, so that the
+intent is in the ledger even if the operation fails. Read endpoints are scope-gated but not
+written to the ledger. docs/API-V1.md describes the API, docs/openapi.json is its contract.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import datetime as dt
 import hashlib
 import importlib.util
 import ipaddress
+import json
+import logging
+import os
 import re
 import shutil
+import sqlite3
 import tempfile
 import threading
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from anyio import CapacityLimiter, to_thread
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi import Path as PathParam
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 if __package__:
-    from . import rf_auth, rf_consistency, rf_core, rf_receipt
+    from . import rf_api_models as models
+    from . import rf_auth, rf_checker, rf_consistency, rf_core, rf_receipt, rf_telemetry, rf_writer
 else:
+    import rf_api_models as models
     import rf_auth
+    import rf_checker
     import rf_consistency
     import rf_core
     import rf_receipt
+    import rf_telemetry
+    import rf_writer
 
-router = APIRouter(prefix='/v1')
+LOG = logging.getLogger('rightsframes.core')
+METRICS = rf_telemetry.METRICS
+answers = models.answers
+router = APIRouter(prefix='/v1', responses=models.COMMON)
+# Additions raise the second number. What v1 has is not changed or taken away.
+API_VERSION = '1.1'
 
-MAX_EXPORT_BYTES = 256 * 1024 * 1024
+WRITER = rf_writer.Writer()
+CHECKER = rf_checker.Checker(lambda: rf_checker.check_node())
+# How long a request waits for a check that it wants made now.
+VERIFY_SECONDS = 50.0
+# A client that takes longer than this for 64 KB of a bundle does not get the rest.
+SEND_SECONDS = 60.0
+MAX_BATCH = 1000
+MAX_ID = 2 ** 63 - 1  # SQLite's largest
+# A page of entries or anchors ends when it has this much, whatever `limit` allows: one anchor
+# of suite v6 is 48 KB, and one entry can be 256 KB.
+PAGE_BYTES = 4 * 1024 ** 2
 FAIL_LIMIT = 10
 FAIL_WINDOW = 60.0
 # Clients whose failures are remembered at once. Past it, expired records go first and
@@ -65,6 +96,50 @@ def client_key(host: str) -> str:
         if address.is_global:
             return str(ipaddress.IPv6Network((address, 64), strict=False))
     return str(address)
+
+
+class Pool:
+    """Worker threads for one kind of work, and a bound on how many requests wait for them, so
+    that no kind can keep the others waiting. Beyond the bound a request is told to come back.
+
+    Most kinds have a single thread. Python runs one at a time anyway, and every change from one
+    to the next costs more than reading an entry does: measured with 16 clients, two threads
+    made half as many receipts a second as one.
+    """
+
+    def __init__(self, threads: int, waiting: int) -> None:
+        self._limiter, self._most, self._inside = CapacityLimiter(threads), threads + waiting, 0
+
+    async def run(self, work: Callable[..., Any], *args: Any) -> Any:
+        self.enter()
+        try:
+            return await self.thread(work, *args)
+        finally:
+            self.leave()
+
+    async def thread(self, work: Callable[..., Any], *args: Any) -> Any:
+        return await to_thread.run_sync(partial(work, *args), limiter=self._limiter)
+
+    # Called in the event loop only, which runs one of these at a time.
+    def enter(self) -> None:
+        if self._inside >= self._most:
+            METRICS.count(rf_telemetry.TURNED_AWAY)
+            raise HTTPException(status_code=503, detail='too many requests of this kind at once; try again',
+                                headers={'Retry-After': '2'})
+        self._inside += 1
+
+    def leave(self) -> None:
+        self._inside -= 1
+
+
+READS = Pool(1, 1000)   # one row or two
+PAGES = Pool(1, 50)     # up to PAGE_BYTES
+PROOFS = Pool(1, 50)
+TOKENS = Pool(2, 200)   # a token seen for the first time: 40 ms, in which other threads can run
+CHECKS = Pool(8, 0)     # they wait for the one check that runs
+HEALTH = Pool(4, 100)   # as these do, but not for long
+ANCHORS = Pool(1, 5)
+EXPORTS = Pool(1, 3)
 
 
 def _throttle_check(host: str) -> None:
@@ -107,20 +182,31 @@ def credential(authorization: str | None, x_api_key: str | None) -> str:
 
 
 def require(scope: str) -> Callable[..., dict[str, Any]]:
-    def dependency(request: Request,
-                   authorization: str | None = Header(default=None),
-                   x_api_key: str | None = Header(default=None)) -> dict[str, Any]:
+    async def dependency(request: Request,
+                         authorization: str | None = Header(default=None),
+                         x_api_key: str | None = Header(default=None)) -> dict[str, Any]:
         host = request.client.host if request.client else 'unknown'
-        _throttle_check(host)
         token = credential(authorization, x_api_key)
-        principal = rf_auth.authenticate(token) if token else None
+        # A token that was right before takes one look at its row, and is let through even while
+        # its address is throttled, so that nobody can lock out a neighbour.
+        principal = rf_auth.authenticate(token, only_known=True) if token else None
         if principal is None:
+            try:
+                _throttle_check(host)
+            except HTTPException:
+                METRICS.count(rf_telemetry.AUTH_THROTTLED)
+                raise
+            principal = await TOKENS.run(rf_auth.authenticate, token) if token else None
+        if principal is None:
+            METRICS.count(rf_telemetry.AUTH_FAILED)
             _throttle_fail(host)
             raise HTTPException(status_code=401, detail='authentication required',
                                 headers={'WWW-Authenticate': 'Bearer'})
+        request.state.principal = principal['id']
         if scope not in principal['scopes']:
             raise HTTPException(status_code=403, detail=f'missing scope {scope}')
         return principal
+    dependency.scope = scope  # for the API's description (tools/rf_openapi.py)
     return dependency
 
 
@@ -130,27 +216,49 @@ class EntryBody(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+class BatchBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    entries: list[EntryBody] = Field(min_length=1, max_length=MAX_BATCH)
+
+
 class PrincipalBody(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str = Field(pattern=r'^[a-z0-9][a-z0-9-]{2,39}$')
     scopes: list[str] = Field(min_length=1, max_length=16)
     label: str = Field(default='', max_length=128)
+    expires_in_days: int | None = Field(default=None, ge=1, le=rf_auth.MAX_TOKEN_DAYS)
+
+
+class TokenBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    overlap_seconds: int = Field(default=0, ge=0, le=rf_auth.MAX_OVERLAP_SECONDS)
+    expires_in_days: int | None = Field(default=None, ge=1, le=rf_auth.MAX_TOKEN_DAYS)
 
 
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
-def _audit(principal: dict[str, Any], action: str, detail: dict[str, Any]) -> None:
-    rf_core.append_entry('audit.api', {'principal': principal['id'], 'action': action, **detail})
+async def _write(work: rf_writer.Work) -> Any:
+    return await asyncio.wrap_future(WRITER.submit(work))
+
+
+async def _audit(principal: dict[str, Any], action: str, detail: dict[str, Any]) -> None:
+    await _write(rf_core.checked_entry('audit.api', {'principal': principal['id'], 'action': action, **detail}))
+
+
+_ENTRY = 'SELECT id, ts, entry_type, payload, prev_hash, entry_hash FROM ledger_entries '
+
+
+def _stored(row: Any) -> dict[str, Any]:
+    """An entry with its payload as the text that its hash was made from."""
+    return {'id': row[0], 'ts': row[1], 'entry_type': row[2], 'payload': row[3],
+            'prev_hash': row[4], 'entry_hash': row[5]}
 
 
 def _head() -> tuple[int, str]:
-    conn = rf_core._connect()
-    try:
-        row = conn.execute('SELECT id, entry_hash FROM ledger_entries ORDER BY id DESC LIMIT 1').fetchone()
-    finally:
-        conn.close()
+    row = rf_core.reading_connection().execute(
+        'SELECT id, entry_hash FROM ledger_entries ORDER BY id DESC LIMIT 1').fetchone()
     return (int(row[0]), str(row[1])) if row else (0, '0' * 64)
 
 
@@ -167,164 +275,359 @@ def _exporter() -> Any:
     return _exporter_module
 
 
-@router.get('/ledger/head')
-def ledger_head(principal: dict = Depends(require('ledger:read'))):
-    count, head = _head()
+def _anchor_log() -> Any:
     try:
-        anchors = len(rf_core._anchorlog.shown(rf_core.ANCHOR_PATH))
+        return rf_core._anchorlog.shown(rf_core.ANCHOR_PATH)
     except (ValueError, OSError):
         raise HTTPException(status_code=500, detail='anchor log unreadable') from None
-    return {'ledger_count': count, 'ledger_head': head, 'anchor_count': anchors}
 
 
-@router.get('/ledger/entries')
-def ledger_entries(after_id: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000),
-                   principal: dict = Depends(require('ledger:read'))):
-    conn = rf_core._connect()
-    try:
-        rows = conn.execute(
-            'SELECT id, ts, entry_type, payload, prev_hash, entry_hash FROM ledger_entries '
-            'WHERE id > ? ORDER BY id ASC LIMIT ?', (after_id, limit)).fetchall()
-    finally:
-        conn.close()
-    entries = [{'id': r[0], 'ts': r[1], 'entry_type': r[2], 'payload': r[3],
-                'prev_hash': r[4], 'entry_hash': r[5]} for r in rows]
-    return {'entries': entries, 'next_after_id': entries[-1]['id'] if len(entries) == limit else None}
+def _ledger_head() -> dict[str, Any]:
+    count, head = _head()
+    return {'ledger_count': count, 'ledger_head': head, 'anchor_count': len(_anchor_log())}
 
 
-@router.get('/ledger/verify')
-def ledger_verify(principal: dict = Depends(require('ledger:read'))):
-    chain_ok, chain_reason = rf_core.verify_chain()
-    anchors_ok, anchors_reason = rf_core.verify_anchors()
+@router.get('/ledger/head', **answers(200, models.Head, 'Where the ledger ends now.'))
+async def ledger_head(principal: dict = Depends(require('ledger:read'))):
+    """How many entries there are, and the hash of the last one."""
+    return JSONResponse(await READS.run(_ledger_head))
+
+
+def _ledger_entries(after_id: int, limit: int) -> dict[str, Any]:
+    entries: list[dict[str, Any]] = []
+    size, more = 0, False
+    rows = rf_core.reading_connection().execute(_ENTRY + 'WHERE id > ? ORDER BY id ASC LIMIT ?',
+                                                (min(after_id, MAX_ID), limit + 1))
+    with contextlib.closing(rows):
+        for row in rows:
+            size += len(row[3])
+            if entries and (len(entries) == limit or size > PAGE_BYTES):
+                more = True
+                break
+            entries.append(_stored(row))
+    return {'entries': entries, 'next_after_id': entries[-1]['id'] if more else None}
+
+
+@router.get('/ledger/entries', **answers(200, models.EntryPage, 'A page, in the order of the ledger.'))
+async def ledger_entries(after_id: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000),
+                         principal: dict = Depends(require('ledger:read'))):
+    """Entries after `after_id`. A page has fewer than `limit` when it would pass 4 MiB."""
+    return JSONResponse(await PAGES.run(_ledger_entries, after_id, limit))
+
+
+@router.get('/ledger/verify', **answers(200, models.Check, 'What the check found.'))
+async def ledger_verify(max_age: int = Query(0, ge=0, le=86400),
+                        principal: dict = Depends(require('ledger:read'))):
+    """The full check of ledger and anchors: a new one, or one made in the last `max_age` seconds.
+    503 if it takes longer than 50 seconds; it goes on, and a later call gets its result."""
+    result = await CHECKS.run(CHECKER.since, time.monotonic() - max_age, VERIFY_SECONDS)
+    if result is None:
+        raise HTTPException(status_code=503, headers={'Retry-After': '30'},
+                            detail='the check of this ledger is still running; ask again with max_age=600')
+    chain, anchors = result.report['ledger'], result.report['anchors']
     return {
-        'ok': chain_ok and anchors_ok,
-        'chain': {'ok': chain_ok, 'detail': chain_reason if chain_ok else 'verification failed'},
-        'anchors': {'ok': anchors_ok, 'detail': anchors_reason if anchors_ok else 'verification failed'},
+        'ok': chain['ok'] and anchors['ok'],
+        'chain': {'ok': chain['ok'], 'detail': chain['reason'] if chain['ok'] else 'verification failed'},
+        'anchors': {'ok': anchors['ok'], 'detail': anchors['reason'] if anchors['ok'] else 'verification failed'},
+        'checked_at': result.at,
+        'seconds': round(result.seconds, 3),
     }
 
 
-@router.get('/anchors')
-def anchors_list(after_seq: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000),
-                 principal: dict = Depends(require('ledger:read'))):
+def _anchors(after_seq: int, limit: int) -> dict[str, Any]:
+    log = _anchor_log()
+    end = log.fitting(after_seq, after_seq + limit, PAGE_BYTES)
     try:
-        anchors = rf_core._anchorlog.shown(rf_core.ANCHOR_PATH)
-        return {'anchors': anchors[after_seq:after_seq + limit], 'total': len(anchors)}
+        anchors = log[after_seq:end]
     except (ValueError, OSError):
         raise HTTPException(status_code=500, detail='anchor log unreadable') from None
+    return {'anchors': anchors, 'total': len(log), 'next_after_seq': end if anchors and end < len(log) else None}
 
 
-@router.post('/anchors', status_code=201)
-def anchors_create(principal: dict = Depends(require('anchor:create'))):
-    _audit(principal, 'anchor.create', {})
+@router.get('/anchors', **answers(200, models.AnchorPage, 'A page, oldest first.'))
+async def anchors_list(after_seq: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000),
+                       principal: dict = Depends(require('ledger:read'))):
+    """Anchors after `after_seq`. A page has fewer than `limit` when it would pass 4 MiB."""
+    return JSONResponse(await PAGES.run(_anchors, after_seq, limit))
+
+
+@router.post('/anchors', **answers(201, models.Anchor, 'The new anchor.',
+                                   e409='The record is not sound, so that nothing is signed.'))
+async def anchors_create(principal: dict = Depends(require('anchor:create'))):
+    """Check the whole record, then sign where it ends now."""
+    await _audit(principal, 'anchor.create', {})
     try:
-        return rf_core.create_anchor()
+        return JSONResponse(await ANCHORS.run(rf_core.create_anchor), 201)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post('/entries', status_code=201)
-def entries_create(body: EntryBody, response: Response,
-                   principal: dict = Depends(require('entries:write')),
-                   idempotency_key: str | None = Header(default=None)):
-    audit = {'entry_type': body.entry_type,
-             'payload_sha256': _sha(rf_core._canonical_json(body.payload))}
-
-    def do_append() -> dict[str, Any]:
-        _audit(principal, 'entries.append', audit)
-        return rf_core.append_entry(body.entry_type, body.payload)
-
-    def do_append_once(conn: Any) -> dict[str, Any]:
-        # Audit record, entry and idempotency record commit in one transaction.
-        rf_core.append_entry_in(conn, 'audit.api',
-                                {'principal': principal['id'], 'action': 'entries.append', **audit})
-        return rf_core.append_entry_in(conn, body.entry_type, body.payload)
-
+async def _append(principal: dict[str, Any], audit: dict[str, Any], entries: list[EntryBody],
+                  answer: Callable[[sqlite3.Connection, dict[str, Any]], dict[str, Any]],
+                  request: Any, key: str | None) -> JSONResponse:
+    """Append `entries` and the audit entry in one transaction; with an Idempotency-Key, once."""
+    if key is not None and not _KEY.match(key):
+        raise HTTPException(status_code=400, detail='invalid Idempotency-Key')
     try:
-        if idempotency_key is None:
-            return do_append()
-        if not _KEY.match(idempotency_key):
-            raise HTTPException(status_code=400, detail='invalid Idempotency-Key')
-        request_hash = _sha(rf_core._canonical_json(
-            {'entry_type': body.entry_type, 'payload': body.payload}))
-        result, replayed = rf_auth.idempotent_append(principal['id'], idempotency_key,
-                                                     request_hash, do_append_once)
-        if replayed:
-            response.status_code = 200
-            response.headers['Idempotent-Replay'] = 'true'
-        return result
+        # Checked before anybody waits for them, so a refused entry writes nothing at all.
+        text = rf_core._canonical_json(request)
+        appends = [rf_core.checked_entry('audit.api', {'principal': principal['id'], **audit}),
+                   *(rf_core.checked_entry(entry.entry_type, entry.payload) for entry in entries)]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def write(conn: sqlite3.Connection) -> dict[str, Any]:
+        ids = [append(conn)['id'] for append in appends]
+        return {'first': ids[1], 'last': ids[-1]}
+
+    if key is None:
+        return JSONResponse(await _write(lambda conn: answer(conn, write(conn))), 201)
+    try:
+        result, replayed = await _write(lambda conn: rf_auth.idempotent(
+            conn, principal['id'], key, _sha(text), write, answer))
     except rf_auth.IdempotencyConflict:
         raise HTTPException(status_code=409,
                             detail='idempotency key reused with a different request') from None
+    return JSONResponse(result, 200, {'Idempotent-Replay': 'true'}) if replayed else JSONResponse(result, 201)
+
+
+def _one(conn: sqlite3.Connection, which: dict[str, Any]) -> dict[str, Any]:
+    entry = _stored(conn.execute(_ENTRY + 'WHERE id = ?', (which['first'],)).fetchone())
+    return {**entry, 'payload': json.loads(entry['payload'])}
+
+
+def _several(conn: sqlite3.Connection, which: dict[str, Any]) -> dict[str, Any]:
+    rows = conn.execute('SELECT id, ts, entry_hash FROM ledger_entries WHERE id BETWEEN ? AND ? ORDER BY id',
+                        (which['first'], which['last'])).fetchall()
+    return {'count': len(rows), 'first_id': rows[0][0], 'last_id': rows[-1][0],
+            'entries': [{'id': row[0], 'ts': row[1], 'entry_hash': row[2]} for row in rows]}
+
+
+def _digest(value: Any) -> str:
+    try:
+        return _sha(rf_core._canonical_json(value))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.get('/entries/{entry_id}/receipt')
-def entry_receipt(entry_id: int = PathParam(ge=1), anchor_seq: int | None = Query(None, ge=1),
-                  principal: dict = Depends(require('ledger:read'))):
+def _writing(model: Any, description: str) -> dict[str, Any]:
+    told = answers(201, model, description, e400='Not an entry that a ledger can hold. Nothing was written.',
+                   e409='This Idempotency-Key came with a different request before.')
+    told['responses'].update({**models.DISK_FULL, 200: {
+        'model': model, 'description': 'The answer to the first request with this Idempotency-Key, again '
+                                       '(header Idempotent-Replay: true). Nothing was written.'}})
+    return told
+
+
+@router.post('/entries', **_writing(models.NewEntry, 'The new entry. It is on the disk.'))
+async def entries_create(body: EntryBody, principal: dict = Depends(require('entries:write')),
+                         idempotency_key: str | None = Header(default=None)):
+    """Append an entry, and before it an `audit.api` entry that says who did. With an
+    `Idempotency-Key`, a request that is sent again writes nothing and gets the same answer."""
+    audit = {'action': 'entries.append', 'entry_type': body.entry_type, 'payload_sha256': _digest(body.payload)}
+    return await _append(principal, audit, [body], _one,
+                         {'entry_type': body.entry_type, 'payload': body.payload}, idempotency_key)
+
+
+@router.post('/entries/batch', **_writing(models.NewBatch, 'The new entries. They are on the disk.'))
+async def entries_create_batch(body: BatchBody, principal: dict = Depends(require('entries:write')),
+                               idempotency_key: str | None = Header(default=None)):
+    """Append up to 1000 entries one after another in one transaction: all of them or none."""
+    request = [{'entry_type': entry.entry_type, 'payload': entry.payload} for entry in body.entries]
+    audit = {'action': 'entries.append_batch', 'entries': len(request), 'request_sha256': _digest(request)}
+    return await _append(principal, audit, body.entries, _several, request, idempotency_key)
+
+
+def _entry(entry_id: int) -> dict[str, Any]:
+    row = rf_core.reading_connection().execute(_ENTRY + 'WHERE id = ?', (min(entry_id, MAX_ID),)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f'entry {entry_id} does not exist')
+    return _stored(row)
+
+
+@router.get('/entries/{entry_id}', **answers(200, models.StoredEntry, 'The entry.', e404='There is no such entry.'))
+async def entry_get(entry_id: int = PathParam(ge=1), principal: dict = Depends(require('ledger:read'))):
+    """One entry, as it is stored."""
+    return JSONResponse(await READS.run(_entry, entry_id))
+
+
+@router.get('/entries/{entry_id}/receipt', **answers(
+    200, models.Proof, 'The receipt.', e404='There is no such entry or anchor.',
+    e409='No anchor covers the entry yet, or this one cannot prove it (before rf.anchor.v4).'))
+async def entry_receipt(entry_id: int = PathParam(ge=1), anchor_seq: int | None = Query(None, ge=1),
+                        principal: dict = Depends(require('ledger:read'))):
     """Single-entry inclusion receipt (rf.receipt.v1): proves one entry without the rest."""
     try:
-        return rf_receipt.build_receipt(rf_core.DATA_DIR, entry_id, anchor_seq)
+        return JSONResponse(await PROOFS.run(rf_receipt.build_receipt, rf_core.DATA_DIR, min(entry_id, MAX_ID),
+                                             anchor_seq))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except rf_receipt.ReceiptUnavailable as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, TypeError, OSError):
+        LOG.exception('no receipt for entry %d', entry_id)
         raise HTTPException(status_code=500,
                             detail='receipt self-check failed; verify ledger integrity') from None
 
 
-@router.get('/anchors/{seq}/consistency')
-def anchor_consistency(seq: int = PathParam(ge=1), to_seq: int | None = Query(None, ge=1),
-                       principal: dict = Depends(require('ledger:read'))):
+@router.get('/anchors/{seq}/consistency', **answers(
+    200, models.Proof, 'The proof.', e404='There is no such anchor.',
+    e409='The second anchor is not later, or one of them cannot prove it (before rf.anchor.v4).'))
+async def anchor_consistency(seq: int = PathParam(ge=1), to_seq: int | None = Query(None, ge=1),
+                             principal: dict = Depends(require('ledger:read'))):
     """Append-only proof (rf.consistency.v1) from anchor `seq` to a later one; no entry disclosed."""
     try:
-        return rf_consistency.build_consistency_proof(rf_core.DATA_DIR, seq, to_seq)
+        return JSONResponse(await PROOFS.run(rf_consistency.build_consistency_proof, rf_core.DATA_DIR, seq, to_seq))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except rf_consistency.ConsistencyUnavailable as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, TypeError, OSError):
+        LOG.exception('no consistency proof from anchor %d', seq)
         raise HTTPException(status_code=500,
                             detail='consistency self-check failed; verify ledger integrity') from None
 
 
-@router.get('/evidence/export')
-def evidence_export(principal: dict = Depends(require('evidence:export'))):
+class _Bundle(FileResponse):
+    """Sends a file from the disk, and removes its directory however the sending ends.
+
+    Always the whole file: the next request makes another bundle, so that a part of this one
+    would not fit a part of that.
+    """
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        async def in_time(message: Any) -> None:
+            async with asyncio.timeout(SEND_SECONDS):
+                await send(message)
+
+        try:
+            self.headers['Accept-Ranges'] = 'none'
+            whole = {**scope, 'headers': [header for header in scope['headers'] if header[0] != b'range']}
+            await super().__call__(whole, receive, in_time)
+        finally:
+            shutil.rmtree(Path(self.path).parent, ignore_errors=True)
+            EXPORTS.leave()
+
+
+def _export_dir() -> Path:
+    """Where bundles are written before they are sent: it needs room for them."""
+    named = os.environ.get('RF_EXPORT_DIR', '').strip()
+    if not named:
+        return Path(tempfile.gettempdir())
+    Path(named).mkdir(mode=0o700, parents=True, exist_ok=True)
+    return Path(named)
+
+
+def remove_old_exports() -> None:
+    """Bundles of a server that ended in the middle of sending them, a day ago or more."""
+    for left in _export_dir().glob('rf-export-*'):
+        with contextlib.suppress(OSError):
+            if time.time() - left.lstat().st_mtime > 86400:
+                shutil.rmtree(left)
+
+
+def _export(exporter: Any) -> tuple[Path, dict[str, Any]]:
+    directory = Path(tempfile.mkdtemp(prefix='rf-export-', dir=_export_dir()))
+    try:
+        return directory / 'bundle.zip', exporter.export_bundle(rf_core.DATA_DIR, directory / 'bundle.zip')
+    except BaseException:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+
+
+@router.get('/evidence/export', response_class=FileResponse, responses={
+    200: {'content': {'application/zip': {'schema': {'type': 'string', 'format': 'binary'}}},
+          'description': 'The bundle.'},
+    409: {'model': models.Error, 'description': 'Nothing is signed yet.'},
+    507: {'model': models.Error, 'description': 'The record is larger than a bundle can hold, or the disk is full.'}})
+async def evidence_export(principal: dict = Depends(require('evidence:export'))):
+    """The whole record as a bundle (rf.evidence.v1 to v4) that the independent verifier checks.
+    The export is an entry in the ledger. The node writes the bundle to RF_EXPORT_DIR (the
+    directory for temporary files) first."""
     exporter = _exporter()
     if not rf_core.PUBLIC_KEY_PATH.is_file():
         raise HTTPException(status_code=409, detail='nothing is signed yet; create an anchor first')
-    count, head = _head()
-    _audit(principal, 'evidence.export', {'ledger_count': count, 'ledger_head': head})
-    tmp = tempfile.mkdtemp(prefix='rf-export-')
+    EXPORTS.enter()  # until the bundle is sent (_Bundle)
     try:
-        out = Path(tmp) / 'bundle.zip'
-        try:
-            manifest = exporter.export_bundle(rf_core.DATA_DIR, out)
-        except exporter.BundleTooLarge as exc:
-            raise HTTPException(status_code=507, detail=str(exc)) from exc
-        if out.stat().st_size > MAX_EXPORT_BYTES:
-            raise HTTPException(status_code=507, detail='bundle exceeds export size limit')
-        data = out.read_bytes()
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        count, head = await READS.run(_head)
+        await _audit(principal, 'evidence.export', {'ledger_count': count, 'ledger_head': head})
+        path, manifest = await EXPORTS.thread(_export, exporter)
+    except exporter.BundleTooLarge as exc:
+        EXPORTS.leave()
+        raise HTTPException(status_code=507, detail=str(exc)) from exc
+    except BaseException:
+        EXPORTS.leave()
+        raise
     name = f"rf-evidence-{manifest['ledger_count']}-{manifest['ledger_head'][:12]}.zip"
-    return Response(content=data, media_type='application/zip', headers={
-        'Content-Disposition': f'attachment; filename="{name}"',
+    return _Bundle(path, media_type='application/zip', filename=name, headers={
         'X-RF-Ledger-Head': manifest['ledger_head'],
         'X-RF-Anchor-Count': str(manifest['anchor_count']),
     })
 
 
-@router.get('/principals')
+def _seconds(text: Any) -> float:
+    try:
+        return dt.datetime.fromisoformat(str(text).replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _state() -> list[tuple[str, str, str, float | int]]:
+    """What /v1/metrics says of the record and of this process."""
+    count, _ = _head()
+    now: list[tuple[str, str, str, float | int]] = [
+        ('rightsframes_ledger_entries', 'gauge', 'Entries in the ledger.', count)]
+    try:
+        log = rf_core._anchorlog.shown(rf_core.ANCHOR_PATH)
+        newest = log[-1] if log else {}
+        now += [('rightsframes_anchors', 'gauge', 'Anchors in the anchor log.', len(log)),
+                ('rightsframes_unanchored_entries', 'gauge', 'Entries after the newest anchor.',
+                 max(0, count - int(newest.get('ledger_count', 0)))),
+                ('rightsframes_newest_anchor_timestamp_seconds', 'gauge', 'When the newest anchor was signed.',
+                 _seconds(newest.get('created_at')))]
+    except (ValueError, OSError):
+        LOG.warning('the anchor log cannot be read')
+    result = CHECKER.current(60.0, 0.0)
+    if result is not None:
+        now += [('rightsframes_ledger_ok', 'gauge', '1 if the last full check found every entry intact.',
+                 int(result.report['ledger']['ok'])),
+                ('rightsframes_anchors_ok', 'gauge', '1 if the last full check found every anchor intact.',
+                 int(result.report['anchors']['ok'])),
+                ('rightsframes_check_timestamp_seconds', 'gauge', 'When the last full check began.',
+                 _seconds(result.at)),
+                ('rightsframes_check_duration_seconds', 'gauge', 'How long the last full check took.',
+                 round(result.seconds, 3))]
+    for name, text, path in (('rightsframes_database_bytes', 'Size of ledger.db.', rf_core.DB_PATH),
+                             ('rightsframes_anchor_log_bytes', 'Size of anchors.jsonl.', rf_core.ANCHOR_PATH)):
+        if path.exists():
+            now.append((name, 'gauge', text, path.stat().st_size))
+    now.append(('rightsframes_free_disk_bytes', 'gauge', 'Free space where the ledger is.',
+                shutil.disk_usage(rf_core.DATA_DIR).free))
+    if (memory := rf_telemetry.resident_bytes()) is not None:
+        now.append(('process_resident_memory_bytes', 'gauge', 'Memory of this process.', memory))
+    return now
+
+
+@router.get('/metrics', response_class=PlainTextResponse, responses={200: {'description': 'The metrics.'}})
+async def metrics(principal: dict = Depends(require('metrics:read'))):
+    """What this process counted, and the state of the record, as text for Prometheus."""
+    return PlainTextResponse(METRICS.text(await PAGES.run(_state)),
+                             media_type='text/plain; version=0.0.4; charset=utf-8')
+
+
+@router.get('/principals', **answers(200, models.PrincipalList, 'All of them, revoked ones too.'))
 def principals_list(principal: dict = Depends(require('admin:principals'))):
+    """Who may use this API. Nothing here is secret."""
     return {'principals': rf_auth.list_principals()}
 
 
-@router.post('/principals', status_code=201)
+@router.post('/principals', **answers(201, models.NewPrincipal, 'The new principal and its token.',
+                                      e400='Unknown scopes.', e409='The name is taken, by a revoked one perhaps.'))
 def principals_create(body: PrincipalBody, principal: dict = Depends(require('admin:principals'))):
+    """Let somebody in. The node keeps only a salted hash of the token."""
     try:
-        token = rf_auth.create_principal(body.id, body.scopes, body.label, actor=principal['id'])
+        token = rf_auth.create_principal(body.id, body.scopes, body.label, actor=principal['id'],
+                                         expires_in_days=body.expires_in_days)
     except rf_auth.Conflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
@@ -332,8 +635,28 @@ def principals_create(body: PrincipalBody, principal: dict = Depends(require('ad
     return {'principal': body.id, 'scopes': sorted(set(body.scopes)), 'token': token}
 
 
-@router.delete('/principals/{principal_id}')
+@router.post('/principals/{principal_id}/token', **answers(
+    201, models.NewToken, 'The new token.', e404='There is no such principal.',
+    e409='It is revoked, or its token has expired and the request does not say how long the new one lasts.'))
+def principals_rotate(principal_id: str, body: TokenBody,
+                      principal: dict = Depends(require('admin:principals'))):
+    """A new token for a principal. The old one is valid for `overlap_seconds` more."""
+    if not rf_auth.valid_principal_id(principal_id):
+        raise HTTPException(status_code=404, detail='principal not found')
+    try:
+        token = rf_auth.rotate_token(principal_id, principal['id'], body.overlap_seconds, body.expires_in_days)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except rf_auth.Conflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {'principal': principal_id, 'token': token}
+
+
+@router.delete('/principals/{principal_id}', **answers(
+    200, models.Revoked, 'It is out, from its next request on.', e404='There is no such principal.',
+    e409='It is revoked already, or it is the last one that can manage principals.'))
 def principals_revoke(principal_id: str, principal: dict = Depends(require('admin:principals'))):
+    """Shut somebody out for good. The name is never used again."""
     if not rf_auth.valid_principal_id(principal_id):
         raise HTTPException(status_code=404, detail='principal not found')
     try:

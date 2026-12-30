@@ -657,37 +657,21 @@ def test_evidence_signing_remaining_paths():
     assert verify(public, b'payload', malformed)[0] is False
 
 
-def test_app_security_middleware_invalid_content_length():
-    from core.app import security_middleware
-
-    class Request:
-        headers = {'content-length': 'invalid'}
-
-    async def call_next(request):
-        raise AssertionError('invalid content-length must be rejected')
-
+@pytest.mark.parametrize('length, status', [('invalid', 400), ('393217', 413)])
+def test_perimeter_refuses_by_the_declared_length_before_anything_reads_the_request(length, status):
     import asyncio
 
-    response = asyncio.run(
-        security_middleware(Request(), call_next)
-    )
+    from core.rf_telemetry import Perimeter
 
-    assert response.status_code == 400
+    async def never(*_args):
+        raise AssertionError('nothing behind the perimeter may see this request')
 
+    sent = []
 
-def test_app_security_middleware_size_limit():
-    from core.app import security_middleware
+    async def send(message):
+        sent.append(message)
 
-    class Request:
-        headers = {'content-length': '393217'}
-
-    async def call_next(request):
-        raise AssertionError('oversized request must be rejected')
-
-    import asyncio
-
-    response = asyncio.run(
-        security_middleware(Request(), call_next)
-    )
-
-    assert response.status_code == 413
+    scope = {'type': 'http', 'method': 'POST', 'path': '/entries',
+             'headers': [(b'content-length', length.encode())]}
+    asyncio.run(Perimeter(never, 393216)(scope, never, send))
+    assert sent[0]['status'] == status

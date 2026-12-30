@@ -10,6 +10,10 @@ services:
       # 0 verifies the whole ledger on every probe).
       RF_HEALTH_CACHE_SECONDS: ${RF_HEALTH_CACHE_SECONDS:-5}
       RF_ANCHOR_AUTO_REPAIR: ${RF_ANCHOR_AUTO_REPAIR:-on}
+      # The server itself: core/serve.py says what each one does.
+      RF_TRUSTED_PROXIES: ${RF_TRUSTED_PROXIES:-}
+      RF_MAX_CONNECTIONS: ${RF_MAX_CONNECTIONS:-512}
+      RF_LOG: ${RF_LOG:-json}
       # Signing keys sealed at rest (core/rf_keyseal.py). Mount the passphrase file
       # owned by uid 10001 with mode 0600 and point RF_KEY_PASSPHRASE_FILE at it;
       # RF_REQUIRE_SEALED_KEYS=1 then refuses plaintext keys.

@@ -78,58 +78,38 @@ def test_cli_main_unsupported():
         with pytest.raises(SystemExit, match="2"):
             cli.main()
 
-import asyncio
+def test_perimeter_sets_the_security_headers_over_whatever_the_application_said():
+    import asyncio
 
-from starlette.responses import Response
+    from starlette.responses import Response
 
+    from core.rf_telemetry import Perimeter
 
-def test_app_security_middleware_rejects_oversized_content_length():
-    from core import app
+    sent = []
 
-    async def call_next(request):
-        return Response(content="ok")
+    async def send(message):
+        sent.append(message)
 
-    request = SimpleNamespace(
-        headers={"content-length": str(app.MAX_REQUEST_BYTES + 1)}
-    )
-    response = asyncio.run(app.security_middleware(request, call_next))
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
 
-    assert response.status_code == 413
-
-
-def test_app_security_middleware_rejects_invalid_content_length():
-    from core import app
-
-    async def call_next(request):
-        return Response(content="ok")
-
-    request = SimpleNamespace(
-        headers={"content-length": "not-an-integer"}
-    )
-    response = asyncio.run(app.security_middleware(request, call_next))
-
-    assert response.status_code == 400
-
-
-def test_app_security_middleware_sets_security_headers():
-    from core import app
-
-    async def call_next(request):
-        return Response(content="ok")
-
-    request = SimpleNamespace(headers={})
-    response = asyncio.run(app.security_middleware(request, call_next))
-
-    assert response.status_code == 200
-    assert response.headers["X-Content-Type-Options"] == "nosniff"
-    assert response.headers["X-Frame-Options"] == "DENY"
-    assert response.headers["Referrer-Policy"] == "no-referrer"
-    assert response.headers["Cache-Control"] == "no-store"
-    assert response.headers["Permissions-Policy"] == "camera=(), microphone=(), geolocation=()"
-    assert response.headers["Strict-Transport-Security"].startswith("max-age=")
-    assert response.headers["Content-Security-Policy"].startswith("default-src")
-    assert response.headers["Cross-Origin-Opener-Policy"] == "same-origin"
-    assert response.headers["Cross-Origin-Resource-Policy"] == "same-origin"
+    application = Response(content="ok", headers={"X-Frame-Options": "ALLOWALL"})
+    scope = {"type": "http", "method": "GET", "path": "/", "headers": []}
+    asyncio.run(Perimeter(application, 100)(scope, receive, send))
+    headers = [(name.decode(), value.decode()) for name, value in sent[0]["headers"]]
+    assert sent[0]["status"] == 200
+    assert sorted((name, value) for name, value in headers if not name.startswith("content-l")) == sorted([
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        ("referrer-policy", "no-referrer"),
+        ("cache-control", "no-store"),
+        ("permissions-policy", "camera=(), microphone=(), geolocation=()"),
+        ("strict-transport-security", "max-age=31536000; includeSubDomains"),
+        ("content-security-policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"),
+        ("cross-origin-opener-policy", "same-origin"),
+        ("cross-origin-resource-policy", "same-origin"),
+        ("x-request-id", dict(headers)["x-request-id"]),
+    ])
 
 
 def test_envelope_verify_rejects_wrong_schema():

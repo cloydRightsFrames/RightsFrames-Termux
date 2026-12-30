@@ -28,7 +28,7 @@ def test_no_obvious_debug_or_unsafe_process_control():
             assert token not in s,f'{token} found in {p}'
 
 def test_security_headers_are_present():
-    p=ROOT/'core/app.py'
+    p=ROOT/'core/rf_telemetry.py'
     s=p.read_text(encoding='utf-8')
     required=(
         'X-Content-Type-Options',

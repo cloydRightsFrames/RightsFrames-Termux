@@ -11,6 +11,8 @@ Each test pins down a failure that was possible before v0.4.0:
 """
 from __future__ import annotations
 
+import contextlib
+import datetime as dt
 import hashlib
 import json
 import os
@@ -222,6 +224,12 @@ def test_audit_entry_is_rolled_back_with_a_failed_principal_insert(data):
     assert rf_core.verify_chain()[0]
 
 
+def _idempotent(principal, key, request, action, response=lambda conn, which: which):
+    rf_auth.prepare()
+    with rf_core.write_transaction() as conn:
+        return rf_auth.idempotent(conn, principal, key, request, action, response)
+
+
 def test_idempotent_write_is_exactly_once_even_if_it_fails_midway(data):
     calls = []
 
@@ -230,18 +238,51 @@ def test_idempotent_write_is_exactly_once_even_if_it_fails_midway(data):
         calls.append(1)
         if len(calls) == 1:
             raise OSError('process killed after the first entry')
-        return rf_core.append_entry_in(conn, 'evt', {'n': 1})
+        return {'entry': rf_core.append_entry_in(conn, 'evt', {'n': 1})['id']}
 
     with pytest.raises(OSError):
-        rf_auth.idempotent_append('p-1', 'key-00001', 'h', action)
+        _idempotent('p-1', 'key-00001', 'h', action)
     assert _entry_types() == []                      # nothing half-written
-    first, replayed = rf_auth.idempotent_append('p-1', 'key-00001', 'h', action)
+    first, replayed = _idempotent('p-1', 'key-00001', 'h', action)
     assert not replayed and _entry_types() == ['audit.api', 'evt']
-    again, replayed = rf_auth.idempotent_append('p-1', 'key-00001', 'h', action)
-    assert replayed and again == json.loads(json.dumps(first, sort_keys=True))
+    again, replayed = _idempotent('p-1', 'key-00001', 'h', action)
+    assert replayed and again == first == {'entry': 2}
     assert _entry_types() == ['audit.api', 'evt']    # retry appended nothing
     with pytest.raises(rf_auth.IdempotencyConflict):
-        rf_auth.idempotent_append('p-1', 'key-00001', 'other', action)
+        _idempotent('p-1', 'key-00001', 'other', action)
+
+
+def test_an_answer_that_an_earlier_release_stored_is_given_again_as_it_was(data):
+    """Releases before 0.9.0 stored the answer itself, not which entry it was about."""
+    answer = {'id': 1, 'entry_hash': 'a' * 64, 'payload': {'n': 1}}
+    rf_auth.prepare()
+    with rf_core.write_transaction() as conn:
+        conn.execute('INSERT INTO idempotency VALUES (?, ?, ?, ?, ?)',
+                     ('p-1', 'key-00001', 'h', json.dumps(answer), rf_core._utc_now()))
+    never = pytest.fail
+    assert _idempotent('p-1', 'key-00001', 'h', never, never) == (answer, True)
+
+
+def test_records_of_old_idempotency_keys_are_dropped(data):
+    old = rf_auth._from_now(dt.timedelta(days=-rf_auth.IDEMPOTENCY_DAYS, minutes=-1))
+    young = rf_auth._from_now(dt.timedelta(days=-rf_auth.IDEMPOTENCY_DAYS, minutes=1))
+    rf_auth.prepare()
+    with rf_core.write_transaction() as conn:
+        conn.executemany('INSERT INTO idempotency VALUES (?, ?, ?, ?, ?)',
+                         [('p-1', f'key-{n:05d}', 'h', '{}', old) for n in range(150)]
+                         + [('p-1', 'key-young', 'h', '{}', young)])
+
+    def left():
+        with contextlib.closing(rf_core._connect()) as conn:
+            return conn.execute('SELECT count(*) FROM idempotency').fetchone()[0]
+
+    # Each write takes a hundred along, so that none of them has to wait for all.
+    assert left() == 151
+    _idempotent('p-1', 'key-new-1', 'h', lambda conn: {})
+    assert left() == 52
+    _idempotent('p-1', 'key-new-2', 'h', lambda conn: {})
+    assert left() == 3
+    assert _idempotent('p-1', 'key-young', 'h', pytest.fail)[1]
 
 
 def test_append_entry_in_requires_a_transaction(data):
@@ -270,7 +311,7 @@ def test_legacy_principals_db_is_migrated_once_atomically(data):
                   f'pbkdf2_sha256${rf_auth._PBKDF2_ITERATIONS}${salt}${digest}',
                   '2026-01-01T00:00:00.000000Z'))
     conn.execute('INSERT INTO idempotency VALUES (?, ?, ?, ?, ?)',
-                 ('old-admin', 'key-legacy1', 'h', '{"id":1}', '2026-01-01T00:00:00.000000Z'))
+                 ('old-admin', 'key-legacy1', 'h', '{"entry_hash":"e","id":1}', '2026-01-01T00:00:00.000000Z'))
     conn.commit()
     conn.close()
 
@@ -278,8 +319,8 @@ def test_legacy_principals_db_is_migrated_once_atomically(data):
     assert principal == {'id': 'old-admin', 'scopes': frozenset({'admin:principals'})}
     assert not legacy.exists() and (rf_core.DATA_DIR / 'principals.db.migrated').exists()
     assert _entry_types() == ['evt', 'auth.store.migrated']
-    replay, replayed = rf_auth.idempotent_append('old-admin', 'key-legacy1', 'h', lambda c: {})
-    assert replayed and replay == {'id': 1}
+    replay, replayed = _idempotent('old-admin', 'key-legacy1', 'h', pytest.fail)
+    assert replayed and replay == {'id': 1, 'entry_hash': 'e'}
     rf_auth.list_principals()
     assert _entry_types() == ['evt', 'auth.store.migrated']  # migrated exactly once
     assert rf_core.verify_chain() == (True, 'verified 2 entries')

@@ -23,7 +23,6 @@ def node(tmp_path, monkeypatch):
         monkeypatch.setattr(rf_core, name, base / leaf if leaf else base)
     monkeypatch.setenv('RF_PQ_SIGNING', 'off')
     monkeypatch.setattr(appmod, 'ANCHOR_AUTO_REPAIR', True)
-    monkeypatch.setattr(appmod, '_HEALTH_CACHE', {})
     rf_core.append_entry('evt', {'n': 1})
     rf_core.create_anchor()
     return base

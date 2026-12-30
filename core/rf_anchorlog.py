@@ -129,6 +129,15 @@ class AnchorLog(Sequence):
         """The anchors log[begin:end], one at a time."""
         return self._anchors(range(*slice(begin, end).indices(len(self))))
 
+    def fitting(self, begin: int, end: int, limit: int) -> int:
+        """The last end <= `end` with log[begin:end] in `limit` bytes; one anchor always fits."""
+        end, size = min(end, len(self)), 0
+        for index in range(begin, end):
+            size += self._ends[index] - self._starts[index]
+            if size > limit and index > begin:
+                return index
+        return end
+
     def _anchors(self, wanted: range) -> Iterator[dict[str, Any]]:
         if wanted:
             with self.path.open('rb') as handle:

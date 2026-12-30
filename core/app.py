@@ -2,43 +2,52 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hmac
+import json
 import logging
 import os
-import threading
-import time
+import shutil
+import sqlite3
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
 if __package__:  # uvicorn core.app:app from the repository root
+    from . import rf_api_models as _models
+    from . import rf_api_v1 as _api_v1
     from . import rf_core as _rf_core
-    from .rf_api_v1 import credential as _credential
-    from .rf_api_v1 import router as _api_v1_router
+    from . import rf_telemetry as _telemetry
 else:  # uvicorn app:app from core/
+    import rf_api_models as _models
+    import rf_api_v1 as _api_v1
     import rf_core as _rf_core
-    from rf_api_v1 import credential as _credential
-    from rf_api_v1 import router as _api_v1_router
+    import rf_telemetry as _telemetry
 
+LOG = logging.getLogger('rightsframes.core')
 MAX_ENTRY_TYPE = _rf_core.MAX_ENTRY_TYPE
-append_entry = _rf_core.append_entry
 create_anchor = _rf_core.create_anchor
-health = _rf_core.health
 
 MAX_REQUEST_BYTES = 393216
+BODY_SECONDS = 60.0
 API_KEY = os.environ.get('RF_API_KEY', '').strip()
 
-# /health is unauthenticated and verifies the whole ledger and every anchor
-# signature, so its cost grows with the ledger. One verification is shared by
-# all callers for this many seconds (0 disables sharing), and concurrent
-# callers wait for the one in flight instead of each starting their own.
+# /health is unauthenticated and says what the last check of the whole ledger and every
+# anchor signature found. All callers share a check for this many seconds, and longer when
+# checks take long (core/rf_checker.py); 0 makes one for every call.
 HEALTH_CACHE_MAX_SECONDS = 300.0
+# How long a caller of /health waits for a new check before the last result has to do. The
+# probes of containers and load balancers commonly give up after 3 to 5 seconds.
+HEALTH_WAIT_SECONDS = 2.0
+# With less free space than this the node says that it is not ready (/readyz).
+MIN_FREE_BYTES = 64 * 1024 ** 2
 
 
 def _health_cache_seconds() -> float:
@@ -54,8 +63,6 @@ def _health_cache_seconds() -> float:
 
 
 HEALTH_CACHE_SECONDS = _health_cache_seconds()
-_HEALTH_LOCK = threading.Lock()
-_HEALTH_CACHE: dict[str, Any] = {}
 
 
 def _auto_repair_enabled() -> bool:
@@ -78,24 +85,28 @@ def _repair_torn_anchor_log() -> None:
     """
     if not ANCHOR_AUTO_REPAIR:
         return
-    log = logging.getLogger('rightsframes.core')
     try:
         # Look before taking the lock, so a clean start writes nothing at all.
         if not _rf_core.ANCHOR_PATH.exists() or not _rf_core._anchor_log_is_torn():
             return
         result = _rf_core.repair_anchor_log()
         if result['status'] == 'repaired':
-            log.warning('anchor log was torn by an interrupted write: %s, %d byte fragment kept in %s, '
+            LOG.warning('anchor log was torn by an interrupted write: %s, %d byte fragment kept in %s, '
                         'recorded as ledger entry %s', result['action'], result['fragment_bytes'],
                         result['quarantine'], result['ledger_entry'])
     except Exception:
-        log.exception('anchor log is torn and could not be repaired; run tools/rf_repair_anchor_log.py')
+        LOG.exception('anchor log is torn and could not be repaired; run tools/rf_repair_anchor_log.py')
 
 
 @contextlib.asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     _repair_torn_anchor_log()
+    try:
+        _api_v1.remove_old_exports()
+    except OSError as exc:
+        LOG.error('no directory for exports (RF_EXPORT_DIR): %s', exc)
     yield
+    _api_v1.WRITER.close()
 
 
 app = FastAPI(
@@ -131,18 +142,20 @@ app.add_middleware(
     ],
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=['Authorization', 'Content-Type', 'X-API-Key'],
+    allow_headers=['Authorization', 'Content-Type', 'X-API-Key', 'Idempotency-Key', 'X-Request-ID'],
+    expose_headers=['X-Request-ID', 'Idempotent-Replay', 'Retry-After'],
 )
 
 
 class BodyLimitMiddleware:
     """Enforce MAX_REQUEST_BYTES on the bytes actually received.
 
-    The Content-Length check in security_middleware only covers requests that
+    The Content-Length check of the perimeter (core/rf_telemetry.py) only covers requests that
     declare a length. A chunked request declares none, so without this its
     whole body would be buffered and parsed before any size or authentication
     check ran. The body is counted as it arrives and the request is refused
-    with 413 as soon as it passes the limit.
+    with 413 as soon as it passes the limit, or with 408 if it is not complete
+    in BODY_SECONDS: a client that sends a byte at a time cannot hold on for long.
     """
 
     def __init__(self, app: Any, max_bytes: int | None = None) -> None:
@@ -156,11 +169,19 @@ class BodyLimitMiddleware:
 
         limit = MAX_REQUEST_BYTES if self.max_bytes is None else self.max_bytes
         received = 0
+        end: float | None = asyncio.get_running_loop().time() + BODY_SECONDS
 
         async def limited_receive() -> Any:
-            nonlocal received
-            message = await receive()
+            nonlocal received, end
+            try:
+                async with asyncio.timeout_at(end):
+                    message = await receive()
+            except TimeoutError:
+                raise HTTPException(status_code=408, detail='the request body did not arrive in time',
+                                    headers={'Connection': 'close'}) from None
             if message['type'] == 'http.request':
+                if not message.get('more_body', False):
+                    end = None  # what is received from here on is only that the client has gone
                 received += len(message.get('body', b''))
                 if received > limit:
                     raise HTTPException(
@@ -174,6 +195,27 @@ class BodyLimitMiddleware:
 
 
 app.add_middleware(BodyLimitMiddleware)
+app.add_middleware(_telemetry.Perimeter, max_request_bytes=MAX_REQUEST_BYTES)  # added last: the outermost
+
+
+@app.exception_handler(sqlite3.Error)
+async def _storage_error(request: Request, exc: sqlite3.Error) -> JSONResponse:
+    """The ledger could not be read or written; nothing of the request is in it."""
+    name = getattr(exc, 'sqlite_errorname', '') or type(exc).__name__
+    LOG.error('request %s: the ledger failed: %s: %s', request.state.request_id, name, exc)
+    if name.startswith(('SQLITE_BUSY', 'SQLITE_LOCKED')):
+        return JSONResponse({'detail': 'the ledger is busy; try again'}, 503, headers={'Retry-After': '1'})
+    if name == 'SQLITE_FULL':
+        return JSONResponse({'detail': 'the disk of the node is full'}, 507)
+    return JSONResponse({'detail': 'the ledger cannot be used', 'request_id': request.state.request_id}, 500)
+
+
+@app.exception_handler(RequestValidationError)
+async def _not_understood(_request: Request, exc: RequestValidationError) -> Response:
+    """422 with where and what is wrong, but without the input: that would repeat a secret which
+    was sent in the wrong place, and can hold what no JSON text in UTF-8 can (half a surrogate pair)."""
+    detail = [{key: error[key] for key in ('type', 'loc', 'msg')} for error in exc.errors()]
+    return Response(json.dumps({'detail': detail}), 422, media_type='application/json')
 
 
 class EntryRequest(BaseModel):
@@ -186,38 +228,6 @@ class EntryRequest(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
-@app.middleware('http')
-async def security_middleware(request: Request, call_next):
-    content_length = request.headers.get('content-length')
-
-    if content_length:
-        try:
-            if int(content_length) > MAX_REQUEST_BYTES:
-                return JSONResponse(
-                    {'detail': 'request body exceeds maximum size'},
-                    status_code=413,
-                )
-        except ValueError:
-            return JSONResponse(
-                {'detail': 'invalid content-length'},
-                status_code=400,
-            )
-
-    response = await call_next(request)
-
-    response.headers['X-Content-Type-Options'] = 'nosniff'
-    response.headers['X-Frame-Options'] = 'DENY'
-    response.headers['Referrer-Policy'] = 'no-referrer'
-    response.headers['Cache-Control'] = 'no-store'
-    response.headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
-    response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
-    response.headers['Content-Security-Policy'] = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
-    response.headers['Cross-Origin-Opener-Policy'] = 'same-origin'
-    response.headers['Cross-Origin-Resource-Policy'] = 'same-origin'
-
-    return response
-
-
 def _require_api_key(
     authorization: str | None,
     x_api_key: str | None,
@@ -228,7 +238,7 @@ def _require_api_key(
             detail='write authentication is not configured',
         )
 
-    supplied = _credential(authorization, x_api_key)
+    supplied = _api_v1.credential(authorization, x_api_key)
 
     # Compared as bytes: hmac.compare_digest refuses str with non-ASCII characters
     # (TypeError), and a header value can hold any Latin-1 character, so comparing
@@ -241,63 +251,83 @@ def _require_api_key(
         )
 
 
-def _health_report() -> dict[str, Any]:
-    ttl = HEALTH_CACHE_SECONDS
-    if ttl <= 0:
-        return health()
-    # The cached report belongs to one health function and one data directory.
-    key = (health, str(_rf_core.DATA_DIR))
-    with _HEALTH_LOCK:
-        cached = _HEALTH_CACHE.get('entry')
-        if cached is not None and cached[0] == key and time.monotonic() < cached[1]:
-            return cached[2]
-        report = health()
-        _HEALTH_CACHE['entry'] = (key, time.monotonic() + ttl, report)
-        return report
+@app.get('/livez', **_models.answers(200, _models.Alive, 'It does.'))
+async def live():
+    """The process answers. Says nothing about the ledger."""
+    return {'status': 'alive'}
 
 
-@app.get('/health')
-def health_endpoint():
-    report = _health_report()
-    if set(report) == {'status'}:
-        return {'status': report['status']}
+@app.get('/readyz', status_code=200, responses={
+    200: {'model': _models.Ready, 'description': 'It can.'},
+    503: {'model': _models.NotReady, 'description': 'It cannot, and why.'}})
+async def ready():
+    """The node can take entries: its ledger opens, and its disk has room."""
+    return await _api_v1.READS.run(_ready)
+
+
+def _ready() -> dict[str, Any] | JSONResponse:
+    try:
+        _rf_core.reading_connection().execute('SELECT id FROM ledger_entries ORDER BY id DESC LIMIT 1').fetchone()
+        free = shutil.disk_usage(_rf_core.DATA_DIR).free
+    except (OSError, sqlite3.Error) as exc:
+        LOG.error('not ready: the ledger cannot be opened: %s', exc)
+        return JSONResponse({'status': 'not ready', 'reason': 'ledger'}, 503)
+    if free < MIN_FREE_BYTES:
+        LOG.error('not ready: %d bytes free where the ledger is', free)
+        return JSONResponse({'status': 'not ready', 'reason': 'disk'}, 503)
+    return {'status': 'ready'}
+
+
+@app.get('/health', **_models.answers(200, _models.Health, 'The result, good or bad.'))
+async def health_endpoint():
+    """What the last full check found, and when. Always 200: the status is in the answer."""
+    result = await _api_v1.HEALTH.run(_api_v1.CHECKER.current, HEALTH_CACHE_SECONDS, HEALTH_WAIT_SECONDS)
+    if result is None:
+        return {'service': 'rightsframes-core', 'status': 'checking', 'ledger_ok': None, 'anchors_ok': None,
+                'checked_at': None}
     return {
-        'service': report.get('service', 'RightsFrames'),
-        'status': report.get('status', 'ok'),
-        'ledger_ok': report.get('ledger', {}).get('ok', False),
-        'anchors_ok': report.get('anchors', {}).get('ok', False),
+        'service': 'rightsframes-core',
+        'status': result.report['status'],
+        'ledger_ok': result.report['ledger']['ok'],
+        'anchors_ok': result.report['anchors']['ok'],
+        'checked_at': result.at,
     }
 
 
-@app.post('/entries', status_code=201)
-def create_entry(
+_ONE_KEY = {'e401': 'Not the key in RF_API_KEY.', 'e503': 'RF_API_KEY is not set, or the ledger is busy.'}
+
+
+@app.post('/entries', deprecated=True, **_models.answers(
+    201, _models.NewEntry, 'The new entry.', e400='Not an entry that a ledger can hold.', **_ONE_KEY))
+async def create_entry(
     body: EntryRequest,
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None),
 ):
+    """Append an entry with the one key of the node. POST /v1/entries also says who did."""
     _require_api_key(authorization, x_api_key)
 
     try:
-        return append_entry(
-            body.entry_type,
-            body.payload,
-        )
+        append = _rf_core.checked_entry(body.entry_type, body.payload)
     except ValueError as exc:
         raise HTTPException(
             status_code=400,
             detail='bad entry',
         ) from exc
+    return JSONResponse(await asyncio.wrap_future(_api_v1.WRITER.submit(append)), 201)
 
 
-@app.post('/anchor', status_code=201)
-def anchor(
+@app.post('/anchor', deprecated=True, **_models.answers(
+    201, _models.Anchor, 'The new anchor.', e409='The record is not sound, so that nothing is signed.', **_ONE_KEY))
+async def anchor(
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None),
 ):
+    """Sign where the record ends now, with the one key of the node. See POST /v1/anchors."""
     _require_api_key(authorization, x_api_key)
 
     try:
-        return create_anchor()
+        return JSONResponse(await _api_v1.ANCHORS.run(create_anchor), 201)
     except ValueError as exc:
         raise HTTPException(
             status_code=409,
@@ -305,4 +335,4 @@ def anchor(
         ) from exc
 
 # --- API v1: per-principal credentials, scopes, audited operations ---
-app.include_router(_api_v1_router)
+app.include_router(_api_v1.router)
