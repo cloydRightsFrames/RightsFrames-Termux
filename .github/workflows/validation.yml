@@ -62,6 +62,24 @@ jobs:
           RF_REQUIRE_OUTSIDE: '1'
         run: RF_OUTSIDE_DIR="$RUNNER_TEMP/outside" python -m pytest -v tests/test_outside_*.py
 
+  upgrades:
+    # The data of every older release, made by that release's own program with its own packages.
+    name: Upgrades from every older release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0  # the older programs come out of the history
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install hash-verified runtime dependencies
+        run: python -m pip install --require-hashes -r core/requirements.txt
+      - name: This version takes over what each of them made
+        run: python tests/upgrades.py
+
   nist:
     # Every SLH-DSA vector of NIST's ACVP server that is not pre-hash; the suite has a subset.
     name: NIST vectors for SLH-DSA

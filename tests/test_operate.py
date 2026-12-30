@@ -672,6 +672,8 @@ def test_the_program_says_what_was_done_and_what_is_wrong(server):
     assert server.round(DAY) == 5
     done = command(server, 'status', '--json')
     assert done.returncode == 4 and json.loads(done.stdout)['problems']['publish']['text']
+    done = command(server, 'once')
+    assert done.returncode == 5 and 'not in order: publish. The next try is due at' in done.stdout, done.stdout
     for args in (('frobnicate',), ('restore',), ('once', 'more')):
         assert command(server, *args).returncode == 2
     done = command(server, 'once', RF_BACKUP_TO='')

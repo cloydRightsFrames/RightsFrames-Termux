@@ -318,8 +318,8 @@ class Round:
                 and (self.settings.backup_first != 'off' or _age(held.get(target, {}).get('at')) >= DAY)]
 
     def drill_due(self) -> bool:
-        last = self.state.get('drilled', {})
-        return bool(self.settings.backup_to) and _age(last.get('at')) >= (
+        last, held = self.state.get('drilled', {}), self.state.get('backed_up', {})
+        return any(target in held for target in self.settings.backup_to) and _age(last.get('at')) >= (
             self.settings.drill_seconds if last.get('ok') else DAY)
 
     def reasons(self) -> list[str]:
@@ -916,7 +916,11 @@ def main(argv: list[str]) -> int:
         return run(settings)
     signal.signal(signal.SIGTERM, _leave)
     if command in ('once', 'anchor'):
-        return once(settings, command == 'anchor')
+        code, state = once(settings, command == 'anchor'), read_state(settings.data)
+        if code and _age(state.get('retry_at')) < 0:
+            LOG.warning('not in order: %s. The next try is due at %s; the command anchor tries at once',
+                        ', '.join(sorted(state['problems'])), state['retry_at'], extra={'fields': {'step': 'retry'}})
+        return code
     if command == 'prepare':
         return prepare(settings, os.environ.get('RF_RESTORE_FROM', '').strip())
     return drill(settings) if command == 'drill' else restore(settings, rest[0])
