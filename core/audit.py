@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 import time
+from typing import Any
 
 
 DOMAIN = b"RightsFrames-Audit-v1\x00"
@@ -12,7 +13,7 @@ DOMAIN = b"RightsFrames-Audit-v1\x00"
 class AuditLog:
 
     def __init__(self, db_path):
-        self.conn = sqlite3.connect(
+        self.conn: Any = sqlite3.connect(
             db_path,
             isolation_level="IMMEDIATE",
         )

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import re
 from pathlib import Path
+from typing import NoReturn
 
 REQUIRED = {
     'provenance-gate.yml': [
@@ -53,7 +54,7 @@ class Violation(Exception):
     pass
 
 
-def _fail(code: str, where: str) -> None:
+def _fail(code: str, where: str) -> NoReturn:
     raise Violation(f'{code}={where}')
 
 

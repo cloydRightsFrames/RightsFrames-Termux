@@ -52,6 +52,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TSA_URLS = 'http://timestamp.digicert.com https://timestamp.sectigo.com'
@@ -70,6 +71,8 @@ LOOK_BACK = dt.timedelta(days=14)
 
 def _load(name: str, rel: str):
     spec = importlib.util.spec_from_file_location(name, ROOT / rel)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'{rel} is not a Python module')
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -326,10 +329,11 @@ def timestamp_pins(pins_path, out_dir, urls, roots_path=None, have=(), max_pins=
     todo = [p for p in pins if p['seq'] not in covered]
     # The newest pins matter most; older gaps are filled a few at a time.
     todo = sorted(todo, key=lambda p: p['seq'], reverse=True)[:max_pins]
-    result = {'pins': len(pins), 'published': len(covered & {p['seq'] for p in pins}),
-              'asked': len(todo), 'tokens': [], 'failures': [], 'missing': [],
-              'newest': pins[-1]['seq'] if pins else None, 'newest_ok': False,
-              'evidence': [], 'evidence_missing': [], 'revoked': []}
+    result: dict[str, Any] = {
+        'pins': len(pins), 'published': len(covered & {p['seq'] for p in pins}),
+        'asked': len(todo), 'tokens': [], 'failures': [], 'missing': [],
+        'newest': pins[-1]['seq'] if pins else None, 'newest_ok': False,
+        'evidence': [], 'evidence_missing': [], 'revoked': []}
     for pin in todo:
         seq, digest = pin['seq'], bytes.fromhex(pin['anchor_hash'])
         got = False
@@ -367,10 +371,11 @@ def _backfill_evidence(published_dir: Path, pins, roots, verifier, evidence_dir:
     """Evidence for published tokens that have none and are recent enough to get it."""
     by_seq = {p['seq']: p for p in pins}
     answers: dict = {}
-    for name in sorted((p.name for p in published_dir.glob('*.tst') if TOKEN_NAME.match(p.name)), reverse=True):
-        if any(other in have for other in evidence_names(name)):
+    for name in sorted((p.name for p in published_dir.glob('*.tst')), reverse=True):
+        token_of = TOKEN_NAME.match(name)
+        if token_of is None or any(other in have for other in evidence_names(name)):
             continue
-        pin = by_seq.get(int(TOKEN_NAME.match(name).group(1)))
+        pin = by_seq.get(int(token_of.group(1)))
         if pin is None:
             continue
         digest, token = bytes.fromhex(pin['anchor_hash']), (published_dir / name).read_bytes()

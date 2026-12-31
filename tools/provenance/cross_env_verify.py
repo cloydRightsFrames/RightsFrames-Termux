@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 root = Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
 out = Path(sys.argv[2] if len(sys.argv) > 2 else "cross-environment-manifest.json")
@@ -18,7 +19,7 @@ lines = subprocess.check_output(
     encoding="utf-8",
 ).splitlines()
 
-files = []
+files: list[dict[str, Any]] = []
 for line in lines:
     meta, path = line.split("\t", 1)
     mode, obj_type, blob, size = meta.split(" ", 3)

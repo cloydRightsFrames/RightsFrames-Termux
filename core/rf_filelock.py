@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Iterator
 
 def _lock(descriptor: int) -> None:
     """Wait until this handle alone holds the lock, for as long as another one needs it."""
-    if os.name != 'nt':
+    if sys.platform != 'win32':
         import fcntl
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         return
@@ -27,7 +28,7 @@ def _lock(descriptor: int) -> None:
 
 
 def _unlock(descriptor: int) -> None:
-    if os.name != 'nt':
+    if sys.platform != 'win32':
         import fcntl
         fcntl.flock(descriptor, fcntl.LOCK_UN)
         return

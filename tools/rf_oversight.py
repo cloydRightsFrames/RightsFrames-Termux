@@ -42,6 +42,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Any, Callable
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -112,7 +113,7 @@ def alive_bytes(challenge: bytes) -> bytes:
     return b'rf.oversight.alive.v1\n' + challenge
 
 
-def signed(start: dict, message: bytes, signature: object) -> bool:
+def signed(start: dict, message: bytes, signature: Any) -> bool:
     """Whether the recorder that wrote this start signed the message."""
     try:
         Ed25519PublicKey.from_public_bytes(bytes.fromhex(start['run_key'])).verify(bytes.fromhex(signature), message)
@@ -315,10 +316,11 @@ def show(number: str) -> int:
             say(f'run #{run["id"]} log is {what}: {path}')
             return 1
     else:
-        path = working_file(run)
-        if path is None:
+        working = working_file(run)
+        if working is None:
             say(f'run #{run["id"]} left no log')
             return 1
+        path = working
         say(f'run #{run["id"]} is still going; so far:' if outcome(run) == 'running' else
             f'run #{run["id"]} has no end; this is what is left, and it may have been changed:')
     with open(path, 'rb') as handle, contextlib.suppress(BrokenPipeError):
@@ -359,7 +361,8 @@ class Log:
     def __init__(self, handle, path: Path):
         self.path, self.working = path, handle
         self.copy = tempfile.TemporaryFile(dir=path.parent, buffering=0)
-        self.hash, self.size, self.failed = hashlib.sha256(), 0, {}
+        self.hash, self.size = hashlib.sha256(), 0
+        self.failed: dict[Any, OSError] = {}
 
     def write(self, data: bytes) -> None:
         self.hash.update(data)
@@ -509,7 +512,7 @@ def run_command(bash: str, umask: str, number: int, command: tuple[str, ...], lo
     return code[0] if code[0] >= 0 else 128 - code[0]
 
 
-def run(bash: str, umask: str, sealing: str, label: str, *command: str) -> int:
+def run(bash: str, umask: str, seal_it: str, label: str, *command: str) -> int:
     program, name = plain(os.path.basename(command[0])), ''
     hide_from_command()
     key = Ed25519PrivateKey.generate()
@@ -522,7 +525,7 @@ def run(bash: str, umask: str, sealing: str, label: str, *command: str) -> int:
             threading.Thread(target=answer, args=(key, listener), daemon=True).start()
         outer = recorded().get(int(os.environ.get('RF_OVERSIGHT_RUN') or 0))
         # The end of a run that this one is part of covers this one too.
-        sealing = sealing == 'yes' and not (outer and going(outer)) and (DAILY_HOME / 'last-run.json').is_file()
+        sealing = seal_it == 'yes' and not (outer and going(outer)) and (DAILY_HOME / 'last-run.json').is_file()
         rf_durable.make_folder(LOGS)
         quoted = subprocess.run([bash, '-c', 'printf "%q " "$@"', '_', *command], capture_output=True, check=True).stdout
         about = {'label': plain(label) or program, 'program': program, 'command_sha256': sha256(quoted)}
@@ -593,7 +596,7 @@ def run(bash: str, umask: str, sealing: str, label: str, *command: str) -> int:
 
 
 def main(argv: list[str]) -> int:
-    actions = {'run': run, 'verify': verify, 'list': list_runs, 'show': show, 'close': close}
+    actions: dict[str, Callable[..., int]] = {'run': run, 'verify': verify, 'list': list_runs, 'show': show, 'close': close}
     if not argv or argv[0] not in actions:
         print(__doc__, file=sys.stderr)
         return 1

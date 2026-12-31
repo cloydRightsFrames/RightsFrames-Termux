@@ -1,9 +1,12 @@
-"""How large a ledger can get, and what it costs: python tests/scale.py [ENTRIES ...]
+"""What a large ledger costs: python tests/scale.py [--at-most-mib MIB] [ENTRIES ...]
 
 For each number of ENTRIES (default: 10000 and 100000) it fills a throwaway ledger with audit
 events of ordinary size and times, each in a process of its own, what a node and a buyer do with
-it: anchor it, check it, export the evidence, verify that, and prove one entry and the last half
-of the record. Nothing of the machine's own node is touched. docs/VALIDATION.md has the results.
+it: anchor it, check it, back it up and restore that, export the evidence, verify that, and prove
+one entry and the last half of the record. Nothing of the machine's own node is touched.
+docs/VALIDATION.md has the results.
+
+With --at-most-mib it fails if one of these steps stops or takes more memory than that.
 """
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ import argparse
 import json
 import os
 import platform
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -70,7 +74,10 @@ class Node:
         self.base, self.data = base, base / 'node'
         self.data.mkdir()
         self.env = {name: value for name, value in os.environ.items() if not name.startswith('RF_')}
-        self.env |= {'RF_DATA_DIR': str(self.data), 'PYTHONUTF8': '1'}
+        (base / 'passphrase').write_text(secrets.token_hex(16), encoding='utf-8')
+        (base / 'passphrase').chmod(0o600)  # as on a real node, whose keys are sealed
+        self.env |= {'RF_DATA_DIR': str(self.data), 'PYTHONUTF8': '1', 'RF_BACKUP_TMP': str(base),
+                     'RF_BACKUP_RECORD': '0', 'RF_KEY_PASSPHRASE_FILE': str(base / 'passphrase')}
 
     def run(self, *args: object) -> tuple[float, str, str]:
         begun = time.monotonic()
@@ -97,14 +104,17 @@ def size(path: Path) -> str:
     return f'{path.stat().st_size / 1e6:.1f} MB' if path.exists() else '-'
 
 
-def measure(entries: int, folder: Path) -> None:
-    node = Node(folder)
+def measure(entries: int, folder: Path, at_most: int | None = None) -> list[str]:
+    """Prints what each step took; what stopped, or took more than `at_most` MiB of memory."""
+    node, wrong = Node(folder), []
     print(f'\n{entries:,} entries')
 
     def show(what: str, result: tuple[float, str, str], note: str = '') -> str:
         seconds, peak, out = result
         stopped = out if out.startswith('STOPPED') else ''
         print(f'  {what:<44} {seconds:8.1f} s  {peak:>6} MB  {stopped or note}', flush=True)
+        if stopped or (at_most is not None and peak != '-' and int(peak) > at_most):
+            wrong.append(f'{entries:,} entries, {what}: {stopped or f"{peak} MB of memory, more than {at_most}"}')
         return out
 
     half = entries // 2
@@ -122,6 +132,10 @@ def measure(entries: int, folder: Path) -> None:
     (folder / 'pins.jsonl').write_text(''.join(json.dumps(
         {'seq': anchor['seq'], 'anchor_hash': anchor['anchor_hash']}) + '\n' for anchor in log), encoding='utf-8')
     show('what the daily run checks against the pins', node.measured('tools/rf_pin_anchor.py', 'check', '--pins', folder / 'pins.jsonl'))
+    copies = folder / 'copies'
+    copies.mkdir()
+    show('back it up and restore the copy', node.measured('tools/rf_backup.py', 'backup', folder / 'pins.jsonl', copies),
+         ' '.join(size(copy) for copy in copies.glob('*.rfb')) + ' backup')
     out = show('export the evidence', node.measured('tools/rf_export_evidence.py', '--data-dir', node.data, '--out', bundle))
     if not out.startswith('STOPPED'):
         show('verify it with the independent verifier', node.measured('verifier/rf_verify.py', bundle, *pins), size(bundle) + ' bundle')
@@ -130,18 +144,23 @@ def measure(entries: int, folder: Path) -> None:
     show('prove that the second half was only appended', node.measured(
         'tools/rf_export_consistency.py', '--data-dir', node.data, '--from-seq', 1, '--out', proof))
     show('verify that proof', node.measured('verifier/rf_verify.py', proof, '--consistency', *pins[:2]), size(proof) + ' proof')
+    return wrong
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('entries', nargs='*', type=int, metavar='ENTRIES', default=[10_000, 100_000])
+    parser.add_argument('--at-most-mib', type=int, metavar='MIB', help='fail if a step takes more memory than this')
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT))
     print(f'{platform.system()} {platform.machine()}, Python {platform.python_version()}, {os.cpu_count()} processors')
+    wrong = []
     for entries in args.entries:
         with tempfile.TemporaryDirectory(prefix='rf-scale-') as folder:
-            measure(max(entries, 1000), Path(folder))
-    return 0
+            wrong += measure(max(entries, 1000), Path(folder), args.at_most_mib)
+    for line in wrong if args.at_most_mib is not None else ():
+        print(f'NOT AS PROMISED: {line}', file=sys.stderr)
+    return 1 if args.at_most_mib is not None and wrong else 0
 
 
 if __name__ == '__main__':

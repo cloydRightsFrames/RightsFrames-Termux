@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Any
 import urllib.error
 import urllib.request
 
@@ -81,7 +82,7 @@ def main():
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-    report = {"schema": "rf.agent.product.acceptance.v1", "status": "FAIL",
+    report: dict[str, Any] = {"schema": "rf.agent.product.acceptance.v1", "status": "FAIL",
               "tests": {}, "limitations": ["Self-tested, not an independent security audit",
                 "Operator/agent integration must use this gate; it cannot prevent bypass by other code",
                 "Anchors must be pinned externally to detect a history rewrite",

@@ -295,13 +295,13 @@ def _key_algorithm(public: Any) -> str:
     try:
         from cryptography.hazmat.primitives.asymmetric import mldsa
     except ImportError:
-        mldsa = None
-    for size in ('44', '65', '87'):
-        cls = getattr(mldsa, f'MLDSA{size}PublicKey', None)
-        if cls is not None and isinstance(public, cls):
-            return f'ML-DSA-{size}'
+        pass
+    else:
+        for size in ('44', '65', '87'):
+            cls = getattr(mldsa, f'MLDSA{size}PublicKey', None)
+            if cls is not None and isinstance(public, cls):
+                return f'ML-DSA-{size}'
     _fail(f'unsupported public key type {type(public).__name__}')
-    return ''
 
 
 def _proof(raw: Any, what: str) -> tuple[int, int, list[bytes]]:
@@ -374,7 +374,7 @@ def verify_receipt(data: bytes, public: Any, *, entry_hash: bytes | None = None,
             roots.add(inclusion_root(entry_hash, index, size, path))
             result.update({'tree_size': size, 'leaf_index': index, 'entry_id': index + 1})
     else:
-        if len(old_root) != 32:
+        if old_root is None or len(old_root) != 32:
             _fail('the earlier root must be 32 bytes')
         found = proofs.get(CONSISTENCY)
         if not isinstance(found, list) or not found:

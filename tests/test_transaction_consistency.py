@@ -19,6 +19,8 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -283,6 +285,35 @@ def test_records_of_old_idempotency_keys_are_dropped(data):
     _idempotent('p-1', 'key-new-2', 'h', lambda conn: {})
     assert left() == 3
     assert _idempotent('p-1', 'key-young', 'h', pytest.fail)[1]
+
+
+def test_whoever_opens_a_new_ledger_waits_for_the_one_that_makes_it(data):
+    # Until 0.9.0 it failed at once with "database is locked": of six processes that opened a new
+    # ledger at the same moment, one or two.
+    first = sqlite3.connect(rf_core.DB_PATH, isolation_level=None, check_same_thread=False)
+    try:
+        first.execute('BEGIN IMMEDIATE')  # as while it turns the write-ahead log on
+        done = threading.Timer(0.3, lambda: first.execute('COMMIT'))
+        done.start()
+        rf_core.init_db()
+        done.join()
+        rf_core.append_entry('test.event', {'n': 1})
+
+        # Nobody waits for ever, and only for a lock.
+        (data / 'other').mkdir()
+        held = sqlite3.connect(data / 'other' / 'ledger.db', isolation_level=None)
+        waiting = sqlite3.connect(data / 'other' / 'ledger.db')
+        with contextlib.closing(held), contextlib.closing(waiting):
+            held.execute('BEGIN IMMEDIATE')
+            begun = time.monotonic()
+            with pytest.raises(sqlite3.OperationalError, match='locked'):
+                rf_core._to_wal(waiting, patience=0.1)
+            assert 0.1 <= time.monotonic() - begun < 5
+    finally:
+        first.close()
+    (data / 'other' / 'rubbish.db').write_bytes(b'this is not a database' * 100)
+    with contextlib.closing(sqlite3.connect(data / 'other' / 'rubbish.db')) as conn, pytest.raises(sqlite3.DatabaseError):
+        rf_core._to_wal(conn)
 
 
 def test_append_entry_in_requires_a_transaction(data):

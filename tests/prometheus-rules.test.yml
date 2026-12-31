@@ -21,7 +21,9 @@ tests:
       - {series: 'rightsframes_operator_looked_timestamp_seconds{job="rightsframes", instance="node"}', values: '0+300x864'}
       - {series: 'rightsframes_drill_ok{job="rightsframes", instance="node"}', values: '1x864'}
       - {series: 'rightsframes_drill_timestamp_seconds{job="rightsframes", instance="node"}', values: '0x864'}
-      - {series: 'rightsframes_http_requests_total{job="rightsframes", instance="node", route="/v1/entries", status="201"}', values: '0+300x864'}
+      - {series: 'rightsframes_errors_total{job="rightsframes", instance="node"}', values: '0x864'}
+      - {series: 'rightsframes_busy_total{job="rightsframes", instance="node"}', values: '0x864'}
+      - {series: 'rightsframes_authentication_throttled_total{job="rightsframes", instance="node"}', values: '0x864'}
       - {series: 'rightsframes_free_disk_bytes{job="rightsframes", instance="node"}', values: '1e10x864'}
       - {series: 'rightsframes_database_bytes{job="rightsframes", instance="node"}', values: '1e9x864'}
       - {series: 'rightsframes_anchor_log_bytes{job="rightsframes", instance="node"}', values: '1e8x864'}
@@ -49,6 +51,21 @@ tests:
               summary: The full check of the record on other fails
               description: An entry or an anchor is not what it was. Stop the writers, change nothing on the volume, and restore into a new one.
 
+  - name: the first error of a server's life, and no second one
+    interval: 1m
+    input_series:
+      - {series: 'rightsframes_errors_total{instance="node"}', values: '0x19 1x40'}
+    alert_rule_test:
+      - {eval_time: 15m, alertname: RightsFramesErrors, exp_alerts: []}
+      - eval_time: 25m
+        alertname: RightsFramesErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: node}
+            exp_annotations:
+              summary: node ended a request with an error of its own
+              description: The log has a line with the request's number, its route and the reason.
+      - {eval_time: 50m, alertname: RightsFramesErrors, exp_alerts: []}
+
   - name: everything stands still from the first minute on
     interval: 5m
     input_series:
@@ -64,7 +81,7 @@ tests:
       - {series: 'rightsframes_operator_looked_timestamp_seconds{job="rightsframes", instance="node"}', values: '0x700'}
       - {series: 'rightsframes_operator_problem_since_timestamp_seconds{job="rightsframes", instance="node", problem="publish"}', values: '0x700'}
       - {series: 'rightsframes_drill_ok{job="rightsframes", instance="node"}', values: '0x700'}
-      - {series: 'rightsframes_http_requests_total{job="rightsframes", instance="node", route="/v1/entries", status="500"}', values: '0+1x700'}
+      - {series: 'rightsframes_errors_total{job="rightsframes", instance="node"}', values: '0+1x700'}
       - {series: 'rightsframes_busy_total{job="rightsframes", instance="node"}', values: '0+3x700'}
       - {series: 'rightsframes_authentication_throttled_total{job="rightsframes", instance="node"}', values: '0+3x700'}
       - {series: 'rightsframes_free_disk_bytes{job="rightsframes", instance="node"}', values: '1.5e9x700'}

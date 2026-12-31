@@ -54,7 +54,7 @@ def build_envelope(
 ) -> dict[str, Any]:
     received_at = utc_now()
 
-    envelope = {
+    envelope: dict[str, Any] = {
         'schema': SCHEMA,
         'tenant_id': tenant_id,
         'event_id': event_id,

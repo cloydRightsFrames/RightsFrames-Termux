@@ -102,6 +102,8 @@ def slh() -> Any:
         if not SLH_MODULE_PATH.is_file():
             raise RuntimeError(f'SLH-DSA needs {SLH_MODULE_PATH} (verifier/rf_slhdsa.py)')
         spec = importlib.util.spec_from_file_location(name, SLH_MODULE_PATH)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f'{SLH_MODULE_PATH} is not a Python module')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         sys.modules[name] = module

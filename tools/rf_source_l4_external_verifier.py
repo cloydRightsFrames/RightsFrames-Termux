@@ -18,8 +18,8 @@ REPORT_DIR = ROOT / '.rightsframes-enterprise'
 
 REPORT_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
 
-checks = []
-failures = []
+checks: list[dict[str, object]] = []
+failures: list[str] = []
 
 def run(*args):
     p = subprocess.run(
@@ -31,7 +31,7 @@ def run(*args):
     )
     return p.returncode, p.stdout.strip(), p.stderr.strip()
 
-def check(name, condition, detail=''):
+def check(name: str, condition: object, detail: str = '') -> None:
     checks.append({
         'name': name,
         'passed': bool(condition),
@@ -268,7 +268,7 @@ try:
     ]
 
     distinct_approvers = {
-        item.get('login')
+        str(item['login'])
         for item in approvals
         if item.get('login')
     }
@@ -276,7 +276,7 @@ try:
     final_revision_approvals = {
         item.get('login')
         for item in approvals
-        if item.get('commit_id') == pr_head
+        if item.get('commit_id') == pr_head and item.get('login')
     }
 
     check(

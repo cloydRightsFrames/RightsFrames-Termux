@@ -347,6 +347,31 @@ def test_install_makes_the_commands_schedules_the_day_and_doctor_agrees(node):
     assert 'not scheduled' in node.rf('status').stdout
 
 
+def test_doctor_names_androids_own_alarm(node):
+    def row() -> str:
+        """The doctor's words about the alarm, with what it says to do."""
+        found = re.search(r'alarm +(.*\n(?: +fix: .*\n)?)', node.rf('doctor').stdout)
+        return ' '.join(found[1].split()) if found else ''
+
+    assert row() == '', 'no timer, nothing to wake'
+    assert node.rf('install').returncode == 0
+    assert row() == ('after a restart of the phone, or once Android has stopped Termux, nothing runs until you open it '
+                     'fix: install the app Termux:API, then: pkg install termux-api')
+    # An app that sets no alarm, then one that does.
+    node.stub('termux-job-scheduler', 'echo "Scheduling Job 317: script - response 0"\n')
+    assert "did not set Android's own" in node.rf('install').stdout
+    assert row() == 'Android itself does not wake the daily run yet fix: rf install'
+    node.stub('termux-job-scheduler', 'echo "Scheduling Job 317: script - response 1"\n')
+    assert node.rf('install').returncode == 0
+    assert row() == 'Android itself wakes the daily run, also after a restart of the phone'
+    unrung = node.home / '.rightsframes' / 'daily' / 'unrung'
+    for asked, warned in (('100', True), ('99', False), ('101', True), ('0', False), ('rubbish', False)):
+        unrung.write_text(asked + '\n')
+        assert ('has not rung for two days' in row()) == warned, asked
+    assert node.rf('daily', '--install', RF_DAILY_ALARM='off').returncode == 0
+    assert row() == "Android's own is off, as you chose"
+
+
 def test_doctor_flags_plaintext_keys_and_a_credential_in_the_origin(node):
     # Assembled at run time, so no credential-shaped URL appears in this file.
     secret = 'tok' + 'en' + 'Q7x' * 6
@@ -513,7 +538,7 @@ class Tailnet:
                          '>/dev/null 2>&1 </dev/null & echo $!'],
             check=True, text=True, capture_output=True).stdout.strip()
         # Only this stand-in: a node running its own tailscaled must not answer instead.
-        node.stub('pgrep', f'if [ "$1" = -x ] && [ "$2" = tailscaled ]; then echo {self.pid}; exit 0; fi\nexit 1\n')
+        node.stub('pgrep', f'case "$1 $2" in "-x "*tailscaled) echo {self.pid} ;; *) exit 1 ;; esac\n')
         node.stub('tailscale', f"""
 printf '%s\\n' "$*" >> {self.calls}
 sock=""

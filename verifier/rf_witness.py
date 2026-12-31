@@ -320,10 +320,9 @@ def verify_key_cosignature(text: bytes, key: dict[str, Any], signature: bytes) -
 
 def sign_cosignature(private: Any, algorithm: int, name: str, text: bytes, timestamp: int) -> bytes:
     """timestamp || signature: a checkpoint cosignature by an Ed25519 or ML-DSA-44 key."""
-    if algorithm == ALG_MLDSA44:
-        signature = private.sign(checkpoint_cosigned_subtree(name, text, timestamp))
-    else:
-        signature = private.sign(cosignature_message(text, timestamp))
+    message = checkpoint_cosigned_subtree(name, text, timestamp) if algorithm == ALG_MLDSA44 \
+        else cosignature_message(text, timestamp)
+    signature: bytes = private.sign(message)
     return timestamp.to_bytes(8, 'big') + signature
 
 
@@ -450,9 +449,10 @@ def verify_rightsframes_checkpoint(note: bytes, anchor_hashes: Sequence[str], *,
     for witness in witnesses:
         mine = [sig for name, kid, sig in signatures
                 if name == witness['name'] and kid == witness['key_hash']]
-        stamps = [verify_key_cosignature(text, witness, sig) for sig in mine]
+        checked = [verify_key_cosignature(text, witness, sig) for sig in mine]
+        stamps = [stamp for stamp in checked if stamp is not None]
         label = ALGORITHM_NAMES[witness['algorithm']]
-        if any(stamp is None for stamp in stamps):
+        if len(stamps) != len(checked):
             raise ValueError(f'a cosignature by trusted witness {witness["name"]} does not verify ({label})')
         if not stamps:
             continue
@@ -562,7 +562,7 @@ def exclusive_lock(directory: Path) -> Iterator[None]:
     handle = open(directory / LOCK_NAME, 'a+b')  # noqa: SIM115 - held for the block
     try:
         try:
-            if os.name == 'nt':
+            if sys.platform == 'win32':
                 import msvcrt
                 handle.seek(0)
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
@@ -576,8 +576,8 @@ def exclusive_lock(directory: Path) -> Iterator[None]:
         handle.close()
 
 
-def _write_key(directory: Path, algorithm: int) -> str:
-    """Create one owner-only witness key file of `algorithm`; returns its public raw bytes' vkey part."""
+def _write_key(directory: Path, algorithm: int) -> bytes:
+    """Create one owner-only witness key file of `algorithm`; returns its raw public key."""
     if algorithm == ALG_MLDSA44:
         private: Any = _mldsa().MLDSA44PrivateKey.generate()
     else:
@@ -591,7 +591,8 @@ def _write_key(directory: Path, algorithm: int) -> str:
         handle.write(pem)
         handle.flush()
         os.fsync(handle.fileno())
-    return private.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    public: bytes = private.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return public
 
 
 def init_witness(directory: Path, name: str, algorithms: Sequence[int] = (ALG_COSIGNATURE_V1,)) -> str:
@@ -736,7 +737,7 @@ class Witness:
         recent = self._recent[origin]
         while recent and now - recent[0] >= 86400:
             recent.popleft()
-        return len(recent) >= self.logs[origin]['qpd']
+        return len(recent) >= int(self.logs[origin]['qpd'])
 
     def add_checkpoint(self, body: bytes) -> tuple[int, str, bytes]:
         """Handle one add-checkpoint request body; returns (HTTP status, content type, body).
@@ -840,7 +841,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 def make_server(witness: Witness, host: str, port: int, prefix: str = '') -> http.server.ThreadingHTTPServer:
     handler = type('WitnessHandler', (_Handler,), {'witness': witness, 'prefix': prefix.rstrip('/')})
-    server_class = http.server.ThreadingHTTPServer
+    server_class: type[http.server.ThreadingHTTPServer] = http.server.ThreadingHTTPServer
     if ':' in host:  # an IPv6 address
         server_class = type('WitnessServer6', (server_class,), {'address_family': socket.AF_INET6})
     server = server_class((host, port), handler)
@@ -895,10 +896,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             with exclusive_lock(args.dir):
                 witness = Witness(args.dir)
-                server = make_server(witness, *args.listen, prefix=args.prefix)
+                host, port = args.listen
+                server = make_server(witness, host, port, args.prefix)
                 for key in witness.vkeys:
                     print(f'witness {key}', file=sys.stderr)
-                print(f'listening on http://{args.listen[0]}:{args.listen[1]}{args.prefix}/add-checkpoint',
+                print(f'listening on http://{host}:{port}{args.prefix}/add-checkpoint',
                       file=sys.stderr)
                 try:
                     server.serve_forever()

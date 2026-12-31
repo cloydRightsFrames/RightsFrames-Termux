@@ -654,9 +654,20 @@ next night too. That costs battery; a line `RF_DAILY_WAKE_LOCK=off` above the jo
 nothing until the last run is more than a day old, or failed two hours ago: then it runs the
 day, or publishes the anchor that the last run signed and could not push. With nothing to do
 itself, it asks `rf backup` the same. So a night the phone slept through, or a run that Android
-stopped half way, is made up once the phone is awake and Termux runs. Android decides
-whether Termux may run in the background. If it still restricts that, it asks during
-`--install`: allow it (or Settings, Apps, Termux, Battery, Unrestricted).
+stopped half way, is made up once the phone is awake and Termux runs.
+
+Cron itself runs inside Termux: once Android has stopped Termux, or the phone was restarted,
+cron is gone until somebody opens Termux again. So `--install` also gives Android an alarm of
+its own, for which it needs the Termux:API app and its package (`pkg install termux-api`).
+About once an hour, whenever there is a network, Android then runs `rf-daily wake`, whether
+Termux runs or not. That starts Termux's services again if cron is gone, and goes on as
+catch-up. After a restart of the phone it rings once the phone was unlocked. Each day's run
+sets the alarm anew, `rf-daily status` says when it last rang, `rf doctor` warns when it has
+not rung for two days, and `RF_DAILY_ALARM=off rf-daily --install` does without it.
+
+Android decides whether an app may run in the background. If it still restricts Termux or
+Termux:API, it asks during `--install`: allow both (or Settings, Apps, the app, Battery,
+Unrestricted).
 
 Cron reads none of `~/.bashrc`, so the defaults match the node's layout:
 `~/rightsframes-data`, `~/.rightsframes/secrets/rf_key_passphrase`, sealed keys required,
@@ -713,7 +724,7 @@ so neither is an independent code review.
   one-command buyer check, the release verifier, and the evidence-bundle spec. Anyone
   can audit and run them without asking. The verifier's own home is
   [rightsframes-verify](https://github.com/cloydRightsFrames/rightsframes-verify)
-  (`pip install git+https://github.com/cloydRightsFrames/rightsframes-verify@v0.2.0`);
+  (`pip install git+https://github.com/cloydRightsFrames/rightsframes-verify@v0.3.0`);
   `verifier/` holds an exact copy of a release of it.
 - **Functional Source License 1.1 (FSL-1.1-ALv2): everything else, from v0.5.0 on.**
   You can read, run, evaluate and pilot it, and use it inside your own organisation.

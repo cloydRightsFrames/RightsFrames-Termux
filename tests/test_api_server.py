@@ -580,6 +580,53 @@ def test_the_metrics_have_the_form_that_prometheus_reads(api):
     assert all(counts == sorted(counts) and len(counts) == len(rf_telemetry.SECONDS) + 1 for counts in buckets.values())
 
 
+def _an_operator(folder: Path, at: str) -> None:
+    """What core/operate.py wrote down in a round that found something to report of every kind."""
+    folder.mkdir()
+    state = {'schema': 'rf.operator.v1', 'looked_at': at, 'working_since': '2026-12-30T12:05:00Z',
+             'problems': {'publish': {'since': at, 'text': 'out of reach'}, 'backup': {'since': at, 'text': 'full'}},
+             'published': {'anchor': 7, 'at': at, 'commit': 'c' * 40}, 'drilled': {'at': at, 'ok': False},
+             'backed_up': {'s3:a"b\\c': {'anchor': 6, 'at': at}, '/mnt/nas': {'anchor': 7, 'at': at}}}
+    (folder / 'state.json').write_text(json.dumps(state))
+
+
+def test_every_alarm_watches_something_that_the_node_says(api):
+    """An alarm about a metric that does not exist never goes off, and promtool cannot know that."""
+    assert api('POST', '/v1/entries', _entry(1)).status_code == 201
+    signed = api('POST', '/v1/anchors')
+    assert signed.status_code == 201, signed.text
+    api.http.get('/health')
+    _an_operator(rf_core.DATA_DIR / 'operator', '2026-12-30T12:00:00Z')
+    said: dict[str, set[str]] = {'up': set()}  # which Prometheus says itself
+    for name, labels in re.findall(r'^([a-z_]+)(?:\{(.*)\})? ', api('GET', '/v1/metrics').text, re.M):
+        said.setdefault(name, set()).update(re.findall(r'([a-z]+)="', labels))
+    rules = (ROOT / 'deploy' / 'prometheus-rules.yml').read_text(encoding='utf-8')
+    watched = set(re.findall(r'\brightsframes_[a-z_]+', rules))
+    assert len(watched) > 15 and watched - set(said) == set()
+    # What the alarms are tried with has to look like the real thing too.
+    tried = re.findall(r"series: '([a-z_]+)\{(.*?)\}'", (ROOT / 'tests' / 'prometheus-rules.test.yml').read_text(encoding='utf-8'))
+    assert watched <= {name for name, _ in tried}
+    for name, labels in tried:
+        assert name in said and set(re.findall(r'([a-z]+)="', labels)) - {'job', 'instance'} <= said[name], name
+
+
+def test_the_first_error_is_an_increase(api, monkeypatch):
+    def counted() -> list[str]:
+        return re.findall(r'^rightsframes_errors_total (\d+)$', api('GET', '/v1/metrics').text, re.M)
+
+    api('POST', '/v1/entries', _entry(1))
+    api('GET', '/v1/entries/999')
+    assert counted() == ['0'], 'said before there is one, or Prometheus sees no increase in it'
+    with monkeypatch.context() as patch:
+        patch.setattr(rf_api_v1, '_head', lambda *_: 1 / 0)
+        assert api('GET', '/v1/ledger/head').status_code == 500
+    assert counted() == ['1']
+    with monkeypatch.context() as patch:  # one that the API foresaw is one of the server's own too
+        patch.setattr(rf_core._anchorlog, 'shown', lambda *_: (_ for _ in ()).throw(ValueError('torn')))
+        assert api('GET', '/v1/anchors').status_code == 500
+    assert counted() == ['2']
+
+
 def test_the_metrics_say_how_the_operator_beside_the_server_is_doing(api):
     def lines() -> dict[str, str]:
         text = api('GET', '/v1/metrics').text
@@ -592,13 +639,7 @@ def test_the_metrics_say_how_the_operator_beside_the_server_is_doing(api):
     assert before[f'rightsframes_build_info{{version="{VERSION}"}}'] == '1'
     assert not [name for name in before if 'operator' in name or 'backup' in name or 'published' in name]
     folder = rf_core.DATA_DIR / 'operator'
-    folder.mkdir()
-    at = '2026-12-30T12:00:00Z'
-    state = {'schema': 'rf.operator.v1', 'looked_at': at, 'working_since': '2026-12-30T12:05:00Z',
-             'problems': {'publish': {'since': at, 'text': 'out of reach'}, 'backup': {'since': at, 'text': 'full'}},
-             'published': {'anchor': 7, 'at': at, 'commit': 'c' * 40}, 'drilled': {'at': at, 'ok': False},
-             'backed_up': {'s3:a"b\\c': {'anchor': 6, 'at': at}, '/mnt/nas': {'anchor': 7, 'at': at}}}
-    (folder / 'state.json').write_text(json.dumps(state))
+    _an_operator(folder, '2026-12-30T12:00:00Z')
     now, noon = lines(), str(dt.datetime(2026, 12, 30, 12, tzinfo=dt.timezone.utc).timestamp())
     assert now['rightsframes_operator_problems'] == '2' and now['rightsframes_published_anchor'] == '7'
     assert float(now['rightsframes_operator_looked_timestamp_seconds']) == float(noon) + 300

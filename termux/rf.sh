@@ -439,7 +439,7 @@ last = read_json(os.path.join(daily_home, 'last-run.json'))
 crontab = run('crontab', '-l', timeout=10) or ''
 scheduled = next((raw.split()[:5] for raw in crontab.splitlines()
                   if raw.rstrip().endswith(sys.argv[10]) and not raw.lstrip().startswith('#')), None)
-crond = run('pgrep', '-x', 'crond', timeout=10) is not None
+crond = run('pgrep', '-x', '(.*/)?crond', timeout=10) is not None
 parts, status, fix = [], 'ok', ''
 if not last:
     parts.append('no run yet')
@@ -959,7 +959,7 @@ cmd_doctor() {
   fi
   if have flock; then add ok flock "present (rf-sync needs it)"; else add fail flock "missing: rf-sync cannot run" "pkg install util-linux"; fi
   if have crontab; then
-    if pgrep -x crond >/dev/null 2>&1; then add ok cron "crontab present, crond running"
+    if pgrep -x '(.*/)?crond' >/dev/null 2>&1; then add ok cron "crontab present, crond running"
     else add warn cron "crond is not running: the daily run will not fire" "sv-enable crond"; fi
   else
     add warn cron "no crontab: the daily run cannot be scheduled" "pkg install cronie termux-services"
@@ -1053,6 +1053,15 @@ cmd_doctor() {
   elif [[ $jobs == *"$DAILY_CRON_TAG catch-up"* ]]; then add ok schedule "daily run in crontab; a night the phone sleeps through is made up"
   elif [[ $daily =~ ^[0-9]+\ [0-9]+(\ \*){3}\  ]]; then add warn schedule "daily run in crontab, but a night the phone sleeps through is lost" "rf install"
   else add ok schedule "daily run in crontab"; fi
+  # Android's own alarm, which rf-daily sets: once Android has stopped Termux, there is no cron.
+  local unrung
+  unrung="$(cat -- "$RF_DAILY_HOME/unrung" 2>/dev/null || true)"
+  if [[ -z $daily ]]; then :
+  elif [[ -e $RF_DAILY_HOME/no-alarm ]]; then add info alarm "Android's own is off, as you chose"
+  elif ! have termux-job-scheduler; then add info alarm "after a restart of the phone, or once Android has stopped Termux, nothing runs until you open it" "install the app Termux:API, then: pkg install termux-api"
+  elif [[ ! -e $RF_DAILY_HOME/wake ]]; then add warn alarm "Android itself does not wake the daily run yet" "rf install"
+  elif [[ $unrung =~ ^[1-9][0-9]{2,5}$ ]]; then add warn alarm "Android's own has not rung for two days" "Android's settings, Apps, Termux:API, Battery, Unrestricted"
+  else add ok alarm "Android itself wakes the daily run, also after a restart of the phone"; fi
   if [[ -s $RF_BACKUP_HOME/targets ]]; then add ok backup "goes to $(paste -sd ' ' -- "$RF_BACKUP_HOME/targets")"
   else add info backup "none set up: if this phone is lost, its record ends (README, rf backup)" "rf backup --install gdrive:RightsFrames"; fi
 
@@ -1325,8 +1334,8 @@ if expiry is not None:
         f'{host} > ... > Disable key expiry (login.tailscale.com/admin/machines)', '')
 PY
 
-# The running tailscaled's process ids.
-tailscaled_pids() { { pgrep -x tailscaled 2>/dev/null || true; } | tr '\n' ' ' | sed 's/ *$//'; }
+# The running tailscaled's process ids. Newer versions of pgrep name it by the path it was started with.
+tailscaled_pids() { { pgrep -x '(.*/)?tailscaled' 2>/dev/null || true; } | tr '\n' ' ' | sed 's/ *$//'; }
 
 # The socket tailscaled answers on: RF_TAILSCALE_SOCKET, else the --socket on the
 # running daemon's command line (a userspace tailscaled on Android always has one:

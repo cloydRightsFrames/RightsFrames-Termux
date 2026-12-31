@@ -174,7 +174,7 @@ def _validate_kdf(kdf: Any) -> dict[str, Any]:
     if not isinstance(kdf, dict):
         raise SealedKeyError('sealed key KDF is malformed')
     name = kdf.get('name')
-    bounds = {'argon2id': ARGON2_BOUNDS, 'scrypt': SCRYPT_BOUNDS}.get(name)
+    bounds = {'argon2id': ARGON2_BOUNDS, 'scrypt': SCRYPT_BOUNDS}.get(name) if isinstance(name, str) else None
     if bounds is None:
         raise SealedKeyError(f'sealed key uses unsupported KDF {name!r}')
     if set(kdf) != {'name', 'salt', *bounds}:

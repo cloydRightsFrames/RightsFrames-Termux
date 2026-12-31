@@ -178,6 +178,8 @@ class CheckError(Exception):
 
 def _load_verifier(name: str = 'rf_verify_buyer', file: str = 'rf_verify.py'):
     spec = importlib.util.spec_from_file_location(name, ROOT / 'verifier' / file)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'verifier/{file} is not a Python module')
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -325,8 +327,8 @@ def check_history(git: Git, tip: str, since: str | None, report: Report) -> dict
 
     blobs = git.blobs([blob for _, blob in pins_versions])
     for (_, before), (commit, after) in zip(pins_versions, pins_versions[1:]):
-        old, new = blobs[before], blobs[after]
-        if not new.startswith(old) or len(new) <= len(old):
+        shorter, longer = blobs[before], blobs[after]
+        if not longer.startswith(shorter) or len(longer) <= len(shorter):
             problems.append(f'commit {commit[:12]} rewrites {PINS_NAME} instead of appending to it')
 
     since_detail = None
@@ -552,12 +554,12 @@ def check_chain(pins: list[dict[str, Any]], verified: dict[tuple[int, int], dict
         'key_rotation_anchors': rotations})
     details = []
     gaps = [f'#{a} to #{b}' for (a, b), flag in zip(pairs, flags) if not flag]
-    before = sum(1 for flag in flags[:start] if not flag)
+    at_first = sum(1 for flag in flags[:start] if not flag)
     if gaps:
         details.append(f'{len(gaps)} pair(s) of consecutive pins without a proof: '
                        + ', '.join(gaps[:10]) + (' ...' if len(gaps) > 10 else '')
                        + (' (pins before the first proof come from before rf-daily 1.1.0 or before '
-                          'hybrid signing)' if before == len(gaps) else ''))
+                          'hybrid signing)' if at_first == len(gaps) else ''))
     if not current:
         details.append('the newest pin is not linked to the one before it yet')
     if rotations:
@@ -1174,10 +1176,10 @@ def check_posture(pins: list[dict[str, Any]], verified: dict[tuple[int, int], di
                      'note': 'A quantum computer could forge these tokens. Tokens published before one '
                              'exists stay fixed in the branch history, which --since checks.'})
     if record.get('witnessed_size'):
-        algorithms = sorted({alg for c in record.get('witness_cosigners') or [] for alg in c['algorithms']})
+        by_witnesses = sorted({alg for c in record.get('witness_cosigners') or [] for alg in c['algorithms']})
         if record.get('witness_pq_quorum_met'):
             rows.append({'evidence': 'Anchor-log checkpoints and witness cosignatures',
-                         'short': f'witness cosignatures ({" + ".join(algorithms)})',
+                         'short': f'witness cosignatures ({" + ".join(by_witnesses)})',
                          'algorithms': ', '.join({'ML-DSA-44': 'ML-DSA-44 (C2SP signed note, subtree/v1)',
                                                   'Ed25519': 'Ed25519 (C2SP signed note, cosignature/v1)'}[a]
                                                  for a in algorithms),

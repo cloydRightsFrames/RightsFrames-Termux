@@ -65,11 +65,11 @@ groups:
         annotations:
           summary: The API of {{ $labels.instance }} does not answer
       - alert: RightsFramesErrors
-        expr: sum by (job, instance, route) (increase(rightsframes_http_requests_total{status="500"}[15m])) > 0
+        expr: increase(rightsframes_errors_total[15m]) > 0
         labels: {severity: warning}
         annotations:
-          summary: "{{ $labels.route }} on {{ $labels.instance }} ends with an error of its own"
-          description: The log has a line with the request's number and the reason.
+          summary: "{{ $labels.instance }} ended a request with an error of its own"
+          description: The log has a line with the request's number, its route and the reason.
       - alert: RightsFramesOverloaded
         expr: rate(rightsframes_busy_total[10m]) > 0
         for: 10m

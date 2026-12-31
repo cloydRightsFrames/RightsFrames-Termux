@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 from .merkle import compute_merkle_root
 
@@ -40,7 +41,7 @@ def build_manifest(file_paths, root=None):
         else None
     )
 
-    entries = []
+    entries: list[dict[str, Any]] = []
 
     for item in file_paths:
         path = Path(item).resolve()

@@ -15,6 +15,7 @@
 #    rf-daily status                     # last run, schedule, cron daemon, pins
 #    rf-daily anchor                     # anchor and publish what the ledger holds now
 #    rf-daily catch-up                   # run it now if the last one is overdue (cron asks)
+#    rf-daily wake                       # what Android's own alarm runs, see below
 #
 #  Each run:
 #    1  fetches the rf-node-pins branch from origin (the pinned GitHub repository)
@@ -64,9 +65,16 @@
 #  run is more than a day old (the phone slept through the night, or the run broke off),
 #  or failed two hours ago. Then it runs the day, or publishes the anchor that the last run
 #  signed and could not push. With nothing to do itself, it asks rf-backup catch-up for a
-#  backup, in case the last one is overdue or an anchor is still in none. Let Termux run in
-#  the background: Android asks during --install, or Android's settings, Apps, Termux,
-#  Battery, Unrestricted.
+#  backup, in case the last one is overdue or an anchor is still in none.
+#
+#  Cron runs inside Termux. Once Android has stopped Termux, or the phone was restarted, cron
+#  is gone until somebody opens Termux again. So --install also gives Android itself an alarm,
+#  through the Termux:API app and its package termux-api: about once an hour, whenever there is
+#  a network, Android runs rf-daily wake, even then. That starts Termux's services again if
+#  crond is not running, as opening Termux does, and goes on as catch-up. Android forgets the
+#  alarm if Termux:API is stopped by force, so each day's run sets it anew. After a restart it
+#  rings once the phone was unlocked. Let both apps run in the background: Android asks during
+#  --install, or Android's settings, Apps, Termux and Termux:API, Battery, Unrestricted.
 #
 #  Anyone can check the published record: python3 tools/rf_buyer_check.py
 #  (Windows: tools\rf-buyer-check.ps1).
@@ -84,6 +92,7 @@
 #                            always: until there is one; 0: not at all; off: publish first
 #    RF_DAILY_WAKE_LOCK      keep the phone awake   default on; off (a line of its own above
 #                                                   the job in crontab -e): leave the lock alone
+#    RF_DAILY_ALARM          Android's own alarm    on or off, with --install; what you chose stays
 #    RF_TSA_URLS             time-stamp services    default "http://timestamp.digicert.com
 #                                                   https://timestamp.sectigo.com"; empty: off
 #    RF_ANCHOR_AUTO_REPAIR   repair a torn log      default on; off: stop and say so
@@ -156,6 +165,7 @@ RF_REPO_DIR="${RF_REPO_DIR:-$CODE_DIR}"
 RF_DAILY_BRANCH="${RF_DAILY_BRANCH:-rf-node-pins}"
 RF_DAILY_SCHEDULE="${RF_DAILY_SCHEDULE:-}"
 RF_DAILY_WAKE_LOCK="${RF_DAILY_WAKE_LOCK:-on}"
+RF_DAILY_ALARM="${RF_DAILY_ALARM:-}"
 RF_DAILY_RETRY_DELAYS="${RF_DAILY_RETRY_DELAYS-30 120 600}"
 RF_BACKUP_FIRST="${RF_BACKUP_FIRST:-12}"
 RF_DAILY_HOME="${RF_DAILY_HOME:-$HOME/.rightsframes/daily}"
@@ -166,11 +176,20 @@ LOG_FILE="$RF_DAILY_HOME/rf-daily.log"
 STATUS_FILE="$RF_DAILY_HOME/last-run.json"
 CRON_OUT="$RF_DAILY_HOME/cron.out"
 AWAKE_FILE="$RF_DAILY_HOME/awake"
+# Android's alarm: the script it runs, when that last ran, how often cron has asked since, and
+# whether you do not want it.
+ALARM_FILE="$RF_DAILY_HOME/wake" RANG_FILE="$RF_DAILY_HOME/woken" UNRUNG_FILE="$RF_DAILY_HOME/unrung"
+NO_ALARM_FILE="$RF_DAILY_HOME/no-alarm"
 readonly MAX_LOG_BYTES=1048576
 readonly LOCK_WAIT=900
 # When catch-up steps in, in seconds: a day and five minutes after the last run, or two
 # hours after one that published no anchor or broke off.
 readonly OVERDUE_AFTER=86700 RETRY_AFTER=7200
+# Android's alarm: its number, which is this script's own, and its period in milliseconds. Cron
+# asks 48 times a day: after two days of that without a ring, the alarm does not work.
+readonly ALARM_ID=317 ALARM_PERIOD=3600000 UNRUNG_MAX=99
+# For pgrep -x: newer versions name a program by the path it was started with.
+readonly CROND_RE='(.*/)?crond'
 readonly CRON_FIELDS_RE='^[0-9*/,-]+( [0-9*/,-]+){4}$'
 # A run once a day at a fixed time: the schedule that catch-up can make up for.
 readonly ONCE_A_DAY_RE='^([0-9]{1,2}) [0-9]{1,2}( \*){3}$'
@@ -208,6 +227,7 @@ while (($#)); do
     run) MODE="run" ;;
     anchor) MODE="anchor" ;;
     catch-up) MODE="catch-up" ;;
+    wake) MODE="wake" ;;
     status) MODE="status" ;;
     --install) MODE="install" ;;
     --repo)
@@ -233,6 +253,7 @@ if [[ $MODE == anchor ]]; then STATUS_FILE="$RF_DAILY_HOME/last-anchor.json"; fi
 [[ -z $RF_DAILY_SCHEDULE || $RF_DAILY_SCHEDULE =~ $CRON_FIELDS_RE ]] \
   || die "RF_DAILY_SCHEDULE must be five cron fields, e.g. \"17 3 * * *\""
 [[ $RF_DAILY_RETRY_DELAYS =~ ^[0-9\ ]*$ ]] || die "RF_DAILY_RETRY_DELAYS must be whole seconds separated by spaces"
+[[ $RF_DAILY_ALARM =~ ^(on|off)?$ ]] || die "RF_DAILY_ALARM must be on or off"
 [[ $RF_BACKUP_FIRST =~ ^(off|always|0|[1-9][0-9]{0,3})$ ]] || die "RF_BACKUP_FIRST must be a number of hours, always or off"
 declare -A tsa_seen=()
 for tsa_url in $RF_TSA_URLS; do
@@ -431,6 +452,13 @@ acquire_lock() {
 last_run() {
   sed -n "s/^ *\"$1\": //p" -- "$STATUS_FILE" 2>/dev/null | sed -E 's/,$//; s/^null$//; s/^"(.*)"$/\1/' || true
 }
+# When the phone was switched on, if that was after the time given. Android opens nothing of Termux
+# by itself then, which explains a missing night. It hides /proc/uptime from apps, not the clock.
+readonly PY_RESTARTED='
+import sys, time
+on = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)))
+print(on if on > sys.argv[1] else "")'
+restarted_since() { "$PYTHON" -c "$PY_RESTARTED" "$1" 2>/dev/null || true; }
 # Whether that run published its anchor.
 day_is_done() { [[ $(last_run result) == ok || -n $(last_run published_commit) ]]; }
 # When the last run in the log started, if it never ended.
@@ -446,7 +474,7 @@ broken_off() {
 keep_awake() {
   local crond timer=""
   if [[ $RF_DAILY_WAKE_LOCK == off ]] || ! command -v termux-wake-lock >/dev/null 2>&1; then return 0; fi
-  if crond="$(pgrep -ox crond 2>/dev/null)"; then
+  if crond="$(pgrep -ox "$CROND_RE" 2>/dev/null)"; then
     timer="$crond $(cut -d ' ' -f 22 "/proc/$crond/stat" 2>/dev/null || true)"
   fi
   if [[ ${1:-} == once ]] \
@@ -457,6 +485,33 @@ keep_awake() {
     note "awake" "termux-wake-lock failed: the phone may sleep through the next run"
   fi
 }
+
+# Android's scheduler takes a script without arguments, and the job's number: asking again
+# replaces the job. Only with a network: a run without one could not publish, and the app fails
+# while it describes a job that needs none (Termux:API 0.54, on Android 9 and newer).
+set_alarm() {
+  local script answer
+  script="$(printf '#!%s\n# Android runs this about once an hour: rf-daily --install.\nexport HOME=%q PREFIX=%q\nexec %q %q wake' \
+    "$BASH" "$HOME" "$PREFIX" "$BASH" "$SELF")"
+  if [[ $script != "$(cat -- "$ALARM_FILE" 2>/dev/null || true)" ]]; then
+    printf '%s\n' "$script" >"$ALARM_FILE.part"
+    chmod 0700 -- "$ALARM_FILE.part"
+    mv -f -- "$ALARM_FILE.part" "$ALARM_FILE"
+    rm -f -- "$UNRUNG_FILE"
+  fi
+  answer="$(with_timeout 30 termux-job-scheduler --job-id "$ALARM_ID" --script "$ALARM_FILE" \
+    --period-ms "$ALARM_PERIOD" --network any --battery-not-low false --persisted true 2>&1 || true)"
+  [[ $answer == *"response 1"* ]]
+}
+# With the timer comes the alarm, on phones that were set up before there was one as well.
+renew_alarm() {
+  if [[ $MODE != run || -e $NO_ALARM_FILE || -z $(cron_line) ]] \
+      || ! command -v termux-job-scheduler >/dev/null 2>&1; then return 0; fi
+  set_alarm || note "alarm" "Termux:API did not set Android's alarm: if Android stops Termux, nothing runs until you open it"
+}
+# How often cron has asked since Android's alarm last rang.
+unrung() { local n; n="$(cat -- "$UNRUNG_FILE" 2>/dev/null || true)"; [[ $n =~ ^[0-9]{1,6}$ ]] || n=0; printf '%s' "$((10#$n))"; }
+count_unrung() { if [[ -e $ALARM_FILE ]]; then printf '%s\n' "$(($(unrung) + 1))" >"$UNRUNG_FILE"; fi; }
 
 # --------------------------------------------------------------- 0 setup ---
 check_setup() {
@@ -1043,10 +1098,11 @@ do_run() {
   rotate "$CRON_OUT"
   trap 'on_err $LINENO' ERR
   printf '%s\n' "── RightsFrames daily $RF_DAILY_VERSION ── $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-  [[ -z $MAKING_UP ]] || note "catch-up" "$MAKING_UP"
+  [[ -z $MAKING_UP ]] || { note "catch-up" "$MAKING_UP"; log "CATCH-UP $MAKING_UP"; }
   [[ -z $before ]] \
     || note "broken off" "the run that started at $before never ended: Android stopped it, or the phone went off"
   keep_awake
+  renew_alarm
   log "START rf-daily $RF_DAILY_VERSION $MODE data=$RF_DATA_DIR pins=$RF_PINS_FILE repo=$RF_REPO_DIR"
   check_setup
   fetch_published
@@ -1081,7 +1137,7 @@ do_run() {
 # broke off or failed is tried again after two hours: if its anchor is signed and pinned, all
 # that is left is to publish it (SIGNED), and an offline phone waits until GitHub answers.
 overdue() {
-  local ended started now
+  local ended started now restarted
   LAST_ENDED="$(last_run finished_at)"
   [[ -n $LAST_ENDED ]] || return 1  # none yet: the first run is the timer's, or yours
   ended="$(date -d "$LAST_ENDED" +%s 2>/dev/null)" || return 1
@@ -1089,7 +1145,12 @@ overdue() {
   started="$(broken_off)"
   [[ -z $started ]] || ((now - $(date -d "$started" +%s) > RETRY_AFTER)) || return 1
   MAKING_UP="the last run ended at $LAST_ENDED: making up for it now"
-  ((now - ended <= OVERDUE_AFTER)) || return 0
+  if ((now - ended > OVERDUE_AFTER)); then
+    restarted="$(restarted_since "$LAST_ENDED")"
+    [[ -z $restarted ]] \
+      || MAKING_UP="the last run ended at $LAST_ENDED, and the phone was restarted at $restarted: making up for it now"
+    return 0
+  fi
   if ((now - ended <= RETRY_AFTER)) || day_is_done; then return 1; fi
   [[ -n $(last_run anchor_seq) ]] || return 0
   SIGNED=1
@@ -1130,6 +1191,29 @@ do_catch_up() {
   do_run
 }
 
+# termux-services: every service that is enabled, started the way that opening Termux does it.
+start_services() {
+  local profile="$PREFIX/etc/profile.d/start-services.sh"
+  [[ -r $profile ]] || return 1
+  "$BASH" -c '. "$1"' start-services "$profile" >/dev/null 2>&1 || true
+}
+
+# What Android's alarm runs. Its output would be lost, so it goes where cron's goes.
+do_wake() {
+  local tries=10
+  [[ -t 1 ]] || exec >>"$CRON_OUT" 2>&1
+  : >"$RANG_FILE"
+  rm -f -- "$UNRUNG_FILE"
+  if ! pgrep -x "$CROND_RE" >/dev/null 2>&1; then
+    if start_services; then
+      while ((tries--)) && ! pgrep -x "$CROND_RE" >/dev/null 2>&1; do sleep 0.5; done
+    fi
+    if ! pgrep -x "$CROND_RE" >/dev/null 2>&1 && command -v crond >/dev/null 2>&1; then crond >/dev/null 2>&1 || true; fi
+  fi
+  MODE="catch-up"
+  do_catch_up
+}
+
 # ---------------------------------------------------------------- status ---
 # This script's cron lines: the daily run, or with "catch-up" the line that asks for it.
 cron_line() {
@@ -1140,6 +1224,20 @@ cron_line() {
   printf '%s' "${lines%%$'\n'*}"
 }
 cron_fields() { awk '{ print $1, $2, $3, $4, $5 }' <<<"$1"; }
+alarm_status() {
+  local rang="not yet"
+  if [[ -e $RANG_FILE ]]; then rang="$(date -u -r "$RANG_FILE" +%Y-%m-%dT%H:%M:%SZ)"; fi
+  if [[ -e $NO_ALARM_FILE ]]; then
+    note "alarm" "Android's own is off, as you chose (on again: RF_DAILY_ALARM=on bash $(tilde "$SELF") --install)"
+  elif [[ ! -e $ALARM_FILE ]]; then
+    if command -v termux-job-scheduler >/dev/null 2>&1; then warn "alarm" "Android's own is not set; run: bash $(tilde "$SELF") --install"
+    else note "alarm" "after a restart of the phone, or once Android has stopped Termux, nothing runs until you open it; with the Termux:API app and pkg install termux-api, Android itself wakes the job"; fi
+  elif (($(unrung) > UNRUNG_MAX)); then
+    warn "alarm" "Android's own has not rung for two days (last: $rang): Android's settings, Apps, Termux:API, Battery, Unrestricted"
+  else
+    ok "alarm" "Android's own, also after a restart or once it has stopped Termux (last rang: $rang)"
+  fi
+}
 
 do_status() {
   printf '%s\n' "── RightsFrames daily $RF_DAILY_VERSION ── status"
@@ -1148,13 +1246,16 @@ do_status() {
   else
     note "last run" "none yet"
   fi
-  local line schedule
+  local line schedule restarted
+  restarted="$(restarted_since "$(last_run finished_at)")"
+  [[ -z $restarted ]] || note "restarted" "the phone was restarted at $restarted, after the last run"
   line="$(cron_line)"
   schedule="$(cron_fields "$line")"
   if [[ -n $line ]]; then ok "schedule" "$schedule (cron)"; else warn "schedule" "not scheduled; run: bash $(tilde "$SELF") --install"; fi
   if [[ -n $(cron_line catch-up) ]]; then ok "catch-up" "a night the phone sleeps through is made up once it wakes"
   elif [[ $schedule =~ $ONCE_A_DAY_RE ]]; then warn "catch-up" "a night the phone sleeps through is lost; run: bash $(tilde "$SELF") --install"; fi
-  if pgrep -x crond >/dev/null 2>&1; then ok "crond" "running"; else warn "crond" "not running; run: sv-enable crond"; fi
+  if pgrep -x "$CROND_RE" >/dev/null 2>&1; then ok "crond" "running"; else warn "crond" "not running; run: sv-enable crond"; fi
+  alarm_status
   local tip=""
   tip="$(g rev-parse -q --verify "refs/remotes/origin/$RF_DAILY_BRANCH^{commit}" 2>/dev/null || true)"
   printf '  %-12s %s: %s pin(s)\n' "pins" "$(tilde "$RF_PINS_FILE")" "$(count_pins "$RF_PINS_FILE")"
@@ -1185,10 +1286,15 @@ do_status() {
 
 # --------------------------------------------------------------- install ---
 start_crond() {
-  if pgrep -x crond >/dev/null 2>&1; then ok "crond" "running"; return 0; fi
-  if command -v sv-enable >/dev/null 2>&1 && sv-enable crond >/dev/null 2>&1; then
+  local tries=10
+  if pgrep -x "$CROND_RE" >/dev/null 2>&1; then ok "crond" "running"; return 0; fi
+  if command -v sv-enable >/dev/null 2>&1; then
+    # Only a shell that Termux opened has SVDIR, which sv-enable needs, and the services running.
+    export SVDIR="${SVDIR:-$PREFIX/var/service}" LOGDIR="${LOGDIR:-$PREFIX/var/log}"
+    start_services || true
+    while ((tries--)) && ! sv-enable crond >/dev/null 2>&1; do sleep 0.5; done
     sleep 1
-    pgrep -x crond >/dev/null 2>&1 && { ok "crond" "enabled with termux-services"; return 0; }
+    pgrep -x "$CROND_RE" >/dev/null 2>&1 && { ok "crond" "enabled with termux-services"; return 0; }
   fi
   if command -v crond >/dev/null 2>&1 && crond >/dev/null 2>&1; then
     ok "crond" "started; restart Termux once so termux-services keeps it running"
@@ -1251,8 +1357,9 @@ do_install() {
   if command -v termux-wake-lock >/dev/null 2>&1; then
     # If Android still restricts Termux, taking the lock makes Android ask on the screen.
     keep_awake
-    note "battery" "if Android asks whether Termux may run in the background, allow it (its settings: Apps, Termux, Battery, Unrestricted)"
+    note "battery" "if Android asks whether Termux or Termux:API may run in the background, allow it (its settings: Apps, Battery, Unrestricted)"
   fi
+  install_alarm
 
   # Interactive rf-attest should check the same pins file the daily job keeps.
   local rc_file="$HOME/.bashrc" value=$RF_PINS_FILE
@@ -1264,11 +1371,40 @@ do_install() {
   ok "bashrc" "RF_PINS_FILE=$(tilde "$RF_PINS_FILE") (open a new shell or: source ~/.bashrc)"
 }
 
+install_alarm() {
+  case $RF_DAILY_ALARM in
+    on) rm -f -- "$NO_ALARM_FILE" ;;
+    off) : >"$NO_ALARM_FILE" ;;
+  esac
+  if [[ -e $NO_ALARM_FILE ]] || ! command -v termux-job-scheduler >/dev/null 2>&1; then
+    # Without its script, an alarm that Android still holds does nothing.
+    if [[ -e $ALARM_FILE ]]; then
+      with_timeout 30 termux-job-scheduler --cancel --job-id "$ALARM_ID" >/dev/null 2>&1 || true
+      rm -f -- "$ALARM_FILE" "$RANG_FILE" "$UNRUNG_FILE"
+    fi
+  else
+    if ! set_alarm; then
+      rm -f -- "$ALARM_FILE"
+      warn "alarm" "the Termux:API app did not set Android's own: install the app or open it once, then run this again"
+      return 0
+    fi
+    # Asked on the screen, unless it is allowed already.
+    if [[ -t 1 ]] && command -v am >/dev/null 2>&1; then
+      with_timeout 20 am start -a android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS -d package:com.termux.api >/dev/null 2>&1 || true
+    fi
+  fi
+  alarm_status
+}
+
 # ------------------------------------------------------------------ main ---
 mkdir -p -- "$RF_DAILY_HOME"
 case $MODE in
   install) do_install ;;
   status) do_status ;;
-  catch-up) do_catch_up ;;
+  catch-up)
+    [[ -t 1 ]] || count_unrung
+    do_catch_up
+    ;;
+  wake) do_wake ;;
   run|anchor) do_run ;;
 esac

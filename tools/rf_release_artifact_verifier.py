@@ -8,7 +8,7 @@ import re
 import stat
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 REPO_RE = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
 TAG_RE = re.compile(r'^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$')
@@ -19,7 +19,7 @@ class VerificationFailure(Exception):
     pass
 
 
-def fail(code: str, detail: str) -> None:
+def fail(code: str, detail: str) -> NoReturn:
     print('RELEASE_ARTIFACT_VERIFICATION=FAIL')
     print(f'FAILURE_CODE={code}')
     print(f'FAILURE_DETAIL={detail}')
@@ -156,11 +156,8 @@ def main() -> int:
     asset = matches[0]
 
     remote_digest = asset.get('digest')
-    require(
-        isinstance(remote_digest, str),
-        'REMOTE_DIGEST_MISSING',
-        f'GitHub release asset {artifact_name!r} has no published digest',
-    )
+    if not isinstance(remote_digest, str):
+        fail('REMOTE_DIGEST_MISSING', f'GitHub release asset {artifact_name!r} has no published digest')
 
     require(
         remote_digest.startswith('sha256:'),
@@ -230,7 +227,7 @@ def main() -> int:
 
     content_type = asset.get('content_type')
     require(
-        isinstance(content_type, str) and content_type,
+        isinstance(content_type, str) and content_type != '',
         'ASSET_CONTENT_TYPE_MISSING',
         artifact_name,
     )

@@ -603,7 +603,7 @@ def run_demo(workdir: Path, entries: int) -> dict[str, Any]:
                   theft, first_pins, 1)
     suite = ('v6' if slh_key_id else 'v5') if pq_key_id else None
     return {'results': results, 'signature_suite': suite, 'pq_key_id': pq_key_id,
-            'post_quantum': POST_QUANTUM.get(suite, 'unavailable')}
+            'post_quantum': POST_QUANTUM.get(suite or '', 'unavailable')}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -128,7 +128,8 @@ class ParameterSet:
     def _digest(self, state: Any, data: bytes) -> bytes:
         h = state.copy()
         h.update(data)
-        return h.digest(self.n) if not self.sha2 else h.digest()[:self.n]
+        digest: bytes = h.digest(self.n) if not self.sha2 else h.digest()[:self.n]
+        return digest
 
     def _layer_tree(self, layer: int, tree: int) -> bytes:
         """The layer and tree address fields: 4 + 12 bytes, or ADRSc's 1 + 8 for SHA2."""

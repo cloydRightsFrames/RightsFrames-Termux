@@ -31,7 +31,8 @@ def dump(path, value):
 
 
 def read_locks(root):
-    packages, files = {}, {}
+    packages: dict[str, list[dict[str, object]]] = {}
+    files: dict[str, str] = {}
     for filename in LOCKS:
         raw = (root / filename).read_bytes()
         files[filename] = hashlib.sha256(raw).hexdigest()
@@ -244,9 +245,8 @@ def scan():
         output, code = result.stdout or "", result.returncode
 
     except subprocess.TimeoutExpired as exc:
-        output = exc.stdout or b""
-        if isinstance(output, bytes):
-            output = output.decode("utf-8", "replace")
+        partial = exc.stdout or b""
+        output = partial.decode("utf-8", "replace") if isinstance(partial, bytes) else partial
         output += "\n[ERROR] Dependency-Check timed out.\n"
         code = 124
 

@@ -138,7 +138,7 @@ class Settings(NamedTuple):
             temp=env.get('RF_BACKUP_TMP') or None)
 
 
-def _blocks(handle: BinaryIO, size: int | None = None) -> Iterator[bytes]:
+def _blocks(handle: BinaryIO | gzip.GzipFile, size: int | None = None) -> Iterator[bytes]:
     """The bytes from here to the end, or exactly the next `size`."""
     left = size
     while left is None or left > 0:
@@ -420,8 +420,8 @@ def pack(path: Path, files: Iterable[_File], passphrase: bytes, created: dt.date
     with _create(path) as out:
         sealing = _Sealing(out, passphrase)
         with gzip.GzipFile(filename='', fileobj=sealing, mode='wb', compresslevel=6, mtime=0) as packed, \
-                tarfile.open(fileobj=packed, mode='w|', format=tarfile.PAX_FORMAT, bufsize=CHUNK_BYTES,
-                             copybufsize=CHUNK_BYTES) as tar:
+                tarfile.open(fileobj=packed, mode='w|', format=tarfile.PAX_FORMAT,  # type: ignore[call-overload]
+                             bufsize=CHUNK_BYTES, copybufsize=CHUNK_BYTES) as tar:  # not in mypy's stubs
             def add(file: _File) -> str:
                 info = tarfile.TarInfo(file.name)
                 info.size, info.mtime, info.mode = file.size, int(created.timestamp()), 0o600

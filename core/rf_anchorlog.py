@@ -31,7 +31,7 @@ class AnchorLogError(ValueError):
     """The anchor log is not what a node writes: too large, or with a line that is no anchor."""
 
 
-class AnchorLog(Sequence):
+class AnchorLog(Sequence[dict[str, Any]]):
     """The anchors in `path`, in order: empty if there is no such file.
 
     It shows the log as it was when it was opened: anchors appended later are not in it.

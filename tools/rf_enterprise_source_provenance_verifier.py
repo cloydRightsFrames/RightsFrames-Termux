@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 REPORT_DIR = ROOT / '.rightsframes-enterprise'
 REPORT_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
 
-CHECKS = []
-FAILURES = []
+CHECKS: list[dict[str, object]] = []
+FAILURES: list[str] = []
 
 def run(*args):
     p = subprocess.run(

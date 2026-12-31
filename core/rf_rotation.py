@@ -45,7 +45,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import re
-from typing import Any
+from typing import Any, Iterable, Sequence
 
 try:  # imported as core.rf_rotation (package) or as rf_rotation (core/ on sys.path)
     from . import rf_keys as _keys
@@ -320,7 +320,7 @@ class KeyPeriods:
         self.replacements: list[dict[str, Any]] = []
 
     @classmethod
-    def for_log(cls, anchors: list[dict[str, Any]], key_id: str, pq_key_id: str | None,
+    def for_log(cls, anchors: Sequence[dict[str, Any]], key_id: str, pq_key_id: str | None,
                 slh_key_id: str | None = None, now: dt.datetime | None = None) -> KeyPeriods:
         first = next((a for a in anchors if is_rotation(a)), None)
         if first is None:
@@ -443,7 +443,8 @@ class KeyPeriods:
             if not _is_hex64(digest):
                 raise RotationError(f'anchor {index} has malformed next_key_digest')
             ids = (anchor.get('key_id'), anchor.get('pq_key_id')) + ((anchor.get('slh_key_id'),) if v6 else ())
-            if all(isinstance(i, str) and i.isascii() for i in ids) and digest == next_key_digest(*ids):
+            names = [i for i in ids if isinstance(i, str) and i.isascii()]
+            if len(names) == len(ids) and digest == next_key_digest(*names):
                 raise RotationError(f'anchor {index} commits to its own keys as the next keys')
             if self.pending is not None:
                 if digest != self.pending['digest']:
@@ -461,7 +462,7 @@ class KeyPeriods:
         self.hybrid = hybrid
 
 
-def commitment_state(anchors: list[dict[str, Any]], at: str | None = None) -> dict[str, Any]:
+def commitment_state(anchors: Iterable[dict[str, Any]], at: str | None = None) -> dict[str, Any]:
     """The next-key commitment in force after `anchors` and, if given, at anchor time `at`.
 
     For the node, over a log it has verified (this checks nothing): {'commitment',
@@ -519,14 +520,14 @@ def commitment_state(anchors: list[dict[str, Any]], at: str | None = None) -> di
 def public_pems(ed_raw: bytes, pq_raw: bytes, slh_raw: bytes | None = None) -> tuple[bytes, ...]:
     """SubjectPublicKeyInfo PEMs for raw public keys: (Ed25519, ML-DSA[, SLH-DSA])."""
     pq_alg = _keys.MLDSA87 if len(pq_raw) == _keys.MLDSA87.public_bytes else _keys.MLDSA65
-    pems = (_keys.public_pem(_keys.public_from_raw(_keys.ED25519, ed_raw)),
-            _keys.public_pem(_keys.public_from_raw(pq_alg, pq_raw)))
+    pems = [_keys.public_pem(_keys.public_from_raw(_keys.ED25519, ed_raw)),
+            _keys.public_pem(_keys.public_from_raw(pq_alg, pq_raw))]
     if slh_raw is not None:
-        pems += (_keys.public_pem(_keys.public_from_raw(_keys.SLHDSA, slh_raw)),)
-    return pems
+        pems.append(_keys.public_pem(_keys.public_from_raw(_keys.SLHDSA, slh_raw)))
+    return tuple(pems)
 
 
-def keys_for(anchors: list[dict[str, Any]], ids: tuple[Any, ...], node_pems: tuple[Any, ...],
+def keys_for(anchors: Iterable[dict[str, Any]], ids: tuple[Any, ...], node_pems: tuple[Any, ...],
              node_ids: tuple[Any, ...], seq: Any = None) -> tuple[Any, Any, Any]:
     """The public key PEMs (Ed25519, ML-DSA, SLH-DSA or None) of the key period whose key ids
     are `ids` = (key_id, pq_key_id, slh_key_id or None): the node's own keys, or those

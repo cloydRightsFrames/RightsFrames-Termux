@@ -25,7 +25,7 @@ import threading
 import time
 from functools import partial
 from pathlib import Path
-from typing import Annotated, Any, Callable, Literal
+from typing import Annotated, Any, Awaitable, Callable, Literal
 
 from anyio import CapacityLimiter, to_thread
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -187,7 +187,7 @@ def credential(authorization: str | None, x_api_key: str | None) -> str:
     return ''
 
 
-def require(scope: str) -> Callable[..., dict[str, Any]]:
+def require(scope: str) -> Callable[..., Awaitable[dict[str, Any]]]:
     async def dependency(request: Request,
                          authorization: str | None = Header(default=None),
                          x_api_key: str | None = Header(default=None)) -> dict[str, Any]:
@@ -212,7 +212,7 @@ def require(scope: str) -> Callable[..., dict[str, Any]]:
         if scope not in principal['scopes']:
             raise HTTPException(status_code=403, detail=f'missing scope {scope}')
         return principal
-    dependency.scope = scope  # for the API's description (tools/rf_openapi.py)
+    dependency.scope = scope  # type: ignore[attr-defined]  # for the API's description (tools/rf_openapi.py)
     return dependency
 
 
@@ -346,6 +346,8 @@ def _exporter() -> Any:
         if not path.is_file():
             raise HTTPException(status_code=503, detail='exporter unavailable')
         spec = importlib.util.spec_from_file_location('rf_export_evidence_runtime', path)
+        if spec is None or spec.loader is None:
+            raise HTTPException(status_code=503, detail='exporter unavailable')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         _exporter_module = module
@@ -472,7 +474,7 @@ async def _append(principal: dict[str, Any], audit: Callable[[list[dict[str, Any
         first = record(conn)['id'] + 1
         for entry_id, (entry, part, append) in enumerate(zip(entries, sealed, appends, strict=True), first):
             append(conn)
-            if part is not None:
+            if part is not None and entry.private is not None:
                 rf_private.keep(conn, entry_id, part, entry.private.subject, entry.private.erase_after_days)
         return {'first': first, 'last': first + len(entries) - 1, **({'private': private} if private else {})}
 

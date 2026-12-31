@@ -202,9 +202,11 @@ def tool(name: str) -> Any:
     """A program in tools/ as a module. By its path: some have the name of a module in core/."""
     if name not in _TOOLS:
         spec = importlib.util.spec_from_file_location(f'rf_tool_{name}', ROOT / 'tools' / f'{name}.py')
-        module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
-        sys.modules[spec.name] = module  # type: ignore[union-attr]
-        spec.loader.exec_module(module)  # type: ignore[union-attr]
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f'tools/{name}.py is not a Python module')
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
         _TOOLS[name] = module
     return _TOOLS[name]
 

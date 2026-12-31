@@ -29,6 +29,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 MERKLE_SCHEMAS = ('rf.anchor.v4', 'rf.anchor.v5', 'rf.anchor.v6')
@@ -37,6 +38,8 @@ PROOF_NAME = re.compile(r'^(\d{8})-(\d{8})\.json\Z')
 
 def _load(name: str, rel: str):
     spec = importlib.util.spec_from_file_location(name, ROOT / rel)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'{rel} is not a Python module')
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -69,8 +72,8 @@ def export_pin_proofs(data_dir, pins_path, out_dir, have=()) -> dict:
     pins = sorted(pins_tool.read_pins(pins_path), key=lambda p: p['seq'])
     schemas = read_anchor_schemas(data_dir)
     have = set(have)
-    result = {'pairs': max(len(pins) - 1, 0), 'published': 0, 'exported': [],
-              'not_hybrid': 0, 'failed': []}
+    result: dict[str, Any] = {'pairs': max(len(pins) - 1, 0), 'published': 0, 'exported': [],
+                              'not_hybrid': 0, 'failed': []}
     for first, second in zip(pins, pins[1:]):
         a, b = first['seq'], second['seq']
         name = proof_name(a, b)

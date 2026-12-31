@@ -71,6 +71,8 @@ def _verifier_module(name: str):
     checks) or rf_slhdsa (SLH-DSA keys)."""
     path = Path(__file__).resolve().parents[1] / 'verifier' / f'{name}.py'
     spec = importlib.util.spec_from_file_location(f'rf_export_{name}', path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'{path} is not a Python module')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -281,7 +283,7 @@ def export_bundle(data_dir: str | os.PathLike, out_path: str | os.PathLike,
             members = _Members(archive, float('inf') if any_size else MAX_MEMBER_BYTES, _is_large(db_path))
             anchors, entries = _Anchors(anchors_path, checkpoint_note is not None), _Entries(db_path)
             members.add('anchors.jsonl', _in_pieces(anchors))
-            checkpoint = {} if checkpoint_note is None else _checkpoint_summary(
+            checkpoint = {} if checkpoint_note is None or checkpoint_pem is None else _checkpoint_summary(
                 checkpoint_note, checkpoint_pem, anchors.hashes)
             members.add('ledger.jsonl', _in_pieces(entries))
             for name, blob in (('signing_key.pub.pem', pub_pem), (pq_name, pq_pem),

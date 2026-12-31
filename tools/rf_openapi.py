@@ -48,7 +48,7 @@ def _scope_of(route: Any) -> str | None:
 def _routes(router: Any) -> dict[tuple[str, str], Any]:
     from fastapi.routing import APIRoute
     return {(route.path, method.lower()): route for route in router.routes if isinstance(route, APIRoute)
-            for method in route.methods}
+            for method in route.methods or ()}
 
 
 def document() -> dict[str, Any]:

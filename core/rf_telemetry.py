@@ -47,7 +47,8 @@ class Metrics:
         self._lock = threading.Lock()
         self._requests: dict[tuple[str, str, int], int] = {}
         self._seconds: dict[str, list[float]] = {}  # route -> a count per bucket, then the sum
-        self._counts: dict[str, int] = {}
+        # Said from the start: Prometheus sees no increase in a counter that begins with its first event.
+        self._counts = dict.fromkeys(COUNTED, 0)
 
     def request(self, method: str, route: str, status: int, seconds: float) -> None:
         with self._lock:
@@ -59,7 +60,7 @@ class Metrics:
 
     def count(self, name: str) -> None:
         with self._lock:
-            self._counts[name] = self._counts.get(name, 0) + 1
+            self._counts[name] += 1
 
     def text(self, now: Iterable[tuple[str, str, str, float | int]] = ()) -> str:
         """Everything counted, and `now`: (name, type, help, value) of what is so at the moment. A name may
@@ -67,7 +68,7 @@ class Metrics:
         with self._lock:
             requests = sorted(self._requests.items())
             seconds = [(route, list(buckets)) for route, buckets in sorted(self._seconds.items())]
-            counts = sorted(self._counts.items())
+            counts = list(self._counts.items())
         lines = ['# HELP rightsframes_http_requests_total Requests answered.',
                  '# TYPE rightsframes_http_requests_total counter']
         lines += [f'rightsframes_http_requests_total{{method="{method}",route="{route}",status="{status}"}} {number}'
@@ -93,10 +94,12 @@ class Metrics:
         return '\n'.join(lines) + '\n'
 
 
+FAILED = 'rightsframes_errors_total'
 AUTH_FAILED = 'rightsframes_authentication_failures_total'
 AUTH_THROTTLED = 'rightsframes_authentication_throttled_total'
 TURNED_AWAY = 'rightsframes_busy_total'
 COUNTED = {
+    FAILED: 'Requests that ended with an error of the server itself. The log has the reason of each.',
     AUTH_FAILED: 'Requests with a missing or wrong token.',
     AUTH_THROTTLED: 'Requests refused because their client had failed too often.',
     TURNED_AWAY: 'Requests answered 503 because too much of the same work was under way.',
@@ -178,7 +181,7 @@ class Perimeter:
         number = request_id(headers)
         state = scope.setdefault('state', {})
         state['request_id'] = number
-        status = 0
+        status, failed = 0, False
 
         async def answer(message: Any) -> None:
             nonlocal status
@@ -197,11 +200,14 @@ class Perimeter:
             else:
                 await self.app(scope, receive, answer)
         except Exception:
+            failed = True
             LOG.exception('request %s failed', number)
             if status:  # part of an answer is out: the server cuts the connection
                 raise
             await JSONResponse({'detail': 'internal error', 'request_id': number}, 500)(scope, receive, answer)
         finally:
+            if failed or status == 500:
+                METRICS.count(FAILED)
             self._done(scope, state, number, status, time.perf_counter() - began)
 
     def _refusal(self, declared: str | None) -> JSONResponse | None:

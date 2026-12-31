@@ -320,7 +320,7 @@ def rotate_token(principal_id: str, actor: str, overlap_seconds: int = 0,
             expires_at = row[2]
             if expires_at is not None and expires_at <= now:
                 raise Conflict('the token has expired: say how many days the new one is to last')
-        old = (None, None)
+        old: tuple[str | None, str | None] = (None, None)
         if overlap_seconds:
             until = _from_now(dt.timedelta(seconds=overlap_seconds))
             old = (row[0], until if row[2] is None else min(until, row[2]))

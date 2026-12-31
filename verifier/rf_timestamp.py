@@ -61,7 +61,7 @@ import re
 import sys
 import warnings
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, NoReturn, Sequence, TypeVar
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
@@ -81,13 +81,16 @@ OID_MESSAGE_DIGEST = '1.2.840.113549.1.9.4'
 OID_SIGNING_CERT = '1.2.840.113549.1.9.16.2.12'
 OID_SIGNING_CERT_V2 = '1.2.840.113549.1.9.16.2.47'
 OID_SHA256 = '2.16.840.1.101.3.4.2.1'
-HASHES = {OID_SHA256: hashes.SHA256, '2.16.840.1.101.3.4.2.2': hashes.SHA384,
-          '2.16.840.1.101.3.4.2.3': hashes.SHA512}
+HASHES: dict[str, Callable[[], hashes.HashAlgorithm]] = {
+    OID_SHA256: hashes.SHA256, '2.16.840.1.101.3.4.2.2': hashes.SHA384,
+    '2.16.840.1.101.3.4.2.3': hashes.SHA512}
 OID_RSA = '1.2.840.113549.1.1.1'
-RSA_WITH = {'1.2.840.113549.1.1.11': hashes.SHA256, '1.2.840.113549.1.1.12': hashes.SHA384,
-            '1.2.840.113549.1.1.13': hashes.SHA512}
-ECDSA_WITH = {'1.2.840.10045.4.3.2': hashes.SHA256, '1.2.840.10045.4.3.3': hashes.SHA384,
-              '1.2.840.10045.4.3.4': hashes.SHA512}
+RSA_WITH: dict[str, Callable[[], hashes.HashAlgorithm]] = {
+    '1.2.840.113549.1.1.11': hashes.SHA256, '1.2.840.113549.1.1.12': hashes.SHA384,
+    '1.2.840.113549.1.1.13': hashes.SHA512}
+ECDSA_WITH: dict[str, Callable[[], hashes.HashAlgorithm]] = {
+    '1.2.840.10045.4.3.2': hashes.SHA256, '1.2.840.10045.4.3.3': hashes.SHA384,
+    '1.2.840.10045.4.3.4': hashes.SHA512}
 OID_ED25519 = '1.3.101.112'
 EC_CURVES = ('secp256r1', 'secp384r1', 'secp521r1')
 CURVE_NAMES = {'secp256r1': 'P-256', 'secp384r1': 'P-384', 'secp521r1': 'P-521'}
@@ -99,6 +102,7 @@ HEX64 = re.compile(r'^[0-9a-f]{64}\Z')
 
 T_INTEGER, T_OCTETS, T_NULL, T_OID, T_GENTIME = 0x02, 0x04, 0x05, 0x06, 0x18
 T_BOOLEAN, T_SEQUENCE, T_SET = 0x01, 0x30, 0x31
+_Kind = TypeVar('_Kind', bound=x509.ExtensionType)
 
 
 class TimestampError(Exception):
@@ -116,7 +120,7 @@ CERT_ERRORS = (ValueError, TypeError, UnsupportedAlgorithm, x509.InvalidVersion,
                x509.DuplicateExtension, x509.UnsupportedGeneralNameType)
 
 
-def _fail(message: str) -> None:
+def _fail(message: str) -> NoReturn:
     raise TimestampError(message)
 
 
@@ -225,13 +229,13 @@ def _algorithm(node: _TLV, what: str) -> str:
     return _oid(items[0], what)
 
 
-def _hash(oid: str, what: str):
+def _hash(oid: str, what: str) -> Callable[[], hashes.HashAlgorithm]:
     if oid not in HASHES:
         _fail(f'{what}: unsupported hash algorithm {oid}')
     return HASHES[oid]
 
 
-def _digest(algorithm, data: bytes) -> bytes:
+def _digest(algorithm: Callable[[], hashes.HashAlgorithm], data: bytes) -> bytes:
     h = hashes.Hash(algorithm())
     h.update(data)
     return h.finalize()
@@ -295,8 +299,8 @@ def _signed_attributes(node: _TLV) -> dict[str, _TLV]:
     return attributes
 
 
-def _extension(cert: x509.Certificate, kind):
-    """The certificate's extension of this type, or None when it has none."""
+def _extension(cert: x509.Certificate | x509.RevokedCertificate, kind: type[_Kind]) -> x509.Extension[_Kind] | None:
+    """The certificate's (or CRL entry's) extension of this type, or None when it has none."""
     try:
         return cert.extensions.get_extension_for_class(kind)
     except x509.ExtensionNotFound:
@@ -323,7 +327,7 @@ def _check_ess(attributes: dict[str, _TLV], cert_der: bytes) -> None:
         if not first:
             _fail('SigningCertificateV2 names no certificate')
         parts = _fields(first[0], 'ESSCertIDv2', 1, 3)
-        algorithm = hashes.SHA256
+        algorithm: Callable[[], hashes.HashAlgorithm] = hashes.SHA256
         if parts[0].tag == T_SEQUENCE:
             algorithm = _hash(_algorithm(parts[0], 'ESSCertIDv2 hash'), 'ESSCertIDv2')
             parts = parts[1:]
@@ -416,9 +420,9 @@ def _usable_ca(cert: x509.Certificate, when: dt.datetime, below: int) -> bool:
     return _valid_at(cert, when) and not _unhandled_critical(cert)
 
 
-def _chain(leaf: x509.Certificate, pool: list[x509.Certificate], anchors: set,
+def _chain(leaf: x509.Certificate, pool: list[x509.Certificate], anchors: set[tuple[bytes, bytes]],
            when: dt.datetime) -> list[x509.Certificate]:
-    def walk(current: x509.Certificate, below: int, seen: set) -> list[x509.Certificate] | None:
+    def walk(current: x509.Certificate, below: int, seen: set[bytes]) -> list[x509.Certificate] | None:
         if len(seen) > MAX_CHAIN:
             return None
         for candidate in pool:

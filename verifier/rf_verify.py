@@ -95,7 +95,7 @@ import re
 import sys
 import time
 import zipfile
-from typing import Any, Iterable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, NoReturn, Sequence, TypeGuard
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -228,7 +228,7 @@ class VerificationError(Exception):
     """Raised on the first violated property. The verifier fails closed."""
 
 
-def _fail(message: str) -> None:
+def _fail(message: str) -> NoReturn:
     raise VerificationError(message)
 
 
@@ -247,7 +247,7 @@ def _b64_canonical(text: Any) -> bytes:
     return raw
 
 
-def _is_int(value: Any) -> bool:
+def _is_int(value: Any) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
@@ -307,10 +307,9 @@ class _Source:
         self.seek, self.tell, self.seekable = handle.seek, handle.tell, handle.seekable
 
     def read(self, size: int = -1) -> bytes:
-        if 0 <= size <= MAX_READ_BYTES:
-            return self._handle.read(size)
-        data = self._handle.read(MAX_READ_BYTES + 1)
-        if len(data) > MAX_READ_BYTES:
+        bounded = 0 <= size <= MAX_READ_BYTES
+        data: bytes = self._handle.read(size if bounded else MAX_READ_BYTES + 1)
+        if not bounded and len(data) > MAX_READ_BYTES:
             raise ValueError('the archive directory is too large')
         return data
 
@@ -464,6 +463,8 @@ def _slh_module() -> Any:
         if not os.path.isfile(path):
             _fail('verifying SLH-DSA signatures needs verifier/rf_slhdsa.py next to rf_verify.py')
         spec = importlib.util.spec_from_file_location('rf_verify_slhdsa', path)
+        if spec is None or spec.loader is None:
+            _fail('verifier/rf_slhdsa.py is not a Python module')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         _SLH_MODULE = module
@@ -1052,7 +1053,8 @@ def _epoch(ed: tuple[Any, str], pq: tuple[Any, str] | None, known: bool = True,
 
 
 def _ids(epoch: dict[str, Any]) -> tuple[Any, Any, Any]:
-    return tuple(epoch[k][1] if epoch[k] else None for k in ('ed', 'pq', 'slh'))
+    ed, pq, slh = (epoch[k][1] if epoch[k] else None for k in ('ed', 'pq', 'slh'))
+    return ed, pq, slh
 
 
 def _link_rotation(keys: dict[str, Any], index: int, epoch: dict[str, Any]) -> dict[str, Any]:
@@ -1252,7 +1254,7 @@ def _check_transition(anchor: Any, index: int, previous: Any) -> None:
         _fail(f'anchor {index} changes to rf.anchor.v6 without a key rotation')
 
 
-def _survey_anchors(anchors: Iterable[dict[str, Any]]) -> tuple[set[int], dict[str, Any] | None]:
+def _survey_anchors(anchors: Iterable[dict[str, Any]]) -> tuple[set[int], tuple[int, dict[str, Any]] | None]:
     """What has to be known of the anchors before the ledger and the anchors are checked: every
     ledger_count they name, and the first key rotation, as (its place, the anchor), if any."""
     counts: set[int] = set()
@@ -1367,6 +1369,8 @@ def _witness_module() -> Any:
         if not os.path.isfile(path):
             _fail('checking a witnessed checkpoint needs verifier/rf_witness.py next to rf_verify.py')
         spec = importlib.util.spec_from_file_location('rf_verify_witness', path)
+        if spec is None or spec.loader is None:
+            _fail('verifier/rf_witness.py is not a Python module')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         _WITNESS_MODULE = module
@@ -1395,13 +1399,13 @@ def _check_checkpoint(note: bytes, anchor_hashes: list[str], log_raw: bytes | No
     if not anchor_hashes:
         _fail('witnessed checkpoint: the bundle has no anchors for it to cover')
     try:
-        return _witness_module().verify_rightsframes_checkpoint(
+        checked: dict[str, Any] = _witness_module().verify_rightsframes_checkpoint(
             note, anchor_hashes, log_public_raw=log_raw,
             witnesses=witnesses, quorum=quorum, now=now, max_age=max_age,
             post_quantum_only=post_quantum_only)
     except ValueError as exc:
         _fail(f'witnessed checkpoint: {exc}')
-    return {}
+    return checked
 
 
 def _utc(timestamp: int) -> str:
@@ -1500,7 +1504,7 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
     if keys:
         quorum = len(counted) if witness_quorum is None else witness_quorum
         max_age = None if witness_max_age_hours is None else int(witness_max_age_hours * 3600)
-        checked = _check_checkpoint(note, hashes, log_raw, keys, quorum, current, max_age, witness_pq_only)
+        checked = _check_checkpoint(note or b'', hashes, log_raw, keys, quorum, current, max_age, witness_pq_only)
         if require_witnessed_head and checked['size'] != len(hashes):
             _fail(f'the witnessed checkpoint covers anchors 1..{checked["size"]} of {len(hashes)} '
                   '(--require-witnessed-head)')
@@ -1625,7 +1629,7 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
             report['checkpoint_unchecked_cosigners'] = checked['untrusted_cosigners']
     if disclosed:
         report['disclosed_entries'] = sorted(disclosed)
-    if keys:
+    if keys and checked:
         report['witness_quorum'] = quorum
         report['witness_cosigners'] = [{'name': item['name'], 'cosigned_at': _utc(item['timestamp']),
                                         'algorithms': item['algorithms'],
@@ -1637,7 +1641,7 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
     return report
 
 
-def _receipt_key(pem: Any, loader: Any, what: str) -> tuple[Any, str]:
+def _receipt_key(pem: Any, loader: Callable[[bytes], tuple[Any, str]], what: str) -> tuple[Any, str]:
     if not isinstance(pem, str) or len(pem) > 65536:
         _fail(f'receipt {what} is malformed')
     try:

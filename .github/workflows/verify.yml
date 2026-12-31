@@ -112,6 +112,24 @@ jobs:
       - name: Lint (correctness rules in ruff.toml)
         run: ruff check --output-format=github .
 
+  types:
+    name: Types (mypy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install hash-locked mypy, and the packages whose types it reads
+        run: >-
+          python -m pip install --disable-pip-version-check --require-hashes
+          -r core/requirements.txt -r .github/scripts/requirements-types.txt
+      - name: Check the types of core, tools and verifier (settings in mypy.ini)
+        run: mypy
+
   pkcs11:
     # Signing keys in a real PKCS#11 token (SoftHSM2): a node moves its Ed25519 key into
     # the token by a signed rotation, the token signs, the independent verifier accepts.

@@ -1,0 +1,6 @@
+# Type checker used by the "Types" job (settings in mypy.ini).
+# requirements-types.txt is generated from this file:
+#
+#   uv pip compile .github/scripts/requirements-types.in --universal --generate-hashes \
+#     --python-version 3.12 -o .github/scripts/requirements-types.txt
+mypy==2.5.0

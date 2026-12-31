@@ -65,7 +65,7 @@ def main(argv: list[str]) -> int:
             return rf_backup.status(settings, rest, tell)
         if command == 'drill':
             return rf_backup.drill(settings, Path(rest[0]), rest[1:], tell)
-        return rf_backup.restore(settings, rest[0], Path(rest[1]), tell, *rest[2:], ask=_ask)
+        return rf_backup.restore(settings, rest[0], Path(rest[1]), tell, rest[2] if rest[2:] else '', ask=_ask)
     except rf_backup.Unreachable as exc:
         tell('warn', 'target', f'not reachable: {exc}')
         return 2

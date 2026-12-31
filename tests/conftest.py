@@ -11,7 +11,9 @@ from __future__ import annotations
 import os
 import shutil
 import signal
+import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -96,3 +98,13 @@ def _signature_suite(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
         monkeypatch.setenv(SUITE_VARIABLE, 'v5')
     else:
         monkeypatch.delenv(SUITE_VARIABLE, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_check_outlives_its_test(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The API checks the ledger in a thread of its own. If a test ended before it, the thread would
+    go on in the paths of the next one, and make half of a key there."""
+    yield  # over before monkeypatch puts the paths back
+    if (api := sys.modules.get('core.rf_api_v1')) is not None:
+        with api.CHECKER._changed:
+            assert api.CHECKER._changed.wait_for(lambda: api.CHECKER._running is None, timeout=60)

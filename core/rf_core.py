@@ -15,6 +15,7 @@ import sqlite3
 import stat
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -629,13 +630,28 @@ def once_per_database(what: str, prepare: Callable[[], None]) -> None:
             _PREPARED[key] = now
 
 
+def _to_wal(conn: sqlite3.Connection, patience: float = 5.0) -> None:
+    """Turn the write-ahead log on, which stays with the file. Of several that open a new ledger at
+    the same moment one does it, and SQLite refuses the others at once: it waits for a lock, as
+    `timeout` asks, everywhere but here."""
+    deadline = time.monotonic() + patience
+    while True:
+        try:
+            conn.execute('PRAGMA journal_mode=WAL')
+            return
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY or time.monotonic() > deadline:
+                raise
+            time.sleep(0.01)
+
+
 def init_db() -> None:
     _secure_directory()
     if (DATA_DIR / _durable.UNFINISHED).exists():
         raise RuntimeError(f'a restore into {DATA_DIR} broke off: run it again. No node starts on a part of one')
     conn = sqlite3.connect(DB_PATH)
     try:
-        conn.execute('PRAGMA journal_mode=WAL')
+        _to_wal(conn)
         conn.execute('PRAGMA synchronous=FULL')
         conn.execute('PRAGMA foreign_keys=ON')
         conn.execute('PRAGMA busy_timeout=5000')
@@ -1200,9 +1216,8 @@ def _record_digest(record: dict[str, Any]) -> str | None:
         ids.append(record.get('slh_key_id'))
     elif 'slh_key_id' in record:
         return None
-    if not all(isinstance(i, str) for i in ids):
-        return None
-    return _rotation.next_key_digest(*ids)
+    names = [i for i in ids if isinstance(i, str)]
+    return _rotation.next_key_digest(*names) if len(names) == len(ids) else None
 
 
 def _read_next_key() -> dict[str, Any] | None:
@@ -1321,7 +1336,7 @@ def _append_anchor(private: Any, key_id: str, anchors: Sequence[dict[str, Any]],
                            'effective_at': _rotation.format_time(effective + wait)}
         commitment = new_digest
 
-    core = {
+    core: dict[str, Any] = {
         'schema': ANCHOR_SCHEMA_V2,
         'seq': sequence,
         'created_at': created_at,
@@ -1482,7 +1497,7 @@ def _survey_anchors(anchors: Iterable[dict[str, Any]]) -> _AnchorSurvey:
     for index, anchor in enumerate(anchors, 1):
         if type(anchor.get('ledger_count')) is int:
             sizes.add(anchor['ledger_count'])
-        schema = anchor.get('schema')
+        schema: Any = anchor.get('schema')
         if first_hybrid is None and schema in HYBRID_SCHEMAS:
             first_hybrid = index
         if first_v6 is None and schema == ANCHOR_SCHEMA_V6:
@@ -1624,7 +1639,7 @@ def _verify_anchor_records(anchors: Sequence[dict[str, Any]], current_key_id: st
             return False, f'anchor time regressed at {index}'
 
         legacy = 'key_id' not in anchor
-        schema = anchor.get('schema')
+        schema: Any = anchor.get('schema')
         hybrid = schema in HYBRID_SCHEMAS
         merkle = schema in MERKLE_SCHEMAS
         v6 = schema == ANCHOR_SCHEMA_V6
@@ -1679,7 +1694,7 @@ def _verify_anchor_records(anchors: Sequence[dict[str, Any]], current_key_id: st
             return False, f'anchor signature invalid at {index}'
 
         if hybrid:
-            if anchor.get('pq_key_id') != pq_key_id or pq_key_id not in period_keys:
+            if anchor.get('pq_key_id') != pq_key_id or pq_key_id is None or pq_key_id not in period_keys:
                 return False, f'post-quantum key identity mismatch at anchor {index}'
             try:
                 pq_signature = _b64_canonical(anchor['pq_signature'])
@@ -1690,7 +1705,7 @@ def _verify_anchor_records(anchors: Sequence[dict[str, Any]], current_key_id: st
             seen_pq = True
             seen_merkle = seen_merkle or merkle
         if v6:
-            if anchor.get('slh_key_id') != slh_key_id or slh_key_id not in period_keys:
+            if anchor.get('slh_key_id') != slh_key_id or slh_key_id is None or slh_key_id not in period_keys:
                 return False, f'SLH-DSA key identity mismatch at anchor {index}'
             try:
                 _verify_slh(period_keys[slh_key_id], _b64_canonical(anchor['slh_signature']),
@@ -1792,7 +1807,9 @@ def _used_key_ids(anchors: Iterable[dict[str, Any]]) -> set[str]:
     """Every key id the ledger has used, and the node's own; a kit may reuse none of them."""
     used: set[str] = set()
     for anchor in anchors:
-        rotation = anchor.get('rotation') if isinstance(anchor.get('rotation'), dict) else {}
+        rotation = anchor.get('rotation')
+        if not isinstance(rotation, dict):
+            rotation = {}
         for value in (anchor.get('key_id'), anchor.get('pq_key_id'), anchor.get('slh_key_id'),
                       rotation.get('prev_key_id'), rotation.get('prev_pq_key_id'),
                       rotation.get('prev_slh_key_id')):

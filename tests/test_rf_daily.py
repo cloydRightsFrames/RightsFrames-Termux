@@ -12,6 +12,7 @@ import contextlib
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -457,6 +458,52 @@ def test_a_night_the_phone_slept_through_is_made_up_once(phone):
     assert phone.run('catch-up').out == '' and phone.pin_seqs() == [1, 2, 3]
 
 
+def switched_on(phone, hours_ago: float) -> str:
+    """Let the phone's clock say that it was switched on then."""
+    then = stamp(hours_ago)
+    phone.stub('python3', f"""case "$1 $2" in
+  -c*CLOCK_BOOTTIME*) if [[ {then} > $3 ]]; then echo {then}; fi ;;
+  *) exec {sys.executable} "$@" ;;
+esac
+""")
+    return then
+
+
+def test_a_restart_of_the_phone_is_named_as_the_reason(phone):
+    # As a phone did it on 2026-12-30: it restarted an hour before the run, and nobody opened Termux.
+    assert phone.run().returncode == 0
+    phone.last_run(hours_ago=40)
+    ended, restarted = phone.status()['finished_at'], switched_on(phone, 30)
+    assert f'the phone was restarted at {restarted}, after the last run' in phone.run('status').out
+    proc = phone.run('catch-up')
+    assert proc.returncode == 0, proc.out
+    why = f'the last run ended at {ended}, and the phone was restarted at {restarted}: making up for it now'
+    assert why in proc.out and f' CATCH-UP {why}\n' in phone.log()
+    assert 'was restarted' not in phone.run('status').out, 'there was a run since'
+
+    # A phone that slept, and one whose clock says nothing.
+    phone.last_run(hours_ago=29)
+    assert 'was restarted' not in phone.run('status').out
+    proc = phone.run('catch-up')
+    assert proc.returncode == 0 and 'making up for it now' in proc.out and 'was restarted' not in proc.out
+    phone.stub('python3', f'case "$2" in *CLOCK_BOOTTIME*) exit 1 ;; *) exec {sys.executable} "$@" ;; esac\n')
+    phone.last_run(hours_ago=40)
+    assert phone.run('status').returncode == 0
+    proc = phone.run('catch-up')
+    assert proc.returncode == 0 and 'making up for it now' in proc.out and 'was restarted' not in proc.out
+
+
+def test_the_phones_clock_says_when_it_was_switched_on():
+    program = re.search(r"readonly PY_RESTARTED='\n(.*?)'\n", SCRIPT.read_text(encoding='utf-8'), re.S)[1]
+    def ask(ended: str) -> str:
+        return subprocess.run([sys.executable, '-c', program, ended], capture_output=True, text=True, check=True).stdout.strip()
+
+    on = dt.datetime.strptime(ask('2000-01-01T00:00:00Z'), '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=dt.timezone.utc)
+    measured = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+    assert abs(on.timestamp() - measured) < 5
+    assert ask('2999-01-01T00:00:00Z') == ''
+
+
 @pytest.mark.parametrize('hours, last, due', [
     (23.9, {}, False),   # tonight's own run is still to come
     (24.2, {}, True),
@@ -710,6 +757,141 @@ def test_install_replaces_only_its_own_lines_never_another_tools_rf_daily(phone)
     # status reads this script's line even though the other tool's job comes first.
     proc = phone.run('status')
     assert '17 3 * * * (cron)' in proc.out and '7 8 * * *' not in proc.out
+
+
+# --------------------------------------------------------- Android's own alarm ---
+
+ALARM = ['--job-id', '317', '--period-ms', '3600000', '--network', 'any',
+         '--battery-not-low', 'false', '--persisted', 'true']
+
+
+def android(phone, answer: str = 'Scheduling Job 317: script - response 1') -> Path:
+    """Termux:API's job scheduler: it writes down what it was asked, and answers as the app does."""
+    asked = phone.tmp / 'android.log'
+    phone.stub('termux-job-scheduler', f'printf "%s\\n" "$*" >> {asked}\necho "{answer}"\n')
+    return asked
+
+
+def termux_services(phone) -> Path:
+    """Termux's services, which take crond with them when Android stops Termux."""
+    running = phone.tmp / 'crond-runs'
+    phone.stub('pgrep', f'[ -e {running} ] && echo {os.getpid()}\n')
+    profile = phone.prefix / 'etc' / 'profile.d' / 'start-services.sh'
+    profile.parent.mkdir(parents=True)
+    profile.write_text(f'export SVDIR=$PREFIX/var/service\ntouch {running}\n')
+    return running
+
+
+def ring(phone, **env: str) -> subprocess.CompletedProcess:
+    """Android runs the script as it is, in an environment of its own."""
+    kept = {name: phone.env[name] for name in phone.env
+            if name.startswith(('GIT_', 'RF_', 'no_proxy', 'NO_PROXY'))}
+    return subprocess.run([str(phone.daily / 'wake')], cwd='/', text=True, capture_output=True, timeout=600,
+                          env={**kept, 'PATH': phone.env['PATH'], **env})
+
+
+def test_android_itself_wakes_the_daily_run(phone):
+    asked, crond = android(phone), termux_services(phone)
+    crond.touch()
+    proc = phone.run('--install')
+    assert proc.returncode == 0, proc.out
+    assert 'last rang: not yet' in proc.out
+    (line,) = asked.read_text().splitlines()
+    words = line.split()
+    wake = phone.daily / 'wake'
+    assert words[words.index('--script') + 1] == str(wake) and wake.stat().st_mode & 0o777 == 0o700
+    del words[words.index('--script'):words.index('--script') + 2]
+    assert words == ALARM
+
+    # Android stopped Termux at night: no crond, and nobody has opened Termux since.
+    assert phone.run().returncode == 0
+    phone.last_run(hours_ago=27)
+    asked.write_text('')
+    crond.unlink()
+    phone.wake_log.unlink()
+    published = phone.tip()
+    proc = ring(phone)
+    assert (proc.returncode, proc.stdout + proc.stderr) == (0, ''), 'what it says is in cron.out'
+    assert crond.exists(), "Termux's services run again"
+    assert phone.status()['result'] == 'ok' and phone.tip() != published
+    assert phone.wake_locks() >= 1, 'without the lock, Termux would end with the script'
+    anchored = phone.status()['anchor_seq']
+    assert anchored == 3
+
+    # It rings every hour, and the day is done.
+    out = (phone.daily / 'cron.out').read_text()
+    proc = ring(phone)
+    assert proc.returncode == 0 and phone.status()['anchor_seq'] == anchored
+    assert (phone.daily / 'cron.out').read_text() == out, 'not a line every hour'
+    assert re.search(r'alarm +Android.s own, .*last rang: \d{4}-', phone.run('status').out)
+
+    # Each day's run sets the alarm anew, since Android forgets it with a forced stop.
+    before = len(asked.read_text().splitlines())
+    assert phone.run().returncode == 0
+    assert len(asked.read_text().splitlines()) == before + 1
+    assert phone.run('anchor').returncode == 0 and phone.run('catch-up').returncode == 0
+    assert len(asked.read_text().splitlines()) == before + 1
+
+
+def test_a_phone_that_was_set_up_before_the_alarm_gets_it_with_the_next_run(phone):
+    termux_services(phone)
+    assert phone.run('--install').returncode == 0
+    assert not (phone.daily / 'wake').exists()
+    assert 'nothing runs until you open it' in phone.run('status').out
+    asked = android(phone)
+    assert "Android's own is not set" in phone.run('status').out
+    assert phone.run().returncode == 0
+    assert (phone.daily / 'wake').exists() and len(asked.read_text().splitlines()) == 1
+    # Without a timer of your own, a run by hand sets none.
+    (phone.daily / 'wake').unlink()
+    phone.crontab.unlink()
+    assert phone.run().returncode == 0
+    assert not (phone.daily / 'wake').exists() and len(asked.read_text().splitlines()) == 1
+
+
+def test_the_alarm_is_your_choice_and_stays_it(phone):
+    asked = android(phone)
+    termux_services(phone)
+    assert phone.run('--install').returncode == 0
+    proc = phone.run('--install', RF_DAILY_ALARM='off')
+    assert proc.returncode == 0 and 'as you chose' in proc.out, proc.out
+    assert asked.read_text().splitlines()[-1] == '--cancel --job-id 317'
+    assert not (phone.daily / 'wake').exists()
+    cancelled = asked.read_text()
+    assert 'as you chose' in phone.run('--install').out
+    assert phone.run().returncode == 0
+    assert asked.read_text() == cancelled, 'neither an update nor the daily run asks for it again'
+    assert phone.run('--install', RF_DAILY_ALARM='on').returncode == 0
+    assert (phone.daily / 'wake').exists() and '--script' in asked.read_text().splitlines()[-1]
+
+
+def test_an_alarm_that_cannot_be_set_is_named_and_stops_nothing(phone):
+    termux_services(phone)
+    android(phone, 'Scheduling Job 317: script - response 0')
+    proc = phone.run('--install')
+    assert proc.returncode == 0 and "did not set Android's own" in proc.out
+    assert not (phone.daily / 'wake').exists() and "Android's own is not set" in phone.run('status').out
+    proc = phone.run()
+    assert proc.returncode == 0 and "did not set Android's alarm" in proc.out
+    assert phone.status()['result'] == 'ok'
+
+
+def test_an_alarm_that_never_rings_is_named(phone):
+    android(phone)
+    termux_services(phone).touch()
+    assert phone.run('--install').returncode == 0
+    assert phone.run().returncode == 0
+    counted = phone.daily / 'unrung'
+    for n in (1, 2):
+        assert phone.run('catch-up').returncode == 0
+        assert counted.read_text() == f'{n}\n'
+    counted.write_text('98\n')
+    assert phone.run('catch-up').returncode == 0
+    assert 'has not rung' not in phone.run('status').out
+    assert phone.run('catch-up').returncode == 0
+    assert 'has not rung for two days (last: not yet)' in phone.run('status').out
+    assert ring(phone).returncode == 0
+    assert not counted.exists() and 'has not rung' not in phone.run('status').out
 
 
 def test_status_reports_the_last_run_and_schedule(phone):

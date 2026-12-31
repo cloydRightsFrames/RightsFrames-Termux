@@ -125,6 +125,7 @@ def test_wrong_passphrase_role_swap_and_bit_flips_fail_closed():
     (lambda d: d['header']['kdf'].__setitem__('n', (1 << 17) + 1), 'power of two'),
     (lambda d: d['header']['kdf'].__setitem__('r', True), 'out of range'),
     (lambda d: d['header']['kdf'].__setitem__('name', 'pbkdf2'), 'unsupported KDF'),
+    (lambda d: d['header']['kdf'].__setitem__('name', ['scrypt']), 'unsupported KDF'),
     (lambda d: d['header']['kdf'].__setitem__('extra', 1), 'unexpected fields'),
     (lambda d: d['header']['kdf'].__setitem__('salt', base64.b64encode(b'x').decode()), 'too short'),
     (lambda d: d['header']['kdf'].__setitem__('salt', '***'), 'not base64'),
