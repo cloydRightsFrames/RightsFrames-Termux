@@ -3,7 +3,7 @@
 # The API imports both `core.*` and top-level modules from core/, the
 # evidence-export endpoint loads tools/rf_export_evidence.py, and SLH-DSA comes
 # from verifier/rf_slhdsa.py, so the image keeps the repository layout under /app.
-FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
