@@ -51,10 +51,9 @@ def main(argv: list[str] | None = None) -> int:
     from core import rf_core
 
     if args.check:
-        for _ in range(20):  # another process may be adding an anchor at this moment
-            torn = rf_core.anchor_append_broke_off()
-            if not torn:
-                break
+        tries = 20  # another process may be adding an anchor at this moment
+        while (torn := rf_core.anchor_append_broke_off()) and tries > 1:
+            tries -= 1
             time.sleep(0.1)
         print(json.dumps({'torn': torn}, sort_keys=True))
         return 2 if torn else 0

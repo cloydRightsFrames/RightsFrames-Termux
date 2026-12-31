@@ -44,6 +44,7 @@ GitHub often has no Mac to give, and would then count a run of `macos.yml` as fa
 stops itself before that, which leaves it as "cancelled", and `mac-again.yml` asks for one again,
 23 times at most. A test that fails on a Mac fails the run.
 
-Dependabot proposes new versions seven days after their release: for the node's packages and the
-container images every day, for the tools of the checks, the actions, rclone in the operator's
-image and the programs in `tests/outside/` on Mondays.
+Dependabot proposes new versions on Mondays, once they are seven days old, in one request for each
+group: the Python packages of the node and of the buyer's check, the tools of the checks, the
+container images, the actions, rclone in the operator's image, the programs in `tests/outside/`.
+For a package with a known flaw it opens a request at once.

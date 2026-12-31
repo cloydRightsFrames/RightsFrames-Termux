@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import subprocess
+from typing import NoReturn
 
 REPO = 'cloydRightsFrames/RightsFrames-Termux'
 RULESET_ID = 24306410
@@ -8,7 +9,7 @@ RULESET_NAME = 'RightsFrames Source L4 Two-Party Review'
 BRANCH_REF = 'refs/heads/main'
 REQUIRED_APPROVERS = 2
 
-def fail(msg):
+def fail(msg: str) -> NoReturn:
     print('SOURCE_L4_POLICY=FAIL')
     print(f'REASON={msg}')
     raise SystemExit(1)

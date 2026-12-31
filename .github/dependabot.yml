@@ -4,23 +4,32 @@ version: 2
 # freshly published malicious version is unlikely to reach a lock file.
 # With `include: scope` Dependabot writes "<prefix>(deps): ...".
 updates:
-- package-ecosystem: pip
+# The locks are made by uv for every system (CONTRIBUTING.md). `uv` updates them so; `pip` would
+# leave out what only Windows or only some Pythons need. One request a week for all of them: the
+# buyer's lock in tools/ has to keep the versions of core/requirements.txt.
+- package-ecosystem: uv
   cooldown:
     default-days: 7
-  directory: /core
+  directories:
+  - /core
+  - /tools
   schedule:
-    interval: daily
+    interval: weekly
+    day: monday
     time: '03:15'
     timezone: UTC
-  open-pull-requests-limit: 10
+  groups:
+    python:
+      patterns:
+      - '*'
+  open-pull-requests-limit: 3
   labels:
   - dependencies
   - python
   commit-message:
     prefix: chore
     include: scope
-  rebase-strategy: auto
-- package-ecosystem: pip
+- package-ecosystem: uv
   cooldown:
     default-days: 7
   directory: /.github/scripts
@@ -44,7 +53,8 @@ updates:
     default-days: 7
   directory: /core
   schedule:
-    interval: daily
+    interval: weekly
+    day: monday
     time: '03:30'
     timezone: UTC
   open-pull-requests-limit: 5

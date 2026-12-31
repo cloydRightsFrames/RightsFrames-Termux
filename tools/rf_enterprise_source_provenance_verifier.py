@@ -245,6 +245,7 @@ try:
 except Exception as e:
     check('SOURCE_L4_RULESET_AUTHENTICATED', False, {'error': str(e)})
 
+current_pr = None
 try:
     prs = gh_api(
         f'repos/{REPO}/pulls?state=open&base={BASE}&per_page=100'

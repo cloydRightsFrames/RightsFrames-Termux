@@ -199,6 +199,8 @@ except Exception as exc:
         str(exc)
     )
 
+distinct_approvers: set[str] = set()
+final_revision_approvals: set[str] = set()
 try:
     pr = gh_json(
         f'repos/{REPO}/pulls/{PR}'
@@ -274,7 +276,7 @@ try:
     }
 
     final_revision_approvals = {
-        item.get('login')
+        str(item['login'])
         for item in approvals
         if item.get('commit_id') == pr_head and item.get('login')
     }

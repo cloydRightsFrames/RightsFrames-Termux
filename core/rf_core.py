@@ -2230,7 +2230,7 @@ def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
             raise ValueError('a rotation commits to the keys after it: give a new kit directory')
         if _kit_directory(new_kit_dir).resolve() == kit['path'].resolve():
             raise ValueError('the new kit directory must differ from the kit being installed')
-        current_slh = None
+        current_ed = current_pq = current_slh = None
         if not recovery:
             current_ed = _current_signer('ed25519', PRIVATE_KEY_PATH, PUBLIC_KEY_PATH)
             current_pq = _current_signer(current_suite.pq.role, *role_key_paths(current_suite.pq.role))
@@ -2280,7 +2280,7 @@ def rotate_keys(kit_dir: str | Path, new_kit_dir: str | Path | None = None,
                       'pq_signature': _b64(new_pq.sign(signed, PQ_CONTEXTS[suite.schema]))}
             if new_slh is not None:
                 anchor['slh_signature'] = _b64(new_slh.sign(signed, SLH_CONTEXT))
-            if not recovery:
+            if current_ed is not None and current_pq is not None:  # not a recovery
                 anchor['rotation_signature'] = _b64(current_ed.sign(_rotation.ROTATION_ED25519_PREFIX + signed))
                 anchor['rotation_pq_signature'] = _b64(current_pq.sign(signed, _rotation.ROTATION_CONTEXT))
                 if current_slh is not None:

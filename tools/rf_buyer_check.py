@@ -889,9 +889,8 @@ def check_fresh(verified: dict[tuple[int, int], dict[str, Any]], stamped: dict[i
         return
     newest = max(signed)
     record.update({'newest_anchor': newest, 'newest_anchor_signed_at': _utc_text(signed[newest])})
-    confirmed = [seq for seq in stamped if seq in signed]
-    if confirmed:
-        last = max(confirmed)
+    last = max((seq for seq in stamped if seq in signed), default=None)
+    if last is not None:
         record.update({'newest_stamped_anchor': last, 'newest_stamped_at': _utc_text(stamped[last]['time'])})
     if max_age is None:
         return
@@ -908,7 +907,7 @@ def check_fresh(verified: dict[tuple[int, int], dict[str, Any]], stamped: dict[i
                         f'future ({_utc_text(signed[newest])}): the node\'s clock or this computer\'s '
                         'is wrong')
     summary = f'the newest signed anchor (#{newest}) is {_duration(max(age, dt.timedelta(0)))} old'
-    if confirmed:
+    if last is not None:
         stamp_age = now - stamped[last]['time']
         if stamp_age > limit:
             problems.append(f'no new anchor was time-stamped by an independent authority in the last '
@@ -923,7 +922,7 @@ def check_fresh(verified: dict[tuple[int, int], dict[str, Any]], stamped: dict[i
         report.add('fresh', 'fail', problems[0], problems[1:] + warnings)
     else:
         report.add('fresh', 'warn' if warnings else 'pass',
-                   f'{summary}; {"both" if confirmed else "that is"} within {max_age:g} hours', warnings)
+                   f'{summary}; {"that is" if last is None else "both"} within {max_age:g} hours', warnings)
 
 
 def _leaves(data: bytes, first: int) -> list[str]:
@@ -1182,7 +1181,7 @@ def check_posture(pins: list[dict[str, Any]], verified: dict[tuple[int, int], di
                          'short': f'witness cosignatures ({" + ".join(by_witnesses)})',
                          'algorithms': ', '.join({'ML-DSA-44': 'ML-DSA-44 (C2SP signed note, subtree/v1)',
                                                   'Ed25519': 'Ed25519 (C2SP signed note, cosignature/v1)'}[a]
-                                                 for a in algorithms),
+                                                 for a in by_witnesses),
                          'quantum_safe': True,
                          'note': f'{record["witness_pq_cosigners"]} of the witnesses you named cosigned with '
                                  'ML-DSA-44, enough for the quorum: showing someone a different history '
