@@ -6,9 +6,9 @@ deploy/kubernetes.yml: starts the node, lets a program in, writes to it, has it 
 publish, checks the record from outside with the buyer check and the independent verifier, and
 erases a private part. Then somebody breaks into the server, tries to get at what the operator
 signs with and works on, and rewrites the ledger. Then the data are lost: no new record may begin in
-their place, the node comes back from its backup, and goes on. What it publishes and saves goes over
-the network to programs of others: git's own server behind TLS and a token, and versitygw, an S3
-server.
+their place, the node comes back from its backup, changes to the keys that were kept away from the
+server, and goes on. What it publishes and saves goes over the network to programs of others: git's
+own server behind TLS and a token, and versitygw, an S3 server.
 
 It needs Linux, docker compose, git and tools/requirements-buyer-check.txt; for kubernetes also a
 cluster that kubectl speaks to and that has both images. RF_API_IMAGE and RF_OPERATOR_IMAGE name
@@ -92,18 +92,30 @@ def run(*args: object, code: int | None = 0, **kwargs: Any) -> str:
 class Compose:
     """deploy/compose.yml, on this machine."""
 
+    kits = '/places'  # where the operator puts a kit with the next keys
+
     def __init__(self, work: Path, secrets: Path, settings: dict[str, str]) -> None:
-        self.settings, self.file, self.base = settings, work / 'settings', 'http://127.0.0.1:8000'
+        self.settings, self.file, self.base, self.work = settings, work / 'settings', 'http://127.0.0.1:8000', work
         os.environ.update({'COMPOSE_PROJECT_NAME': 'rfserver', 'RF_SETTINGS': str(self.file), 'RF_SECRETS': str(secrets),
                            'RF_PLACES': str(work / 'places')})
-        (work / 'places').mkdir()
+        for name in ('places', 'safe'):
+            (work / name).mkdir()
         self.write()
         if 'RF_OPERATOR_IMAGE' not in os.environ:
             self.compose('build')
             say('built both images')
+        self.as_root('chown', '--recursive', '10001:10001', f'/work/{secrets.name}', '/work/places')
+
+    def as_root(self, *command: str) -> None:
+        """What an administrator does with files of user 10001, also where this script is not root."""
         image = os.environ.get('RF_OPERATOR_IMAGE', 'rightsframes-operator')
-        run('docker', 'run', '--rm', '--user', '0', '--volume', f'{secrets}:/secrets', '--entrypoint', 'chown', image,
-            '--recursive', '10001:10001', '/secrets')
+        run('docker', 'run', '--rm', '--user', '0', '--volume', f'{self.work}:/work', '--entrypoint', command[0], image, *command[1:])
+
+    def take_away(self, kit: str) -> None:
+        self.as_root('mv', f'/work/places/{kit}', '/work/safe/')
+
+    def bring(self, kit: str) -> None:
+        self.as_root('mv', f'/work/safe/{kit}', '/work/places/')
 
     def write(self) -> None:
         self.file.write_text(''.join(f'{name}={value}\n' for name, value in self.settings.items()))
@@ -136,8 +148,11 @@ class Compose:
 class Kubernetes:
     """deploy/kubernetes.yml, in a cluster of this machine, under the strictest of its own rules for pods."""
 
-    def __init__(self, _work: Path, secrets: Path, settings: dict[str, str]) -> None:
-        self.settings = settings
+    kits = '/tmp'  # nosec B108 - of the operator's container alone
+
+    def __init__(self, work: Path, secrets: Path, settings: dict[str, str]) -> None:
+        self.settings, self.safe = settings, work / 'safe'
+        self.safe.mkdir()
         node = self.kubectl('get', 'nodes', '--output', 'jsonpath={.items[0].status.addresses[?(@.type=="InternalIP")].address}')
         self.base = f'http://{node}:30800'
         settings['RF_ALLOWED_HOSTS'] = f'localhost,{node}'
@@ -164,6 +179,13 @@ class Kubernetes:
 
     def kubectl(self, *args: object, code: int | None = 0, **kwargs: Any) -> str:
         return run('kubectl', '--namespace=rightsframes', *args, code=code, **kwargs)
+
+    def take_away(self, kit: str) -> None:
+        self.kubectl('cp', '--container=operator', f'rightsframes-0:/tmp/{kit}', self.safe / kit)
+        self.inside('operator', 'rm', '--recursive', f'/tmp/{kit}')
+
+    def bring(self, kit: str) -> None:
+        self.kubectl('cp', '--container=operator', self.safe / kit, f'rightsframes-0:/tmp/{kit}')
 
     def apply(self) -> None:
         config = json.dumps({'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'rightsframes'}, 'data': self.settings})
@@ -243,12 +265,13 @@ def hardened(node: Compose | Kubernetes, service: str) -> None:
     node.inside(service, 'python', '-c', 'import pip', code=1)
 
 
-def outside(work: Path, repository: Path, since: str = '') -> tuple[str, dict[str, Any]]:
+def outside(work: Path, repository: Path, since: str = '', says: str = '') -> tuple[str, dict[str, Any]]:
     """Clone what is published and check it as a stranger would: the commit that was checked, and the newest pin."""
     clone = work / f'clone-{time.monotonic_ns()}'
     run('git', 'clone', '--quiet', '--branch', BRANCH, repository, clone)
     said = run(sys.executable, ROOT / 'tools' / 'rf_buyer_check.py', '--repo', clone, '--branch', BRANCH, '--skip-github',
                '--skip-demo', '--out-dir', work / 'report', *(['--since', since] if since else []))
+    assert says in said, said
     say(re.search(r'^VERIFIED: .*', said, re.M)[0])  # type: ignore[index]
     pin = json.loads((clone / 'node-pins.jsonl').read_text(encoding='utf-8').splitlines()[-1])
     return run('git', '-C', clone, 'rev-parse', 'HEAD').strip(), pin
@@ -269,7 +292,11 @@ def story(node: Compose | Kubernetes, work: Path, repository: Path) -> None:
     node.inside('api', 'python', '-c', 'import os, sys; sys.exit(os.path.exists("/secrets"))')
     say('it took 5001 entries; the API signs nothing, sees no secret, and both containers are hardened')
 
+    keys = ('python', 'tools/rf_rotate_keys.py')
+    node.inside('operator', *keys, 'prepare', '--kit', f'{node.kits}/rf-kit-1')
     node.inside('operator', *OPERATE, 'anchor')
+    assert 'it holds the next keys, committed at' in node.inside('operator', *keys, 'check-kit', '--kit', f'{node.kits}/rf-kit-1')
+    node.take_away('rf-kit-1')
     api.write(1000)
     node.inside('operator', *OPERATE, 'anchor')
     node.inside('operator', *OPERATE, 'status')
@@ -307,10 +334,15 @@ def story(node: Compose | Kubernetes, work: Path, repository: Path) -> None:
     assert (api('GET', f'/v1/entries/{last}'), api('GET', '/v1/entries/100')) == (entry, early)
     assert api('GET', '/v1/ledger/verify')['ok']
     say('the node is back from its backup: the same entries, the same token, and the record verifies')
+
+    # The keys it had were within reach of whoever broke in, if only sealed. These never were.
+    node.bring('rf-kit-1')
+    node.inside('operator', *keys, 'rotate', '--recovery', '--kit', f'{node.kits}/rf-kit-1', '--new-kit', f'{node.kits}/rf-kit-2')
     api.write(10)
     node.inside('operator', *OPERATE, 'anchor')
     node.inside('operator', *OPERATE, 'status')
-    assert outside(work, repository, since=tip)[1]['seq'] > pin['seq']
+    assert outside(work, repository, since=tip, says='signing keys rotated at anchor(s)')[1]['seq'] > pin['seq']
+    say('it signs with keys that were never on the server, and the record goes on')
 
 
 def main() -> int:
