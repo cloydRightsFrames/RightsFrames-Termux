@@ -166,7 +166,7 @@ def test_the_review_scope_counts_the_lines_it_asks_to_review():
     text = (ROOT / 'docs' / 'INDEPENDENT-REVIEW-SCOPE.md').read_text(encoding='utf-8')
     rows = re.findall(r'^\| [^|]+ \| ((?:`[^`|]+`(?:, )?)+) \| ~([\d,]+) \|', text, re.M)
     total = re.search(r'^About ([\d,]+) lines, pinned to one commit', text, re.M)
-    assert len(rows) == 23 and total, 'reworded: change this test with the document'
+    assert len(rows) == 25 and total, 'reworded: change this test with the document'
     counted = 0
     for paths, stated in rows:
         actual = sum(_lines(path) for path in re.findall(r'`([^`]+)`', paths))

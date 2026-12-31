@@ -23,7 +23,9 @@ Contact: ______________________  Email: ______________________
 4. **What the Customer does.** It names a contact, gives the access Annex A lists, and
    decides what is recorded. It makes sure that it may record it. Personal, health or
    payment data stays out of the entries unless Annex A says otherwise: an entry cannot be
-   changed or deleted later without that showing. A hash or a reference usually does the job.
+   changed or deleted later without that showing. A hash or a reference usually does the job;
+   what may have to be deleted one day goes into the private part of an entry, which can be
+   erased (`docs/PERSONAL-DATA.md`).
 5. **Status of the product.** RightsFrames is an early-stage product. No independent party
    has audited it and it holds no certification. It records actions and does not block them.
    Its evidence shows that a record was not changed after it was anchored, not that the

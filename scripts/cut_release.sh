@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Publishes a release from start to finish: bash scripts/cut_release.sh v0.8.0
+# Publishes a release from start to finish: bash scripts/cut_release.sh v0.9.0
 #
 # 1. The checks. It stops, with nothing tagged, unless no tracked file is edited, main is checked
-#    out and equal to origin/main, docs/releases/v0.8.0.md and a "## v0.8.0" in CHANGELOG.md are
-#    there, core/rf_version.py says 0.8.0, and every GitHub check on the commit has finished without
+#    out and equal to origin/main, docs/releases/v0.9.0.md and a "## v0.9.0" in CHANGELOG.md are
+#    there, core/rf_version.py says 0.9.0, and every GitHub check on the commit has finished without
 #    failing; it waits for those that have not finished. Two exceptions, which it names: the tests on
 #    a Mac, when GitHub was asked for one in vain (macos.yml goes on asking), and a job that GitHub
 #    stopped at its time limit, which gets one more try.
 # 2. The tag, annotated, on that commit, and signed when git has a signing key configured
 #    (user.signingkey); if signing then fails, nothing is tagged. It is all this script pushes.
 #    It starts .github/workflows/provenance-gate.yml, which builds, reproduces, attests and
-#    publishes the release, with docs/releases/v0.8.0.md as its text.
+#    publishes the release, with docs/releases/v0.9.0.md as its text.
 # 3. The release: it waits until it is there, and checks it as a buyer does
 #    (tools/verify_release_external.sh).
 #

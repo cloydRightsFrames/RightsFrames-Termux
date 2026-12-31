@@ -28,9 +28,9 @@ flowchart LR
   (`witnessed`). A bundle that is only self-consistent (`internal_only`) proves
   nothing about history: anyone with the data directory can produce one.
 - **Different histories shown to different parties (split view).** A witness never
-  cosigns two diverging histories of one log, so everyone relying on the same
-  witnesses sees the same history. Without witnesses, pin holders find it only by
-  comparing pins.
+  cosigns two diverging histories of one log, so everyone who relies on the same
+  witnesses, and asks for [more than half](WITNESSING.md#limits) of them, sees the same
+  history. Without witnesses, pin holders find it only by comparing pins.
 - **A forged anchor from breaking one signature algorithm**, a quantum computer
   included: hybrid anchors carry Ed25519 with ML-DSA-65 (suite v5), or Ed25519,
   ML-DSA-87 and SLH-DSA (suite v6), and every signature must verify. A move back to
@@ -39,6 +39,24 @@ flowchart LR
 - **Hostile input to the verifier.** It fails closed; the fuzz targets in `fuzz/`
   and the tests check that malformed evidence ends in a verification failure, not a
   crash.
+
+## If somebody takes over the server
+
+The [server edition](OPERATIONS.md) runs two programs in containers of their own: the API, which can be reached, and
+the operator, which signs, publishes and backs up, and only calls out. They share one data directory, of which the API
+can write the folder with the database alone.
+
+| Taken over | They can | They cannot |
+|---|---|---|
+| The API | read every entry, the private parts and the sealed keys; add entries, and change or remove those that no anchor covers yet; destroy the ledger; make principals; have the API and its metrics lie | sign, publish, reach the backups, open the keys, change what is signed without the operator refusing to sign and saying so |
+| The operator, or the machine | all of that; sign with the keys in use, publish and back up with its logins | change what is published where the git server refuses it; rotate to keys of their own, if the next-key kit was never on the server; take back pins, time-stamps and cosignatures that others hold |
+
+What an anchor does not cover yet is the weak spot, so anchor often (`RF_ANCHOR_EVERY=1h`). A flaw in SQLite that lets a
+crafted database run code in the program that opens it would be a way from the API to the operator; the operator
+opens the ledger with SQLite's defences for untrusted files on, and refuses a database whose structure is not its own.
+[What to do then](OPERATIONS.md#somebody-broke-in).
+
+On a phone there is no such wall: whoever has the user of the node has the node, and with the passphrase its keys.
 
 ## What it does not cover
 

@@ -5,7 +5,7 @@ It has to be one in which each request had its effect at one moment between the 
 So nothing that was confirmed is ever missing afterwards, nothing is there twice, no answer comes
 from a state that the ledger never had or had left behind, and nothing in it ever changes.
 
-RF_TEST_ORDER_SECONDS (default 4) is how long the clients work, RF_TEST_ORDER_SEED what they do.
+RF_TEST_ORDER_SECONDS (default 4) is how long the clients work at least, RF_TEST_ORDER_SEED what they do.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import random
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -137,9 +138,9 @@ class Client:
     def entry(self, step: int, part: int = 0) -> dict:
         return {'entry_type': 'evt', 'payload': {'client': self.number, 'step': step, 'part': part}}
 
-    def work(self, until: float) -> None:
+    def work(self, over: threading.Event) -> None:
         step = 0
-        while time.monotonic() < until:
+        while not over.is_set():
             step += 1
             try:
                 self.do(step)
@@ -167,9 +168,16 @@ class Operator(Client):
         time.sleep(self.rng.random() / 50)
 
 
+def enough(answers: list[dict]) -> bool:
+    """Some answers of every kind, and more single writes over the network than there are clients to be in each other's way."""
+    kinds = Counter(answer['kind'] for answer in answers)
+    singles = sum(answer['kind'] == 'add' and answer['count'] == 2 for answer in answers)
+    return min(kinds[kind] for kind in ('add', 'again', 'head', 'read')) >= 10 and singles >= 4 * CLIENTS
+
+
 def history(folder: Path, kills: int) -> dict:
     """What all of them were told while they worked at the same time, and the ledger at the end."""
-    node = Node(folder)
+    node, over = Node(folder), threading.Event()
     try:
         status, told = Client(node, 2, 0).ask('GET', '/v1/ledger/head')
         assert status == 200, told
@@ -179,7 +187,7 @@ def history(folder: Path, kills: int) -> dict:
 
         def work(client: Client) -> None:
             try:
-                client.work(begun + SECONDS)
+                client.work(over)
             except BaseException as exc:
                 failed.append(f'{type(client).__name__} {client.number}: {type(exc).__name__}: {exc}')
 
@@ -191,6 +199,11 @@ def history(folder: Path, kills: int) -> dict:
             time.sleep(max(0.0, begun + moment - time.monotonic()))
             node.kill()
             node.start()
+        # However slow this machine is: until there is something to look at.
+        while not failed and (time.monotonic() < begun + SECONDS or not enough([answer for client in clients for answer in client.told])):
+            assert time.monotonic() < begun + SECONDS + 90, 'the clients get nothing done'
+            time.sleep(0.1)
+        over.set()
         for thread in threads:
             thread.join()
         assert not failed, failed
@@ -202,6 +215,7 @@ def history(folder: Path, kills: int) -> dict:
             if told['next_after_id'] is None:
                 break
     finally:
+        over.set()
         node.kill()
     told = [answer for client in clients for answer in client.told]
     # The entry that says who asked for an anchor: its number is in no answer, nor when it was written.
@@ -228,8 +242,7 @@ def told(request, tmp_path_factory):
 
 
 def test_one_order_explains_every_answer(told):
-    kinds = {kind: sum(answer['kind'] == kind for answer in told['operations']) for kind in ('add', 'again', 'head', 'read')}
-    assert min(kinds.values()) >= 10 and len(told['operations']) >= 100 * SECONDS, kinds
+    assert enough(told['operations'])
     ok, said = explained(told)
     assert ok, said
 
@@ -246,7 +259,7 @@ def test_who_did_it_is_never_separated_from_what_was_done(told):
                 digest = hashlib.sha256(rf_core._canonical_json(entry['payload']).encode()).hexdigest()
                 assert who['payload_sha256'] == digest
             writes += 1
-    assert writes >= 50
+    assert writes >= 4 * CLIENTS
 
 
 def _moved(told: dict, first: int, by: int) -> list[dict]:
@@ -261,10 +274,13 @@ def _moved(told: dict, first: int, by: int) -> list[dict]:
 def test_porcupine_finds_what_would_be_wrong(told, wrong):
     """The same answers, with one thing in them that must not happen."""
     answers, chain = told['operations'], told['chain']
-    adds = [answer for answer in answers if answer['kind'] == 'add' and answer['count'] == 2]
+    adds = sorted((answer for answer in answers if answer['kind'] == 'add' and answer['count'] == 2), key=lambda answer: answer['return'])
+    # From the middle of the time. More were answered after it than there are clients, and each has
+    # one request at a time: so some of them began after it was over.
     add = adds[len(adds) // 2]
-    if wrong == 'a stale answer':  # a request after this write was over is told the state before it
-        late = next(answer for answer in answers if answer['kind'] == 'head' and answer['call'] > add['return'])
+    if wrong == 'a stale answer':  # a request after a write was over is told the state before it
+        late = max((answer for answer in answers if answer['kind'] == 'head'), key=lambda answer: answer['call'])
+        add = max((answer for answer in adds if answer['return'] < late['call']), key=lambda answer: answer['return'])
         broken = {**told, 'operations': [{**answer, 'count': add['first'] - 1, 'hashes': [chain[add['first'] - 2]]}
                                          if answer is late else answer for answer in answers]}
     elif wrong == 'a lost entry':  # the rest of the ledger is in order, only a client knows better

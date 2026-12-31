@@ -471,6 +471,8 @@ def _exports_left():
 def test_an_export_leaves_nothing_behind_and_is_always_the_whole_bundle(api, tmp_path):
     api('POST', '/v1/entries', _entry(1))
     assert api('GET', '/v1/evidence/export').status_code == 409
+    assert api('GET', '/v1/ledger/verify').json()['anchors'] == {'ok': True, 'detail': 'no anchors'}  # and now there are keys
+    assert api('GET', '/v1/evidence/export').status_code == 409
     api('POST', '/v1/anchors')
     before = _exports_left()
     answer = api('GET', '/v1/evidence/export', headers={'Range': 'bytes=5-10'})

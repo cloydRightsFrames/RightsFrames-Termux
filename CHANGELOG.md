@@ -4,9 +4,133 @@ All notable changes to this project. Versions follow semantic versioning;
 every release is an annotated tag built, reproduced and attested by
 `.github/workflows/provenance-gate.yml`.
 
-## Unreleased
+## v0.9.0
+
+The release that makes a node fit for a company's server. v0.8.0 checked what was claimed; this one
+repairs what was still weak: how large a record can get, how fast the API is, how a node runs on a
+server, what happens at a power loss, and what becomes of personal data. Each repair has its proof
+in [docs/VALIDATION.md](docs/VALIDATION.md). There has been no independent audit.
+
+### Upgrading
+- **On a phone, `rf-all` does everything.** From now on a new anchor waits until a backup holds it,
+  up to 12 hours (`RF_BACKUP_FIRST`), before it becomes public.
+- **There is no way back.** v0.8.0 cannot open a backup made by v0.9.0.
+- **Programs that use the API go on as before**, with three exceptions. An entry may no longer have
+  one of the [20 types that the node writes itself](docs/API-V1.md#endpoints), nor a type with a blank
+  at an end or with invisible characters: the answer is 422. The answer to a wrong request (422)
+  no longer repeats what was sent. `/health` answers within two seconds, with the last result
+  (`checked_at` says from when), and its `status` can be `checking` right after a start.
+- **Whoever runs the container image** gets `python -m core.serve` instead of uvicorn's own command.
+  It logs JSON lines and takes at most 512 connections. Behind a proxy, name it in
+  `RF_TRUSTED_PROXIES`, or all clients share one limit for wrong tokens, as they did before.
+- **A buyer needs verifier 0.3.0** for a bundle with more than 256 MiB of entries. Older versions
+  refuse it. Everything smaller verifies with each of them.
+- `RF_BACKUP_MAX_MB` now limits only the node's logs and papers. The ledger always goes.
+  `RF_BACKUP_SKIP`, which no paper named, is gone.
+
+### Added
+- **A node on a server** (`deploy/`, [docs/OPERATIONS.md](docs/OPERATIONS.md)), with Docker Compose or
+  Kubernetes. Beside the API runs an operator (`python -m core.operate`) that signs when it is
+  time, takes time-stamps, publishes the record to a git server, asks witnesses, keeps backups in
+  several places, and once a month restores one for practice. What fails is tried again and named,
+  and 14 alarms for Prometheus are ready to use. Whoever takes over the API's container can add
+  entries, but cannot sign, publish or change what is signed: the operator compares the ledger
+  with its own anchors before each new one. `tests/server_edition.py` plays it through on every
+  change: start, use, break-in, loss of the data, new keys. A lost node comes back from its backup
+  by itself (`RF_RESTORE_FROM`), checked against what is published.
+- **Personal data that can be erased** ([docs/PERSONAL-DATA.md](docs/PERSONAL-DATA.md)). An entry can have
+  a private part. The ledger holds only a salted digest of it, the data lie beside it. They can be
+  shown to whoever may see them, proven with a receipt, and erased for good. The record verifies
+  before and after.
+- **The API has a contract** ([docs/openapi.json](docs/openapi.json), made from the code), and what a program
+  needs beyond single entries: batches of up to 1000, one entry by its number, tokens that end and
+  that can be renewed with an overlap, metrics for Prometheus, `/livez` and `/readyz`, a number for
+  each request that the log has as well, and written limits, each with an answer of its own.
+  `tools/rf_principal.py` manages tokens on the machine itself.
+- **Checking evidence without a line of our own** (`tools/check_by_hand.sh`): `unzip`, `jq` and
+  OpenSSL check every hash, every signature and every rule for anchors and for changes of keys. On
+  every change it is given several hundred bundles, good and broken, and has to agree with the
+  verifier on each.
+- **Android's own alarm wakes the nightly run** (rf-daily 1.8.0), every hour, also after a restart of the
+  phone or after Android has stopped Termux. Until now both ended the runs until somebody opened
+  Termux: 30 December 2026 has no anchor for that reason. `rf daily status` and the log name a
+  restart as the reason. It needs the Termux:API app; `RF_DAILY_ALARM=off` leaves it alone.
+- **More is proven, on every change.** The node is started in each of about 9,400 states that a power
+  loss can leave (`tests/test_power_loss.py`). Porcupine, a checker that others wrote, looks for one
+  order that explains every answer that twelve clients got while the server was killed three times.
+  Schemathesis, a fuzzer that others wrote, holds the API to its contract. Go's own cryptography
+  opens the sealed keys and the backups. The real program of every release since 0.1.3 makes a record,
+  and this version goes on with it (`tests/upgrades.py`). A record of a million entries has to pass
+  each step within 128 MiB of memory. mypy checks the types.
+- **The papers a company asks for**: a handbook for operating it ([docs/OPERATIONS.md](docs/OPERATIONS.md)),
+  answers to the usual security questionnaire ([docs/SECURITY-ANSWERS.md](docs/SECURITY-ANSWERS.md)), what is
+  supported and what is not ([SUPPORT.md](SUPPORT.md)), and what happens if our own keys or account are
+  taken over ([SECURITY.md](SECURITY.md#if-it-happens-to-us)). `tests/test_papers.py` finds an alarm, a
+  problem, a setting or a command that the handbook does not have, and links that lead nowhere. The scope
+  for an independent review has three more claims, 30 in all.
+
+### Changed
+- **Memory no longer grows with the record.** The daily check of a million entries took 2.1 GB, now
+  34 MB. The same goes for anchors, backups, bundles, receipts and the verifier, and a bundle can
+  hold 16 GiB of entries instead of 256 MiB (about 35 million instead of 600,000).
+- **The API is fast enough for many programs.** It wrote 22 entries a second for one client and 88 for
+  sixteen; now it is about 1,000 and 1,250 on the same machine. What arrives together shares one
+  transaction, and a 201 still means that the entry is on the disk. The full check runs beside the
+  requests instead of within them.
+- **An anchor is saved before it becomes public** (rf-daily 1.8.0, rf-backup 1.4.0). A public anchor that
+  no backup holds ends a record when the phone is lost. The backup came minutes after it, or days
+  after it if none got through; now it comes first, and is opened and checked before anything leaves
+  the phone. Everything on the phone that publishes an anchor does it, and the operator of the
+  server edition as well.
+- **Backups have a new format** (`rf.backup.v2`): sealed in pieces, so that a record of any size can be
+  saved in little memory. The first one of each of the last 12 months is kept as well. Older backups
+  can still be restored.
+- `verifier/` is now a copy of
+  [rightsframes-verify](https://github.com/cloydRightsFrames/rightsframes-verify) 0.3.0.
+- **The papers say how many witnesses are enough: more than half.** With two of four, two histories could
+  each find two witnesses of their own ([docs/WITNESSING.md](docs/WITNESSING.md#limits)).
+- **Automatic updates can pass by themselves.** Dependabot now makes the Python locks with the program that
+  made them. Before, it left out what only Windows or only some Pythons need, and its requests ended red.
+- **A Mac that GitHub does not have no longer looks like a failed check.** Since November 2026
+  GitHub has too few Macs: it gives up on a job that gets none within a quarter of an hour, and the
+  run counted as failed although nothing had been tested. Now everything that needs a Mac is one
+  job in a workflow of its own (`.github/workflows/macos.yml`), which stops waiting before GitHub
+  gives up, and `mac-again.yml` asks for a Mac again until one comes. What fails on a Mac still
+  fails the run. `scripts/cut_release.sh` waits for the first try only, and says so when it goes on
+  without a Mac.
+- **The ownership declaration is signed for everything up to v0.8.0**, on 29 December 2026
+  (`docs/IP-OWNERSHIP.md`, `legal/README.md`). In it the owner names OpenAI's ChatGPT as a further
+  AI tool that wrote code. The README, the ownership record and the copyright worksheet now say so.
+- **The node's backup has been restored from Google Drive for the first time.** Right after the
+  release of v0.8.0, `rf-all` fetched the newest one from there and restored it, as a test.
+  [docs/VALIDATION.md](docs/VALIDATION.md) no longer lists that as open.
+- **The papers have the dates of v0.8.0** (`LICENSING.md`, `legal/COPYRIGHT-REGISTRATION.md`).
+- Packages: none that runs in the node was changed. The images are built on Python 3.15.3, and the
+  tools of the tests and scans are up to date, each version at least 7 days after its release.
 
 ### Fixed
+- **A client could write an entry that looked like one of the node's own.** The scope `entries:write` was
+  enough for an entry of the type `audit.api` that names somebody else. The true `audit.api` entry right
+  before it always said who had sent it, so a record can still be read rightly. Now the API refuses
+  the types that the node writes itself.
+- **A power loss at a bad moment could have cost the next keys.** The files of a new next-key kit were
+  safely on the disk, but not their names. Within seconds of making one, a power loss could leave
+  a record that is committed to keys whose files are gone, and only a public wait of 14 days or
+  more leads out of that. The same test found that an older backup could be deleted before the new
+  one was safe, that a restore was called done before its files were on the disk, that rubbish at
+  the end of the anchor log counted as damage instead of an anchor cut short, and that a recorded
+  run could leave a log that nothing pointed to.
+- **Several processes that opened a new ledger at the same moment could fail** with "database is
+  locked": 23 of 120 in a trial of v0.8.0. Now they wait for each other.
+- **The command for changing keys can be given again** after later anchors too, and says that it is done.
+  It answered "the kit holds a key this ledger has used before".
+- **`/v1/evidence/export` answers 409 before the first anchor**, as its paper says. After a first check
+  of the record it gave a bundle without a signature.
+- **A broken sealed key is always reported as one.** With a list where the name of the key derivation
+  belongs, the program stopped with an error of Python's.
+- **The check of the source rules** (`tools/rf_enterprise_source_provenance_verifier.py`) ended without a
+  report when GitHub was out of reach, and `tools/rf_source_l4_external_verifier.py` counted an
+  approval without a name. Neither has happened on GitHub.
 - **A check that GitHub stopped at its time limit no longer ends the release command**
   (`scripts/cut_release.sh`). On the day of v0.8.0 two checks ran out of time on slow downloads,
   and the command stopped although nothing was wrong. Now it asks GitHub for one more try, says
@@ -29,22 +153,6 @@ every release is an annotated tag built, reproduced and attested by
   is not published.
 - **Signing the declaration no longer takes Enter for a "no"** (`legal/sign_declaration.py`). Each
   question wants a typed answer now and comes again without one.
-
-### Changed
-- **A Mac that GitHub does not have no longer looks like a failed check.** Since November 2026
-  GitHub has too few Macs: it gives up on a job that gets none within a quarter of an hour, and the
-  run counted as failed although nothing had been tested. Now everything that needs a Mac is one
-  job in a workflow of its own (`.github/workflows/macos.yml`), which stops waiting before GitHub
-  gives up, and `mac-again.yml` asks for a Mac again until one comes. What fails on a Mac still
-  fails the run. `scripts/cut_release.sh` waits for the first try only, and says so when it goes on
-  without a Mac.
-- **The ownership declaration is signed for everything up to v0.8.0**, on 29 December 2026
-  (`docs/IP-OWNERSHIP.md`, `legal/README.md`). In it the owner names OpenAI's ChatGPT as a further
-  AI tool that wrote code. The README, the ownership record and the copyright worksheet now say so.
-- **The node's backup has been restored from Google Drive for the first time.** Right after the
-  release of v0.8.0, `rf-all` fetched the newest one from there and restored it, as a test.
-  [docs/VALIDATION.md](docs/VALIDATION.md) no longer lists that as open.
-- **The papers have the dates of v0.8.0** (`LICENSING.md`, `legal/COPYRIGHT-REGISTRATION.md`).
 
 ## v0.8.0
 

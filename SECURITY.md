@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---|---|
-| Latest release (`v0.8.x`) | Yes: security fixes are released as a new patch version |
+| Latest release (`v0.9.x`) | Yes: security fixes are released as a new patch version |
 | Older releases | No: upgrade to the latest release |
 
 Every release can be verified independently, without trusting this
@@ -39,6 +39,20 @@ Include:
 
 This is a solo project, not a funded security team; the timelines above are
 commitments, not marketing.
+
+## If it happens to us
+
+What the maintainer does when their own side is hit, and how you can tell without them:
+
+| What | What is done | How you can tell |
+|---|---|---|
+| A flaw in a release | A new release repairs it, and an [advisory](https://github.com/cloydRightsFrames/RightsFrames-Termux/security/advisories) says which versions have it, what it allows, and whether evidence from before is affected. A published release is never changed or replaced | the advisory; the release's own files and attestations stay what they were |
+| A release that the maintainer did not make | It is named in an advisory, and the account is taken back before anything new comes out | `tools/verify_release_external.sh` fails for anything that was not built from `main` by this repository's workflow; read what changed before you upgrade |
+| The keys of the maintainer's node are stolen | The owner rotates past the thief with the next-key kit, and names the last anchor that was theirs ([CONTINUITY.md](docs/CONTINUITY.md#if-the-phone-is-lost-or-stolen)) | `tools/rf_buyer_check.py --since` fails if anything published was rewritten; the rotation is in the record |
+| The verifier accepts something it should not | As for a flaw in a release, in both repositories. The pins you hold keep their worth: check again with the repaired version | [Checks without our programs](docs/EXTERNAL-VERIFICATION.md#checking-the-evidence-itself-without-our-programs) |
+
+Whoever has a contract with the maintainer is also told directly, within 72 hours if it concerns their data. On a node of
+your own, [the handbook](docs/OPERATIONS.md#somebody-broke-in) says what to do.
 
 ## Scope
 

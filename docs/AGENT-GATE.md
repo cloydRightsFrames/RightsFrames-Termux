@@ -54,7 +54,8 @@ change, on Linux, Windows and macOS and inside Termux.
 
 The opt-in application module is `core.rf_agent_service:app`. It extends the
 existing hardened RightsFrames FastAPI application, without changing the
-production default `core.app:app`.
+production default `core.app:app`, which `python -m core.serve` starts. It runs under uvicorn
+itself, so without the limits on connections and slow clients that `core/serve.py` adds.
 
 Bind locally unless a reviewed TLS gateway and network policy are in place:
 

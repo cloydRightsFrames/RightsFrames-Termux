@@ -19,8 +19,19 @@ Sectigo), so its date does not rest on the operator's clock.
 
 **Status:** a serious, technically ambitious, early-stage security product. It is not yet an
 independently audited enterprise security platform. [What is proven, and what is
-not](docs/VALIDATION.md) takes its 27 claims one by one: what each rests on today, how anyone
+not](docs/VALIDATION.md) takes its 30 claims one by one: what each rests on today, how anyone
 can repeat the checks, and what is still open.
+
+**Where to go from here:**
+
+| You want to | Read |
+|---|---|
+| see it withstand attacks, or check the live record | the next two sections |
+| run it in your company | [OPERATIONS.md](docs/OPERATIONS.md), the handbook of the server edition |
+| have your programs write to it | [API-V1.md](docs/API-V1.md) and the contract, [openapi.json](docs/openapi.json) |
+| record personal data and be able to erase them | [PERSONAL-DATA.md](docs/PERSONAL-DATA.md) |
+| answer your security department | [SECURITY-ANSWERS.md](docs/SECURITY-ANSWERS.md), [THREAT_MODEL.md](docs/THREAT_MODEL.md) |
+| know which versions are supported, and for how long | [SUPPORT.md](SUPPORT.md) |
 
 ## Prove It Yourself (one command)
 
@@ -47,6 +58,10 @@ whether the forged rotation is planned or a recovery. Exit status 0 means every
 expectation held (20 of them; `RF_SIGNATURE_SUITE=v5` runs the 17 of suite v5). See
 [docs/EVALUATION.md](docs/EVALUATION.md) for the threat model, verification paths, and
 known limitations.
+
+Nobody has to trust a program of ours for this. `tools/check_by_hand.sh` checks a bundle with `unzip`,
+`jq` and OpenSSL alone, and [EXTERNAL-VERIFICATION.md](docs/EXTERNAL-VERIFICATION.md#checking-the-evidence-itself-without-our-programs)
+says how to check the published record with three commands of Git.
 
 ## Check the Live Record (one command)
 
@@ -164,7 +179,7 @@ and verified the results, and runs the node behind the live record.
 | Signing keys sealed at rest (`rf.sealed-key.v1`) | Key theft from disks, backups and copies of the data directory | Argon2id/scrypt + AES-256-GCM; `RF_REQUIRE_SEALED_KEYS=1` fails closed |
 | RFC 3161 time-stamps of each daily anchor from independent authorities | A record built later and backdated, even by someone holding the keys | `verifier/rf_timestamp.py`: CMS signature, RFC 3161 rules and the chain to pinned authority roots, checked at the authority's signing time |
 | Revocation evidence for time-stamps (OCSP or CRL, captured within 7 days of the token) | A token signed after the authority's certificate was revoked (not a revocation that comes later) | `verifier/rf_timestamp.py --ocsp/--crl`: signed by the authority's CA or its delegated responder, about exactly that certificate, with status from after the token; checked offline, the same answer forever ([docs/DESIGN-TSA-REVOCATION.md](docs/DESIGN-TSA-REVOCATION.md)) |
-| Witness-cosigned checkpoints of the anchor log (C2SP, `rf.evidence.v3`) | Showing different histories to different parties ("split view"), even by someone holding the keys | `verifier/rf_witness.py`: the checkpoint's root over the anchors, the log signature and the cosignatures of the witnesses you trust ([docs/WITNESSING.md](docs/WITNESSING.md)) |
+| Witness-cosigned checkpoints of the anchor log (C2SP, `rf.evidence.v3`) | Showing different histories to different parties ("split view"), even by someone holding the keys | `verifier/rf_witness.py`: the checkpoint's root over the anchors, the log signature and the cosignatures of [more than half](docs/WITNESSING.md#limits) of the witnesses you trust ([docs/WITNESSING.md](docs/WITNESSING.md)) |
 | Signing keys in an HSM, KMS or PKCS#11 token | Key theft from the node itself | Every signature a device returns is verified before use; a rotation moves keys into a device ([docs/EXTERNAL-SIGNERS.md](docs/EXTERNAL-SIGNERS.md)) |
 
 ## Prove One Entry, Disclose Nothing Else
@@ -267,7 +282,20 @@ place without changing their identity, so anchors and pins stay valid:
 Set `RF_REQUIRE_SEALED_KEYS=1` to refuse plaintext keys. Sealing protects keys
 at rest, not against an attacker who can read the running process's memory.
 
+## Run It in Your Company
+
+The server edition is a whole node that looks after itself, with Docker Compose or on Kubernetes. The API takes entries
+from your programs and hands out receipts, proofs and bundles. A second program signs, checks, time-stamps, backs up,
+publishes to a git repository of yours, restores for practice, and reports what is wrong. Somebody who breaks into the
+API can neither sign nor publish, and gets no secret.
+
+[docs/OPERATIONS.md](docs/OPERATIONS.md) is the handbook: setting it up, letting programs in, alarms and what to do about
+each, a lost server, a break-in, new keys, upgrades. There is no hosted service: you run it, and nothing of yours goes to
+us. It is tested from start to loss on every change, and nobody is known to run it at a large company yet.
+
 ## Quick Start (API in Docker)
+
+This starts the API alone, to try it out.
 
     cd core
     RF_API_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')" \
@@ -301,7 +329,12 @@ take hours, and some commits may never get one.
 | Full test suite on Linux and Windows (Python 3.12), plus Python 3.13, 3.14 and 3.15 on Linux, 3.12 on macOS, and inside Termux on ARM64; on Windows and macOS without the tests of the phone's shell scripts | `verify.yml`, `validation.yml`, `macos.yml` |
 | RightsFrames against what others wrote: two witness programs, rclone with two storage servers, other implementations of COSE, Merkle trees and signatures, and NIST's test vectors for SLH-DSA | `validation.yml`, `tests/outside/` |
 | Evidence made by a node on Linux, Windows, macOS and Termux, checked and continued on each of the others, and the newest release checked on all four | `validation.yml`, `macos.yml`, `tests/evidence_exchange.py` |
-| Lint gate for correctness (pyflakes rules, syntax errors) | `verify.yml`, `ruff.toml` |
+| Every disk state that a power loss can leave, at every call that changes the disk, and kills at random moments | `validation.yml`, `tests/power_loss.py` |
+| The data of every release since v0.1.3, made by its own program, taken over by this one | `validation.yml`, `tests/upgrades.py` |
+| A record of a million entries, each step in at most 128 MiB of memory | `validation.yml`, `tests/scale.py` |
+| The server edition from start to loss, a break-in included, with Docker Compose and in a Kubernetes cluster | `container.yml`, `tests/server_edition.py` |
+| Requests that Schemathesis makes from the API's contract, half of them wrong on purpose, and one order for what many clients are told at once (Porcupine) | `validation.yml`, `tests/test_outside_api.py`, `tests/test_outside_order.py` |
+| Lint gate for correctness (pyflakes rules, syntax errors), and the types of core, tools and verifier | `verify.yml`, `ruff.toml`, `mypy.ini` |
 | CodeQL, Semgrep, OWASP Dependency-Check, pip-audit of every lock file (runtime, tests, CI tools), Trivy filesystem scan, TruffleHog and GitGuardian secret scanning | `codeql-advanced.yml` |
 | Container built as documented, run read-only, non-root, with no Linux capabilities, auth and restart durability tested, image scanned by Trivy | `container.yml` |
 | Supply-chain policy as code: every action pinned to a commit SHA, every `pip install` hash-locked, least-privilege `permissions`, a timeout on every job, no `pull_request_target`, release controls present | `tools/verify_supply_chain_policy.py` |
@@ -328,7 +361,7 @@ release attestations run separately in CI.
 
     git clone https://github.com/cloydRightsFrames/RightsFrames-Termux.git
     cd RightsFrames-Termux
-    bash tools/verify_release_external.sh v0.8.0
+    bash tools/verify_release_external.sh v0.9.0
 
 It checks what GitHub attested when it published the release, the checksums, the tag, an
 exact rebuild from public source, both SLSA provenance attestations, and (from v0.3.0) that
@@ -493,8 +526,8 @@ and compared, and the backup is recorded in the ledger. A ledger that lost ancho
 refused, so it never pushes out a good backup. Old backups go only after a new one is
 proven: the newest 14 stay (`RF_BACKUP_KEEP`), the last one of each of as many days, and the
 first of each of 12 months (`RF_BACKUP_MONTHS`). A ledger of any size can be saved. Measured
-on a server with 1,000,000 entries (540 MB): 31 seconds with the whole proof, about 100 MB of
-memory, and a sealed file of 119 MB; meanwhile it takes free storage of about twice the
+on a server with 1,000,000 entries (457 MB): 30 seconds with the whole proof, about 110 MB of
+memory, and a sealed file of 115 MB; meanwhile it takes free storage of about twice the
 ledger's size (`RF_BACKUP_TMP` names the folder). `rf backup drill` checks the other half: that what a target
 holds comes back, opens, verifies, and is the history on the phone. It records the result
 in the ledger, and `rf-all` runs it once a month. The passphrase itself is never included:

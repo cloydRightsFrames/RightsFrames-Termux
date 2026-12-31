@@ -15,7 +15,7 @@ license.
 - **Declaration:** the owner confirms this in a signed declaration,
   [`legal/OWNERSHIP-DECLARATION.md`](../legal/OWNERSHIP-DECLARATION.md). Status:
   signed on 2026-12-29 for everything up to v0.8.0, and on 2026-12-04 for releases up to
-  v0.4.0. See [Signed declaration](#signed-declaration).
+  v0.4.0. For v0.9.0 it has not been signed yet. See [Signed declaration](#signed-declaration).
 - **Enforcement:** a CI check refuses any pull request containing commits from an
   account outside the contributor register,
   [`.github/contributor-rights.json`](../.github/contributor-rights.json). The check

@@ -100,8 +100,8 @@ record yet ([VALIDATION.md](VALIDATION.md#what-is-still-open)).
 
 4. When a witness has configured your log, add it with its verifier key and its
    submission URL (both from the witness operator's about page; the URL is the part
-   before `/add-checkpoint`), then choose how many must cosign. Public witnesses read
-   the network's log lists on their own schedule, from every few minutes to once a
+   before `/add-checkpoint`), then choose how many must cosign:
+   [more than half of them](#limits). Public witnesses read the network's log lists on their own schedule, from every few minutes to once a
    day, and configure new logs from them. Until a witness has configured your log, it
    answers that it does not know the log.
 
@@ -246,6 +246,11 @@ to a witness the node runs.
 - **Witnesses can collude.** Cosignatures prove that the named witnesses saw one
   history. Choose witnesses that are independent of the node and of each other, and
   require more than one when the stakes justify it.
+- **Half of the witnesses is not enough.** With a quorum of two out of four, a node could show one
+  history to two of them and another one to the other two, and both would have their quorum although
+  every witness was honest. So ask for more than half of the witnesses you name (`--witness-quorum`,
+  `RF_WITNESS_QUORUM`, `quorum` on the node): 2 of 2, 2 of 3, 3 of 4, 4 of 6. With 3 of 4, one
+  witness may even be dishonest. Without `--witness-quorum`, all that you name have to cosign.
 - **Agreeing on witnesses is up to the parties.** The protection holds between parties
   who rely on at least one common honest witness.
 - **Freshness is bounded, not instant.** A cosignature shows that a witness saw that

@@ -86,7 +86,7 @@ python -m pip install --require-hashes -r core/requirements.txt
 python tools/rf_demo.py
 python tools/rf_buyer_check.py</pre>
   <div class="grid">
-    <div class="card"><h3>Independent verifier</h3><p>Checking a ledger takes two files, <code>rf_verify.py</code> and <code>rf_slhdsa.py</code>: about 2,500 lines, MIT-licensed, that import nothing from RightsFrames. A reviewer can read all of it.</p></div>
+    <div class="card"><h3>Independent verifier</h3><p>Checking a ledger takes two files, <code>rf_verify.py</code> and <code>rf_slhdsa.py</code>: about 2,800 lines, MIT-licensed, that import nothing from RightsFrames. A reviewer can read all of it.</p></div>
     <div class="card"><h3>Reproducible releases</h3><p>Two independent builds must match byte for byte, with SLSA Build L3 provenance and an attested CycloneDX SBOM.</p></div>
     <div class="card"><h3>Locked supply chain</h3><p>Packages are hash-locked and CI actions pinned to commit SHAs. CodeQL, Semgrep, OWASP Dependency-Check, Trivy and secret scanning gate every change.</p></div>
   </div>

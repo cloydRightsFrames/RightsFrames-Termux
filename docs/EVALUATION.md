@@ -14,9 +14,12 @@ third party can verify offline, without trusting the operator.
 | Component | Path | Role |
 |---|---|---|
 | Ledger core | `core/rf_core.py` | SQLite-backed hash chain; signed anchor chain |
-| HTTP API | `core/app.py`, `core/rf_api_v1.py`, `core/rf_auth.py` | Append, anchor, scoped per-principal v1 API |
+| HTTP API | `core/serve.py`, `core/app.py`, `core/rf_api_v1.py`, `core/rf_auth.py` | Append, read and prove, with a token and scopes for each program; the contract is [`openapi.json`](openapi.json), explained in [API-V1.md](API-V1.md) |
+| Private parts | `core/rf_private.py`, `tools/rf_private.py` | What may have to be erased one day, beside the ledger, which holds a salted digest of it ([PERSONAL-DATA.md](PERSONAL-DATA.md)) |
+| Server edition | `core/operate.py`, `core/rf_record.py`, `deploy/` | A node on a company's own server that signs, backs up, publishes and watches itself, apart from the API ([OPERATIONS.md](OPERATIONS.md)) |
 | Exporter | `tools/rf_export_evidence.py` | Writes `rf.evidence.v1` to `v4` bundles (zip); v3 adds the newest witnessed checkpoint; v4 carries signature suite v6 keys, with or without one |
 | Independent verifier | `verifier/rf_verify.py` | Verifies bundles; imports nothing from RightsFrames |
+| Check by hand | `tools/check_by_hand.sh` | Checks a bundle with `unzip`, `jq` and OpenSSL alone ([how](EXTERNAL-VERIFICATION.md#checking-the-evidence-itself-without-our-programs)) |
 | Anchor pinning | `tools/rf_pin_anchor.py`, `pins/` | Records anchor hashes outside the operator's control |
 | Merkle tree | `core/rf_merkle.py` | RFC 9162 roots and inclusion paths over entry hashes |
 | Inclusion receipts | `core/rf_receipt.py`, `tools/rf_export_receipt.py` | `rf.receipt.v1`: proves one entry without the rest |
@@ -32,8 +35,8 @@ third party can verify offline, without trusting the operator.
 | Daily record check | `.github/workflows/record-check.yml` | Runs the live record check every day on GitHub's machines and fails when the record breaks, is rewritten or goes stale |
 | Fuzz targets | `fuzz/`, `.github/workflows/fuzz.yml` | Atheris / libFuzzer runs of the verifier's parsers, of the time-stamp verifier and the OCSP/CRL revocation evidence it checks, of both Merkle implementations, and of the reference witness with the checkpoint verifier |
 | Release provenance | `.github/workflows/slsa-build-l3.yml`, `tools/verify_release_external.sh` | Reproducible release tarball with SLSA provenance |
-| Daily run, backups, recovery | `termux/rf-daily.sh`, `termux/rf-backup.sh`, `termux/rf-kit.sh`, `tools/rf-kit.ps1` | Anchor, publish and back up the day; prove and restore a backup; keep the next-key kit off the phone ([CONTINUITY.md](CONTINUITY.md)) |
-| Validation | `.github/workflows/validation.yml`, `.github/workflows/macos.yml`, `tests/outside/`, `tests/evidence_exchange.py` | RightsFrames against other projects' programs, libraries and test vectors, and evidence exchanged between Linux, Windows, macOS and Termux |
+| Daily run, backups, recovery | `termux/rf-daily.sh`, `termux/rf-backup.sh`, `core/rf_backup.py`, `termux/rf-kit.sh`, `tools/rf-kit.ps1` | Anchor, back up and publish the day; prove and restore a backup; keep the next-key kit off the phone ([CONTINUITY.md](CONTINUITY.md)) |
+| Validation | `.github/workflows/validation.yml`, `.github/workflows/macos.yml`, `tests/outside/`, `tests/evidence_exchange.py`, `tests/power_loss.py`, `tests/upgrades.py`, `tests/server_edition.py`, `tests/scale.py` | RightsFrames against other projects' programs, libraries and test vectors; evidence exchanged between Linux, Windows, macOS and Termux; power loss at any moment; the data of every older release; the server edition from start to loss; a million entries |
 
 ## Security model
 
@@ -90,7 +93,7 @@ Trust levels reported by the verifier (exit code in brackets):
 | `internal_only` [10] | Bundle is self-consistent. Anyone holding the operator's data directory, or any attacker key, can produce this. Proves nothing about history on its own. |
 | `key_pinned` [10] | As above, and the signing key matches a key id supplied by the verifier. |
 | `anchor_pinned` [0] | Every supplied `SEQ:HASH` anchor pin, held outside the operator's infrastructure, matches. History is pinned through `pinned_through_entry`; later entries are reported as `entries_beyond_pin`. Pin the newest anchor. |
-| `witnessed` [0] | The witnesses named with `--witness VKEY` (all, or `--witness-quorum N`) cosigned a checkpoint whose root is the root of the bundle's anchors. Witnesses never cosign two diverging histories, so everyone relying on them sees this history; they hold the pin. |
+| `witnessed` [0] | The witnesses named with `--witness VKEY` (all, or `--witness-quorum N`) cosigned a checkpoint whose root is the root of the bundle's anchors. Witnesses never cosign two diverging histories, so everyone relying on them sees this history; they hold the pin. `N` has to be [more than half](WITNESSING.md#limits) of them. |
 | `FAILED` [1] | Any inconsistency. The verifier fails closed on unexpected errors. |
 
 Strict flags for auditors:
@@ -176,7 +179,7 @@ Strict flags for auditors:
    byte-for-byte reproduction from the public source tree.
 
 6. **Bundle format**: [EVIDENCE-BUNDLE-SPEC.md](EVIDENCE-BUNDLE-SPEC.md).
-   The verifier, receipts and consistency proofs included, is about 1,900 lines. Beside
+   The verifier, receipts and consistency proofs included, is about 2,100 lines. Beside
    it are the witness and checkpoint verifier (about 900), the RFC 3161 time-stamp
    verifier (about 900), SLH-DSA (about 650) and COSE Receipts (about 450). Each can be
    re-implemented independently.
@@ -191,7 +194,7 @@ Strict flags for auditors:
 - **No third-party security audit yet.** The claims above are tested by the author's
   adversarial tests and the demo, some of them against programs and libraries of others, but
   not by an independent reviewer. [INDEPENDENT-REVIEW-SCOPE.md](INDEPENDENT-REVIEW-SCOPE.md)
-  defines the review that would change this, with the 27 claims it must confirm or refute.
+  defines the review that would change this, with the 30 claims it must confirm or refute.
 - **Key custody.** The operator's private keys (Ed25519 with ML-DSA-65, or
   Ed25519 with ML-DSA-87 and SLH-DSA) live on the operator's host, sealed at rest
   when a passphrase is configured. An attacker with all of them (and, if sealed,
@@ -242,13 +245,14 @@ Strict flags for auditors:
   - SLH-DSA signing is pure Python (`verifier/rf_slhdsa.py`, checked against
     NIST's ACVP test vectors): about a second per anchor. Verifying takes
     milliseconds.
-- **Crash consistency.** Ledger entries and credential changes are SQLite
-  transactions (WAL, `synchronous=FULL`). The anchor log is an append-only file: an
-  append cut short by a crash is detected, and nothing is signed after it until it is
-  repaired. The API repairs it when it starts, and `rf-daily` before it anchors
-  (`RF_ANCHOR_AUTO_REPAIR=off` turns both off); `tools/rf_repair_anchor_log.py` does the
-  same by hand. Either way the fragment is kept and the repair is recorded in the
-  ledger before the log is rewritten.
+- **Crash consistency.** Ledger entries and credential changes are SQLite transactions (WAL,
+  `synchronous=FULL`), and an anchor is written beside the log before it is appended to it, so
+  that the next start finishes what a crash or a power loss interrupted. This relies on a disk
+  that has written what it says it has written. An anchor that a release before 0.9.0 left cut
+  short is detected, and nothing is signed after it until it is repaired: by the API when it
+  starts, by `rf-daily` before it anchors (`RF_ANCHOR_AUTO_REPAIR=off` turns both off), or by hand
+  with `tools/rf_repair_anchor_log.py`. The fragment is kept, and the repair is recorded in
+  the ledger before the log is rewritten.
 - **Time.** Anchor times come from the operator's clock. RFC 3161 tokens from
   DigiCert and Sectigo show each anchor existed no later than the authority's
   time; they do not show it did not exist earlier, they rest on trusting those
@@ -275,19 +279,27 @@ Strict flags for auditors:
   ([WITNESSING.md](WITNESSING.md)). The two programs that public witnesses run cosign a node's
   log in the tests, and refuse a rewritten one. Until witnesses cosign the live record, showing
   different histories to different pin holders is detected only when they compare
-  pins. The public witness network is experimental, and witnesses can collude:
+  pins. A quorum of half the witnesses or fewer does not rule out two histories either
+  ([why](WITNESSING.md#limits)). The public witness network is experimental, and witnesses can collude:
   choose independent ones.
-- **A young record.** The live record's independent time-stamps began on
-  2026-12-04, so the authorities vouch for few days yet. Only time adds more. The
-  daily record check fails within a day when the node stops publishing or
+- **A young record with gaps.** The live record's independent time-stamps began on
+  2026-12-04, so the authorities vouch for few days yet, and five of its first 29 days have no
+  anchor. Only time adds more. The daily record check fails within a day when the node stops publishing or
   time-stamping, so a gap is noticed rather than found later.
-- **Size.** A bundle holds at most about 600,000 ordinary entries, and the daily check keeps the
-  whole ledger in memory, about 2 GB for a million of them. Receipts and consistency proofs stay
-  small ([VALIDATION.md](VALIDATION.md#how-large-a-record-can-get)).
+- **Size.** A bundle holds at most 16 GiB of entries, some 35 million of ordinary size, and nobody
+  has tried a record that large. Every backup and every check reads the whole record: with a million
+  entries that takes seconds, with a hundred times as many, minutes. Entries cannot be deleted
+  ([VALIDATION.md](VALIDATION.md#how-large-a-record-can-get)).
 - **One loss ends a record.** An anchor that is public but in no backup cannot be continued,
-  only forked. The node backs up right after each anchor.
+  only forked. The node publishes an anchor only once a proven backup holds it, or after 12 hours
+  without one ([VALIDATION.md](VALIDATION.md#what-is-still-open)).
+- **One server.** The server edition has no second node that takes over, no users and no single
+  sign-on, and no limits for each program
+  ([OPERATIONS.md](OPERATIONS.md#what-this-edition-does-not-have)). Somebody who takes over its API can
+  read everything in the ledger, and add to it
+  ([THREAT_MODEL.md](THREAT_MODEL.md#if-somebody-takes-over-the-server)).
 - **Solo maintainer.** Response times reflect a one-person project
-  (see [SECURITY.md](../SECURITY.md)). [CONTINUITY.md](CONTINUITY.md) says what keeps
+  (see [SECURITY.md](../SECURITY.md) and [SUPPORT.md](../SUPPORT.md)). [CONTINUITY.md](CONTINUITY.md) says what keeps
   working without the maintainer and what a buyer should keep in advance.
 - **Production Termux stack excluded.** The IDS, threat-intel feeds
   and process supervision used on the author's Android node are

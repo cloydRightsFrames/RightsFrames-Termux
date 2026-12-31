@@ -1,8 +1,8 @@
 # Legal paperwork
 
 Prepared by the owner with AI tools, not by a lawyer, and not legal advice. Everything here
-was brought up to date on 2026-12-29 for release 0.8.0, and the owner has signed the
-declaration for it. What is left needs a fee or a lawyer.
+was brought up to date on 2026-12-31 for release 0.9.0. The owner has signed the declaration for
+everything up to v0.8.0. What is left needs a signature, a fee or a lawyer.
 
 ## What is left, in this order
 
@@ -13,10 +13,10 @@ declaration for it. What is left needs a fee or a lawyer.
 2. **Have a lawyer or a law school clinic look at it**, before a sale, the first paying
    customer or any filing. The questions for them are below.
 3. **File the trademark**, best through a clinic: [`TRADEMARK-APPLICATION.md`](TRADEMARK-APPLICATION.md).
-
-For a later release, first raise the version in [`OWNERSHIP-DECLARATION.md`](OWNERSHIP-DECLARATION.md),
-then sign it again. One command on the phone shows the text, asks three questions and takes your
-typed name as the signature:
+4. **Sign the declaration again**, for v0.9.0, before a sale or a license. The text in
+   [`OWNERSHIP-DECLARATION.md`](OWNERSHIP-DECLARATION.md) already names that version; for a later
+   release, raise it there first. One command on the phone shows the text, asks three questions and
+   takes your typed name as the signature:
 
 ```bash
 python ~/RightsFrames-Termux/legal/sign_declaration.py
@@ -29,7 +29,7 @@ The last line it prints goes into [`../docs/IP-OWNERSHIP.md`](../docs/IP-OWNERSH
 
 | Document | What it is for | Status |
 |---|---|---|
-| [`OWNERSHIP-DECLARATION.md`](OWNERSHIP-DECLARATION.md) | The owner's signed statement of who made RightsFrames | Signed 2026-12-29 for everything up to v0.8.0; the first time 2026-12-04, for releases up to v0.4.0 |
+| [`OWNERSHIP-DECLARATION.md`](OWNERSHIP-DECLARATION.md) | The owner's signed statement of who made RightsFrames | Signed 2026-12-29 for everything up to v0.8.0; the first time 2026-12-04, for releases up to v0.4.0. **Not signed yet for v0.9.0** |
 | Reviewers' confirmations and assignments | The two reviewers assign any rights to the owner | Signed 2026-12-11; the owner holds the originals |
 | [`COPYRIGHT-REGISTRATION.md`](COPYRIGHT-REGISTRATION.md) | Worksheet for the U.S. Copyright Office | **Not filed** |
 | [`TRADEMARK-APPLICATION.md`](TRADEMARK-APPLICATION.md) | Worksheet for the USPTO | **Not filed** |
@@ -37,7 +37,7 @@ The last line it prints goes into [`../docs/IP-OWNERSHIP.md`](../docs/IP-OWNERSH
 | [`CONTRIBUTOR-AGREEMENT.md`](CONTRIBUTOR-AGREEMENT.md) | Form an outside contributor signs first | Nobody has needed it yet |
 | [`INFRINGEMENT-RESPONSE.md`](INFRINGEMENT-RESPONSE.md) | What to do about a copy, with notice templates, and how others report a problem to us | In use |
 | [`../TRADEMARKS.md`](../TRADEMARKS.md) | What others may do with the name | In use |
-| [`../LICENSING.md`](../LICENSING.md), [`../docs/IP-OWNERSHIP.md`](../docs/IP-OWNERSHIP.md), [`../THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md) | Licenses, chain of title, other people's code | In use, reviewed for v0.8.0 |
+| [`../LICENSING.md`](../LICENSING.md), [`../docs/IP-OWNERSHIP.md`](../docs/IP-OWNERSHIP.md), [`../THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md) | Licenses, chain of title, other people's code | In use, reviewed for v0.9.0 |
 
 ## Questions for the lawyer
 

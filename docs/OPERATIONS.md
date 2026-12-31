@@ -229,6 +229,7 @@ proof holds, and the newest anchor is at most 30 hours old. Give the next run th
 |---|---|
 | Every day | nothing: signing, backups, publishing, erasing what is due and practice restores go by themselves |
 | An alarm goes off | the [next section](#alarms-and-what-to-do) |
+| Every month | build the images anew, for the security updates of Debian: `docker compose build --no-cache`, then `docker compose up --detach --wait` |
 | Every three months | read `rf_principal.py list`, and revoke what nobody needs any more |
 | Every year | [rehearse a loss](#rehearse-it) with the copy of the passphrase; [renew the keys](#keys-and-the-passphrase) |
 | A release comes out | read [CHANGELOG.md](../CHANGELOG.md), then [upgrade](#upgrade); at once if it closes a security hole |

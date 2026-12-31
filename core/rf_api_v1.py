@@ -694,7 +694,7 @@ async def evidence_export(principal: dict = Depends(require('evidence:export')))
     The export is an entry in the ledger. The node writes the bundle to RF_EXPORT_DIR (the
     directory for temporary files) first."""
     exporter = _exporter()
-    if not rf_core.PUBLIC_KEY_PATH.is_file():
+    if not await READS.run(_anchor_log):
         raise HTTPException(status_code=409, detail='nothing is signed yet; create an anchor first')
     EXPORTS.enter()  # until the bundle is sent (_Bundle)
     try:

@@ -44,9 +44,12 @@ def test_every_file_test_and_job_it_names_exists():
         assert f'name: {job.removesuffix(" ...")}' in workflows, job
 
 
-def test_the_limit_it_states_is_the_verifiers():
-    limit = re.search(r'^MAX_MEMBER_BYTES = (\d+) \* 1024 \* 1024$', (ROOT / 'verifier' / 'rf_verify.py').read_text(encoding='utf-8'), re.M)
-    assert f'The verifier reads at most {limit[1]} MiB of a file' in PAGE
+def test_the_limits_it_states_are_those_of_the_code():
+    for path in ('verifier/rf_verify.py', 'tools/rf_export_evidence.py'):
+        limit = re.search(r'^MAX_MEMBER_BYTES = (\d+) \* 1024 \*\* 3$', (ROOT / path).read_text(encoding='utf-8'), re.M)
+        assert limit and f'A bundle can hold {limit[1]} GiB of entries' in PAGE, path
+    memory = re.search(r'tests/scale\.py --at-most-mib (\d+) 1000000$', (ROOT / '.github' / 'workflows' / 'validation.yml').read_text(encoding='utf-8'), re.M)
+    assert memory and f'takes more than {memory[1]} MiB' in PAGE
 
 
 def test_the_documents_a_buyer_reads_first_lead_to_it():

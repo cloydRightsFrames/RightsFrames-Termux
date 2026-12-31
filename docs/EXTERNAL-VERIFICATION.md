@@ -23,7 +23,7 @@ signed in to any account (`gh auth login`), on Linux, macOS, Termux or Windows (
 ```bash
 git clone https://github.com/cloydRightsFrames/RightsFrames-Termux.git
 cd RightsFrames-Termux
-bash tools/verify_release_external.sh v0.8.0
+bash tools/verify_release_external.sh v0.9.0
 ```
 
 Without a version it checks the newest release. Read the script before you run it; it is
@@ -113,7 +113,7 @@ the timestamp is the tagged commit's time and the serial number is derived from 
 repository, commit and version. To check one by hand:
 
 ```bash
-TAG=v0.8.0
+TAG=v0.9.0
 gh release download "$TAG" -R cloydRightsFrames/RightsFrames-Termux \
   -p "RightsFrames-Termux-$TAG.tar.gz" -p "RightsFrames-Termux-$TAG.cdx.json"
 tar -xzf "RightsFrames-Termux-$TAG.tar.gz"
@@ -134,7 +134,7 @@ Dependency-Track) to watch the release for newly published vulnerabilities.
 GitHub CLI can also download the attestation bundle and trusted roots for offline verification:
 
 ```bash
-TAG=v0.8.0
+TAG=v0.9.0
 gh attestation download "RightsFrames-Termux-$TAG.tar.gz" -R cloydRightsFrames/RightsFrames-Termux
 gh attestation trusted-root > trusted_root.jsonl
 gh attestation verify "RightsFrames-Termux-$TAG.tar.gz" -R cloydRightsFrames/RightsFrames-Termux \

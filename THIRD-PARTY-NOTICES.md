@@ -1,6 +1,6 @@
 # Third-party notices
 
-Reviewed 2026-12-29 for release 0.8.0. All rights in the material below stay with its owners,
+Reviewed 2026-12-31 for release 0.9.0. All rights in the material below stay with its owners,
 and none of them endorses RightsFrames. This is a record of a review by the project, not a
 legal clearance. `tests/test_licensing.py` fails when a locked package is missing here or
 declares another license than the one listed. RightsFrames' own licenses are in
