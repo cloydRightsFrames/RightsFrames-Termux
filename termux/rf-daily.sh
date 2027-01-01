@@ -56,8 +56,22 @@
 #  signed and could not push. Once the day is public, the run asks rf-backup catch-up for
 #  the backup that holds it, and with nothing to do itself, catch-up asks it the same for
 #  any other anchor: a phone lost before its newest public anchor is in a backup could not
-#  continue the record. Let Termux run in the background: Android asks during --install, or
-#  Android's settings, Apps, Termux, Battery, Unrestricted.
+#  continue the record.
+#
+#  The day is signed only while the network is there to time-stamp it at once. An anchor
+#  signed offline gets its time-stamps hours later, once the phone is online again, and the
+#  buyer check reports it as time-stamped late, for good. So a daily run that finds GitHub
+#  unreachable still checks the pins and the ledger, waits up to RF_DAILY_NET_WAIT seconds
+#  for the network when it runs by itself (cron, catch-up), and then stops without attesting
+#  or signing (exit 6): catch-up runs the day at the first half hour that GitHub answers.
+#  RF_DAILY_OFFLINE=sign signs offline as before. Each daily run is noted in runs.jsonl,
+#  and rf-daily status counts the scheduled runs that found no network: Android cuts a
+#  sleeping phone's network unless Termux may run in the background. Allow it: Android asks
+#  during --install, or Settings, Apps, Termux, Battery, Unrestricted (Samsung: also
+#  Settings, Battery, Background usage limits, Never sleeping apps). After a restart nothing
+#  runs until Termux is opened, so --install also writes ~/.termux/boot/rf-start-services,
+#  which the Termux:Boot app runs when the phone starts: it starts termux-services, crond
+#  with them.
 #
 #  Anyone can check the published record: python3 tools/rf_buyer_check.py
 #  (Windows: tools\rf-buyer-check.ps1).
@@ -73,6 +87,10 @@
 #    RF_DAILY_RETRY_DELAYS   seconds between pushes default "30 120 600"
 #    RF_DAILY_WAKE_LOCK      keep the phone awake   default on; off (a line of its own above
 #                                                   the job in crontab -e): leave the lock alone
+#    RF_DAILY_OFFLINE        with GitHub unreachable default wait: sign nothing, and catch-up
+#                                                   runs the day once online; sign: sign anyway
+#    RF_DAILY_NET_WAIT       seconds a run by itself default 300 (cron and catch-up only;
+#                            waits for the network  0: do not wait)
 #    RF_TSA_URLS             time-stamp services    default "http://timestamp.digicert.com
 #                                                   https://timestamp.sectigo.com"; empty: off
 #    RF_ANCHOR_AUTO_REPAIR   repair a torn log      default on; off: stop and say so
@@ -86,9 +104,11 @@
 #  Exit codes: 0 done; 4 needs attention (pins or ledger refused, a failing
 #  attestation check, no time-stamp for the new anchor, or too few witness
 #  cosignatures once the witnesses list the log); 5 anchored and pinned on the
-#  phone but not pushed;
+#  phone but not pushed; 6 GitHub unreachable, nothing signed (catch-up runs the day
+#  once the phone is online);
 #  1 usage or setup error. A non-zero run also posts a Termux:API notification.
 #  Log: ~/.rightsframes/daily/rf-daily.log  Last run: ~/.rightsframes/daily/last-run.json
+#  Daily runs: ~/.rightsframes/daily/runs.jsonl (the last 200)
 # =============================================================================
 
 # Written for bash. Started by sh (dash on Termux), zsh or busybox, it would stop
@@ -110,7 +130,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-readonly RF_DAILY_VERSION="1.7.0"
+readonly RF_DAILY_VERSION="1.8.0"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly PINS_NAME="node-pins.jsonl"
 # Marks the cron and ~/.bashrc lines this script owns. Other tools also tag lines
@@ -147,6 +167,8 @@ RF_DAILY_SCHEDULE="${RF_DAILY_SCHEDULE:-}"
 RF_DAILY_WAKE_LOCK="${RF_DAILY_WAKE_LOCK:-on}"
 RF_DAILY_RETRY_DELAYS="${RF_DAILY_RETRY_DELAYS-30 120 600}"
 RF_DAILY_HOME="${RF_DAILY_HOME:-$HOME/.rightsframes/daily}"
+RF_DAILY_OFFLINE="${RF_DAILY_OFFLINE:-wait}"
+RF_DAILY_NET_WAIT="${RF_DAILY_NET_WAIT-300}"
 RF_TSA_URLS="${RF_TSA_URLS-http://timestamp.digicert.com https://timestamp.sectigo.com}"
 RF_TSA_ROOTS="${RF_TSA_ROOTS:-}"
 PYTHON="${PYTHON:-python3}"
@@ -154,6 +176,11 @@ LOG_FILE="$RF_DAILY_HOME/rf-daily.log"
 STATUS_FILE="$RF_DAILY_HOME/last-run.json"
 CRON_OUT="$RF_DAILY_HOME/cron.out"
 AWAKE_FILE="$RF_DAILY_HOME/awake"
+HISTORY_FILE="$RF_DAILY_HOME/runs.jsonl"
+# Termux:Boot runs the scripts in ~/.termux/boot when the phone starts.
+BOOT_DIR="$HOME/.termux/boot"
+BOOT_SCRIPT="$BOOT_DIR/rf-start-services"
+BOOT_MARK="$RF_DAILY_HOME/boot-ran"
 readonly MAX_LOG_BYTES=1048576
 readonly LOCK_WAIT=120
 # When catch-up steps in, in seconds: a day and five minutes after the last run, or two
@@ -182,6 +209,11 @@ WITNESSED=""
 LAST_ENDED=""
 MAKING_UP=""
 SIGNED=""
+# Who started this run: cron (the daily timer), catch-up, or manual (you, rf up, rf-kit).
+TRIGGER="manual"
+STARTED_AT=""
+# Whether GitHub answered when the run began: 1 or 0.
+ONLINE_AT_START=""
 declare -a ATTENTION=()
 
 # ---------------------------------------------------------------- output ---
@@ -221,6 +253,8 @@ if [[ $MODE == anchor ]]; then STATUS_FILE="$RF_DAILY_HOME/last-anchor.json"; fi
 [[ -z $RF_DAILY_SCHEDULE || $RF_DAILY_SCHEDULE =~ $CRON_FIELDS_RE ]] \
   || die "RF_DAILY_SCHEDULE must be five cron fields, e.g. \"17 3 * * *\""
 [[ $RF_DAILY_RETRY_DELAYS =~ ^[0-9\ ]*$ ]] || die "RF_DAILY_RETRY_DELAYS must be whole seconds separated by spaces"
+[[ $RF_DAILY_OFFLINE == wait || $RF_DAILY_OFFLINE == sign ]] || die "RF_DAILY_OFFLINE must be wait or sign"
+[[ $RF_DAILY_NET_WAIT =~ ^[0-9]{1,5}$ ]] || die "RF_DAILY_NET_WAIT must be whole seconds"
 declare -A tsa_seen=()
 for tsa_url in $RF_TSA_URLS; do
   [[ $tsa_url =~ ^https?://([a-z0-9.-]+)(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]] \
@@ -283,6 +317,7 @@ import json, os, sys
 path = sys.argv[1]
 ints = {'exit_code', 'anchor_seq', 'ledger_count', 'pins_local', 'pins_github', 'attestation_entry',
         'proofs', 'timestamps', 'revocation', 'checkpoints', 'witnessed_size'}
+bools = {'online'}
 data = {'schema': 'rf.daily-run.v1'}
 for arg in sys.argv[2:]:
     key, _, value = arg.partition('=')
@@ -290,6 +325,8 @@ for arg in sys.argv[2:]:
         data[key] = None
     elif key in ints and value.isdigit():
         data[key] = int(value)
+    elif key in bools and value in ('0', '1'):
+        data[key] = value == '1'
     elif key == 'attention':
         data[key] = [line for line in value.split('\n') if line]
     else:
@@ -300,6 +337,39 @@ with os.fdopen(fd, 'w', encoding='utf-8') as handle:
     json.dump(data, handle, indent=2, sort_keys=True)
     handle.write('\n')
 os.replace(tmp, path)
+# A daily run is also noted in the history that rf-daily status and rf read.
+history = os.environ.get('RF_DAILY_HISTORY')
+if history:
+    keep = ('started_at', 'finished_at', 'trigger', 'online', 'result', 'exit_code', 'anchor_seq')
+    try:
+        with open(history, encoding='utf-8') as handle:
+            lines = [raw.rstrip('\n') for raw in handle if raw.strip()]
+    except FileNotFoundError:
+        lines = []
+    lines = (lines + [json.dumps({key: data.get(key) for key in keep}, sort_keys=True)])[-200:]
+    tmp = history + '.tmp'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+        handle.write('\n'.join(lines) + '\n')
+    os.replace(tmp, history)
+PY
+)
+
+# The scheduled runs of the last 14 days: how many, how many found no network, the last such.
+PY_NIGHTS=$(cat <<'PY'
+import datetime as dt, json, sys
+now, runs = dt.datetime.now(dt.timezone.utc), []
+with open(sys.argv[1], encoding='utf-8') as handle:
+    for raw in handle:
+        try:
+            run = json.loads(raw)
+            started = dt.datetime.strptime(run['started_at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=dt.timezone.utc)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if run.get('trigger') == 'cron' and now - started <= dt.timedelta(days=14):
+            runs.append(run)
+dark = [run for run in runs if run.get('online') is False]
+print(len(runs), len(dark), dark[-1]['started_at'] if dark else '-')
 PY
 )
 
@@ -339,12 +409,16 @@ finish() {
     0) result="ok" ;;
     4) result="attention" ;;
     5) result="not_pushed" ;;
+    6) result="offline" ;;
     *) result="error" ;;
   esac
   ((${#ATTENTION[@]})) && attention="$(printf '%s\n' "${ATTENTION[@]}")"
+  local history=""
+  [[ $MODE != run ]] || history=$HISTORY_FILE
   if command -v "$PYTHON" >/dev/null 2>&1; then
-    "$PYTHON" -c "$PY_STATUS" "$STATUS_FILE" \
-      "version=$RF_DAILY_VERSION" "finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    RF_DAILY_HISTORY="$history" "$PYTHON" -c "$PY_STATUS" "$STATUS_FILE" \
+      "version=$RF_DAILY_VERSION" "started_at=$STARTED_AT" "finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      "trigger=$TRIGGER" "online=$ONLINE_AT_START" \
       "exit_code=$rc" "result=$result" "message=$message" "attention=$attention" \
       "branch=$RF_DAILY_BRANCH" "anchor_seq=$SEQ" "ledger_count=$LEDGER_COUNT" \
       "attestation=$ATTEST_SUMMARY" "attestation_entry=$ATTEST_ENTRY" \
@@ -500,6 +574,34 @@ fetch_published() {
   if [[ -n $REMOTE_TIP ]] && ! g cat-file -e "$REMOTE_TIP:$PINS_NAME" 2>/dev/null; then
     stop 4 "github" "$RF_DAILY_BRANCH has no $PINS_NAME; it was not written by rf-daily, so nothing is pushed over it"
   fi
+}
+
+# A phone that has just woken may need a minute for its network. Only a run that started
+# by itself waits: you see a run you started, and can start it again.
+wait_for_network() {
+  local waited=0 step=30
+  [[ $RF_DAILY_OFFLINE == wait && $TRIGGER != manual ]] || return 0
+  ((RF_DAILY_NET_WAIT > 0)) || return 0
+  ((RF_DAILY_NET_WAIT >= 60)) || step=$(((RF_DAILY_NET_WAIT + 1) / 2))
+  note "network" "GitHub unreachable: waiting up to ${RF_DAILY_NET_WAIT}s for the network"
+  while ((waited < RF_DAILY_NET_WAIT)); do
+    sleep "$step"
+    waited=$((waited + step))
+    if with_timeout 60 git -C "$RF_REPO_DIR" ls-remote -q origin HEAD >/dev/null 2>&1; then
+      ok "network" "back after ${waited}s"
+      fetch_published
+      return 0
+    fi
+  done
+}
+
+# Nothing is signed while no time-stamping authority can be asked: that anchor's time-stamps
+# would come hours later, and the public record would show it as time-stamped late for good.
+stop_offline() {
+  local at
+  at="$(date '+%H:%M')"
+  warn "offline" "GitHub unreachable at $at: nothing attested or signed; catch-up runs the day at the first half hour the phone is online"
+  finish 6 "no network at $at (phone time): nothing signed; catch-up runs the day once the phone is online"
 }
 
 # ------------------------------------------------------------ 2 pins file ---
@@ -954,6 +1056,7 @@ publish() {
 do_run() {
   local before
   acquire_lock
+  STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   before="$(broken_off)"
   rotate "$LOG_FILE"
   rotate "$CRON_OUT"
@@ -966,12 +1069,16 @@ do_run() {
   log "START rf-daily $RF_DAILY_VERSION $MODE data=$RF_DATA_DIR pins=$RF_PINS_FILE repo=$RF_REPO_DIR"
   check_setup
   fetch_published
+  ONLINE_AT_START=$ONLINE
+  if ((ONLINE == 0)) && [[ $MODE == run && -z $SIGNED ]]; then wait_for_network; fi
   check_pins
   repair_torn_anchor_log
   check_ledger
   if [[ -n $SIGNED ]]; then
     take_over_anchor
   else
+    # rf-daily anchor seals a recorded run at the moment it starts or ends, online or not.
+    if ((ONLINE == 0)) && [[ $MODE == run && $RF_DAILY_OFFLINE == wait ]]; then stop_offline; fi
     if [[ $MODE == run ]]; then run_attest; else note "attest" "left to the daily run"; fi
     anchor_and_pin
   fi
@@ -989,7 +1096,8 @@ do_run() {
 # -------------------------------------------------------------- catch-up ---
 # Whether the day is still to do. A run that published its anchor is good for a day. One that
 # broke off or failed is tried again after two hours: if its anchor is signed and pinned, all
-# that is left is to publish it (SIGNED), and an offline phone waits until GitHub answers.
+# that is left is to publish it (SIGNED), and an offline phone waits until GitHub answers. One
+# that found no network signed nothing, and the day is run as soon as GitHub answers.
 overdue() {
   local ended started now
   LAST_ENDED="$(last_run finished_at)"
@@ -999,6 +1107,11 @@ overdue() {
   started="$(broken_off)"
   [[ -z $started ]] || ((now - $(date -d "$started" +%s) > RETRY_AFTER)) || return 1
   MAKING_UP="the last run ended at $LAST_ENDED: making up for it now"
+  if [[ $(last_run result) == offline ]]; then
+    MAKING_UP="the run that ended at $LAST_ENDED had no network and signed nothing: running the day now"
+    with_timeout 60 git -C "$RF_REPO_DIR" ls-remote -q origin HEAD >/dev/null 2>&1
+    return
+  fi
   ((now - ended <= OVERDUE_AFTER)) || return 0
   if ((now - ended <= RETRY_AFTER)) || day_is_done; then return 1; fi
   [[ -n $(last_run anchor_seq) ]] || return 0
@@ -1041,6 +1154,64 @@ do_catch_up() {
 }
 
 # ---------------------------------------------------------------- status ---
+# How the scheduled runs of the last two weeks found the network.
+nights_status() {
+  local counts total dark last
+  [[ -f $HISTORY_FILE ]] || return 0
+  counts="$("$PYTHON" -c "$PY_NIGHTS" "$HISTORY_FILE" 2>/dev/null)" || return 0
+  read -r total dark last <<<"$counts"
+  if ((total == 0)); then
+    note "nights" "no scheduled run recorded in the last 14 days"
+  elif ((dark == 0)); then
+    ok "nights" "the last $total scheduled run(s) found the network"
+  else
+    warn "nights" "$dark of the last $total scheduled run(s) found no network (last at $last): Android cuts Termux off while the phone sleeps"
+    printf '             %s\n' "let Termux run in the background: Settings, Apps, Termux, Battery, Unrestricted" \
+      "Samsung: also Settings, Battery, Background usage limits, Never sleeping apps: add Termux"
+  fi
+}
+
+# Another script in ~/.termux/boot that starts the services, or crond itself.
+other_boot_script() {
+  local file
+  [[ -d $BOOT_DIR ]] || return 0
+  for file in "$BOOT_DIR"/*; do
+    [[ -f $file && $file != "$BOOT_SCRIPT" ]] || continue
+    if grep -qE 'start-services|runsvdir|crond' -- "$file" 2>/dev/null; then
+      printf '%s' "$file"
+      return 0
+    fi
+  done
+}
+
+# Whether crond starts when the phone does. The boot script leaves a mark each time it runs,
+# so a mark older than this start of the phone means that Termux:Boot did not run it.
+boot_status() {
+  local up="" started script_time mark_time=0 other
+  if [[ -f $BOOT_SCRIPT ]]; then
+    { read -r up _ </proc/uptime; } 2>/dev/null || true
+    if [[ ! $up =~ ^[0-9]+ ]]; then
+      ok "boot" "$(tilde "$BOOT_SCRIPT") (the Termux:Boot app runs it when the phone starts)"
+      return 0
+    fi
+    up=${BASH_REMATCH[0]}
+    started=$(($(date +%s) - 10#$up))
+    script_time="$(stat -c %Y -- "$BOOT_SCRIPT")"
+    [[ ! -f $BOOT_MARK ]] || mark_time="$(stat -c %Y -- "$BOOT_MARK")"
+    if ((mark_time >= started - 5)); then
+      ok "boot" "Termux:Boot started crond when the phone started"
+    elif ((script_time > started)); then
+      note "boot" "$(tilde "$BOOT_SCRIPT") runs from the next start of the phone, with the Termux:Boot app"
+    else
+      warn "boot" "$(tilde "$BOOT_SCRIPT") did not run when the phone started: install Termux:Boot from where Termux came from, and open it once"
+    fi
+  elif other="$(other_boot_script)" && [[ -n $other ]]; then
+    ok "boot" "$(tilde "$other") starts the services when the phone starts"
+  else
+    warn "boot" "after a restart nothing runs until Termux is opened; run: bash $(tilde "$SELF") --install"
+  fi
+}
+
 # This script's cron lines: the daily run, or with "catch-up" the line that asks for it.
 cron_line() {
   local lines
@@ -1065,6 +1236,8 @@ do_status() {
   if [[ -n $(cron_line catch-up) ]]; then ok "catch-up" "a night the phone sleeps through is made up once it wakes"
   elif [[ $schedule =~ $ONCE_A_DAY_RE ]]; then warn "catch-up" "a night the phone sleeps through is lost; run: bash $(tilde "$SELF") --install"; fi
   if pgrep -x crond >/dev/null 2>&1; then ok "crond" "running"; else warn "crond" "not running; run: sv-enable crond"; fi
+  nights_status
+  boot_status
   local tip=""
   tip="$(g rev-parse -q --verify "refs/remotes/origin/$RF_DAILY_BRANCH^{commit}" 2>/dev/null || true)"
   printf '  %-12s %s: %s pin(s)\n' "pins" "$(tilde "$RF_PINS_FILE")" "$(count_pins "$RF_PINS_FILE")"
@@ -1105,6 +1278,44 @@ start_crond() {
     return 0
   fi
   warn "crond" "not running; restart Termux, then run: sv-enable crond"
+}
+
+# With the Termux:Boot app, the phone starts termux-services, and crond with them, when it
+# starts, instead of when Termux is next opened. Another boot script that starts them is left
+# to do it, and a file of that name that this script did not write is left alone.
+install_boot_script() {
+  local start="$PREFIX/etc/profile.d/start-services.sh" other body tmp
+  if [[ ! -f $start ]]; then
+    note "boot" "termux-services is not installed: nothing to start when the phone starts"
+    return 0
+  fi
+  other="$(other_boot_script)"
+  if [[ -n $other ]]; then
+    ok "boot" "$(tilde "$other") starts the services when the phone starts"
+    return 0
+  fi
+  if [[ $start == *"'"* || $BOOT_MARK == *"'"* ]]; then
+    warn "boot" "a path contains a quote: no boot script written"
+    return 0
+  fi
+  if [[ -f $BOOT_SCRIPT ]] && ! grep -qF -- "$CRON_TAG" "$BOOT_SCRIPT"; then
+    warn "boot" "$(tilde "$BOOT_SCRIPT") was not written by rf-daily: left alone"
+    return 0
+  fi
+  body="$(printf '%s\n' "#!$PREFIX/bin/sh" \
+    "$CRON_TAG: the Termux:Boot app runs this when the phone starts, so cron, and the" \
+    "# daily run with it, does not wait until Termux is opened. Written by rf-daily --install." \
+    "termux-wake-lock" \
+    "touch '$BOOT_MARK'" \
+    ". '$start'")"
+  if [[ ! -f $BOOT_SCRIPT || $(cat -- "$BOOT_SCRIPT") != "$body" ]]; then
+    mkdir -p -- "$BOOT_DIR"
+    tmp="$BOOT_SCRIPT.tmp.$$"
+    printf '%s\n' "$body" >"$tmp"
+    chmod 0700 -- "$tmp"
+    mv -f -- "$tmp" "$BOOT_SCRIPT"
+  fi
+  ok "boot" "$(tilde "$BOOT_SCRIPT"): the Termux:Boot app, once installed from where Termux came from and opened once, starts crond when the phone starts"
 }
 
 do_install() {
@@ -1158,10 +1369,11 @@ do_install() {
     note "cron" "kept ${kept:-0} other job(s); previous crontab saved to $(tilde "$backup")"
   fi
   start_crond
+  install_boot_script
   if command -v termux-wake-lock >/dev/null 2>&1; then
     # If Android still restricts Termux, taking the lock makes Android ask on the screen.
     keep_awake
-    note "battery" "if Android asks whether Termux may run in the background, allow it (its settings: Apps, Termux, Battery, Unrestricted)"
+    note "battery" "if Android asks whether Termux may run in the background, allow it (its settings: Apps, Termux, Battery, Unrestricted; Samsung: also Battery, Background usage limits, Never sleeping apps)"
   fi
 
   # Interactive rf-attest should check the same pins file the daily job keeps.
@@ -1176,6 +1388,11 @@ do_install() {
 
 # ------------------------------------------------------------------ main ---
 mkdir -p -- "$RF_DAILY_HOME"
+if [[ $MODE == catch-up ]]; then
+  TRIGGER="catch-up"
+elif [[ $MODE == run && /dev/fd/1 -ef $CRON_OUT ]]; then
+  TRIGGER="cron"
+fi
 case $MODE in
   install) do_install ;;
   status) do_status ;;

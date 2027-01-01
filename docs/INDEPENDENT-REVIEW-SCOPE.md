@@ -46,7 +46,7 @@ claims 1 to 13, phase 2 claims 14 to 19, phase 3 claims 20 to 27.
 | Witnessing | `core/rf_checkpoint.py`, `verifier/rf_witness.py` | ~1,730 | C2SP signed notes, checkpoints and cosignatures; the reference witness's state and its consistency checks; the checkpoint verifier | 2 |
 | Published-record check | `tools/rf_buyer_check.py` | ~1,540 | History, pins, proofs, time-stamps, witness checkpoints, lost-kit replacements and freshness of the `rf-node-pins` branch; the quantum posture and `--pq-only` | 2 |
 | Signature suite v6 | `verifier/rf_slhdsa.py`, `core/rf_keys.py` | ~910 | SLH-DSA (FIPS 205) against the standard and NIST's vectors; key roles, files and ids of both suites; the suite transition rules in the verifier | 2 |
-| Daily run | `termux/rf-daily.sh`, `tools/rf_pin_proofs.py`, `tools/rf_pin_anchor.py`, `tools/rf_timestamp_anchor.py` | ~1,950 | What makes a run stop; that it only ever adds to the published record; runs that break off, and catching up | 3 |
+| Daily run | `termux/rf-daily.sh`, `tools/rf_pin_proofs.py`, `tools/rf_pin_anchor.py`, `tools/rf_timestamp_anchor.py` | ~2,170 | What makes a run stop; that it only ever adds to the published record; runs that break off, and catching up | 3 |
 | Backups and recovery | `termux/rf-backup.sh` | ~540 | The sealed archive; what counts as proven; restoring an archive that is hostile, changed or old | 3 |
 | Kit custody | `termux/rf-kit.sh`, `tools/rf-kit.ps1` | ~1,680 | That no kit and no passphrase is lost, or left behind, between the phone, the PC and Google Drive | 3 |
 | Recorded runs | `tools/rf_oversight.py`, `termux/rf-oversight.sh` | ~710 | What a command can do to the record of its own run | 3 |

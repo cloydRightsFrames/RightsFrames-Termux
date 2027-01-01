@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_rf_daily import Phone  # noqa: E402
+from test_rf_daily import Phone, stamp  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 BASH = shutil.which('bash')
@@ -246,17 +246,22 @@ def test_dry_run_changes_nothing(node):
     assert node.git('rev-parse', 'HEAD') == before
 
 
-def test_github_unreachable_keeps_the_day_on_the_phone_with_exit_5(node):
+def test_github_unreachable_signs_nothing_unless_told_to_keep_the_day_on_the_phone(node):
     node.git('config', f'url.{node.tmp / "nowhere.git"}.insteadOf', 'https://github.com/cloydRightsFrames/RightsFrames-Termux.git')
     # The earlier insteadOf for the bare repository would win for a longer match; drop it.
     node.git('config', '--unset', f'url.{node.bare}.insteadOf')
     proc = node.rf('up', '--quiet')
-    assert proc.returncode == 5, proc.out
+    assert proc.returncode == 4, proc.out
     steps = node.steps()
     assert steps['sync'] == 'fail', 'the failed update is reported'
-    assert steps['anchor'] == 'warn'
+    assert steps['anchor'] == 'warn' and 'nothing signed' in proc.stdout
+    assert node.pin_seqs() == [1] and node.tip() is None
+    # Signing offline, as rf-daily did before 1.8.0: the day is kept on the phone, exit 5.
+    proc = node.rf('up', '--quiet', RF_DAILY_OFFLINE='sign')
+    assert proc.returncode == 5, proc.out
+    assert node.steps()['anchor'] == 'warn'
     assert 'not pushed' in proc.stdout or 'next run pushes' in proc.stdout
-    assert node.pins.exists() and node.tip() is None
+    assert node.pin_seqs() == [1, 2] and node.tip() is None
 
 
 def test_an_update_to_rf_itself_takes_over_the_rest_of_the_run(node):
@@ -421,6 +426,22 @@ def test_logs_and_dashboard_after_a_run(node):
     assert dash.returncode in (0, 4)
     strict = node.rf('status', '--strict')
     assert strict.returncode in (0, 4)
+
+
+def test_the_dashboard_counts_the_nights_the_phone_had_no_network(node):
+    daily = node.home / '.rightsframes' / 'daily'
+    daily.mkdir(parents=True, exist_ok=True)
+    (daily / 'last-run.json').write_text(json.dumps(
+        {'result': 'ok', 'finished_at': stamp(2), 'message': 'anchor #3 published', 'anchor_seq': 3}))
+    rows = (('cron', False, 20 * 24), ('cron', True, 48), ('cron', False, 24), ('catch-up', True, 20))
+    (daily / 'runs.jsonl').write_text(''.join(
+        json.dumps({'started_at': stamp(hours), 'trigger': trigger, 'online': found}) + '\n'
+        for trigger, found, hours in rows))
+    dash = node.rf()
+    (row,) = [line for line in dash.stdout.splitlines() if ' daily ' in line]
+    assert '1 of the last 2 nights without network' in row, dash.stdout
+    (daily / 'runs.jsonl').write_text(json.dumps({'started_at': stamp(24), 'trigger': 'cron', 'online': True}) + '\n')
+    assert 'without network' not in node.rf().stdout
 
 
 # ------------------------------------------------- an rf of the phone's own ---

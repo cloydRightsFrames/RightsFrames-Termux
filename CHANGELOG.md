@@ -7,6 +7,27 @@ every release is an annotated tag built, reproduced and attested by
 ## Unreleased
 
 ### Fixed
+- **The daily run no longer signs a day it cannot time-stamp at once** (rf-daily 1.8.0). Five
+  daily anchors since 17 December (#24, #35, #38, #40, #45) were signed at 03:17 while the phone
+  had no network (Android cuts a sleeping phone off unless Termux may run in the background), and
+  got their time-stamps when it was next online, up to 20 hours later. The buyer check reports them
+  as time-stamped late, and that stays in the public record. Now a
+  run that finds GitHub unreachable still checks the pins and the ledger, waits up to five minutes
+  for the network when cron or catch-up started it, and then stops without attesting or signing
+  (exit 6, `offline`). Catch-up runs the day at the first half hour that GitHub answers, not two
+  hours later. `RF_DAILY_OFFLINE=sign` signs offline as before; `rf-daily anchor`, which seals a
+  recorded run, still signs at once.
+- **You can see the nights Android cut the phone off.** Each daily run is noted in
+  `~/.rightsframes/daily/runs.jsonl`: who started it, whether GitHub answered, how it ended.
+  `rf-daily status` counts the scheduled runs of the last two weeks that found no network and says
+  which Android settings let Termux run in the background; the `rf` dashboard shows the count on its
+  daily line. `rf up` reports a run without network as needing attention, and `rf-kit` says that the
+  rotation goes out once the phone is online.
+- **crond starts when the phone starts.** After a restart nothing ran until Termux was opened.
+  `rf-daily --install` now writes `~/.termux/boot/rf-start-services`, which the Termux:Boot app runs
+  when the phone starts: it takes the wake lock and starts termux-services, crond with them. A boot
+  script that already starts them, or a file of that name that rf-daily did not write, is left alone.
+  `rf-daily status` says whether the script ran when the phone last started.
 - **A check that GitHub stopped at its time limit no longer ends the release command**
   (`scripts/cut_release.sh`). On the day of v0.8.0 two checks ran out of time on slow downloads,
   and the command stopped although nothing was wrong. Now it asks GitHub for one more try, says

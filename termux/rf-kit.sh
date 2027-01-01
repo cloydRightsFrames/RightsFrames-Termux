@@ -386,7 +386,9 @@ publish() {
   say "Publishing the rotation now (rf-daily), so it is time-stamped and pinned today..."
   local rc=0
   $PUBLISH || rc=$?
-  if ((rc == 0)); then say "rf-daily published it."; else say "rf-daily exit code $rc: the rotation is done, but send me its output."; fi
+  if ((rc == 0)); then say "rf-daily published it."
+  elif ((rc == 6)); then say "The phone is offline: the rotation is done, and rf-daily publishes it once the phone is online."
+  else say "rf-daily exit code $rc: the rotation is done, but send me its output."; fi
 }
 
 # confirm_again: the keys were changed within a day, so a yes is not enough. Two changes in a row

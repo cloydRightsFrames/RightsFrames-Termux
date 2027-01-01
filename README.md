@@ -646,9 +646,21 @@ next night too. That costs battery; a line `RF_DAILY_WAKE_LOCK=off` above the jo
 nothing until the last run is more than a day old, or failed two hours ago: then it runs the
 day, or publishes the anchor that the last run signed and could not push. With nothing to do
 itself, it asks `rf backup` the same. So a night the phone slept through, or a run that Android
-stopped half way, is made up once the phone is awake and Termux runs. Android decides
-whether Termux may run in the background. If it still restricts that, it asks during
-`--install`: allow it (or Settings, Apps, Termux, Battery, Unrestricted).
+stopped half way, is made up once the phone is awake and Termux runs.
+
+A day is signed only while the network is there to time-stamp it at once: an anchor signed
+offline would be time-stamped hours later, and the buyer check would report it as late for
+good. So a run that finds GitHub unreachable still checks the pins and the ledger, waits up to
+five minutes for the network if cron or catch-up started it (`RF_DAILY_NET_WAIT`), and then
+stops without attesting or signing (exit 6); catch-up runs the day at the first half hour that
+GitHub answers. `RF_DAILY_OFFLINE=sign` signs offline as before. `rf-daily status` counts the
+scheduled runs of the last two weeks that found no network: Android cuts a sleeping phone's
+network unless Termux may run in the background. If it still restricts that, it asks during
+`--install`: allow it (or Settings, Apps, Termux, Battery, Unrestricted; on Samsung also
+Settings, Battery, Background usage limits, Never sleeping apps). After a restart nothing runs
+until Termux is opened, so `--install` also writes `~/.termux/boot/rf-start-services`. With the
+Termux:Boot app, installed from where Termux came from and opened once, it starts
+termux-services, and crond with them, when the phone starts.
 
 Cron reads none of `~/.bashrc`, so the defaults match the node's layout:
 `~/rightsframes-data`, `~/.rightsframes/secrets/rf_key_passphrase`, sealed keys required,
@@ -659,11 +671,12 @@ that file in `~/.bashrc`, so interactive `rf-attest` checks the same pins.
     rf-daily                                                   # run now
     rf-daily anchor                                            # the same without the attestation (for rf oversight)
     rf-daily catch-up                                          # run now if the last run is overdue
-    rf-daily status                                            # last run, schedule, crond, pins, proofs, time-stamps
+    rf-daily status                                            # last run, schedule, crond, nights without network, boot, pins, proofs, time-stamps
 
 Exit codes: 0 done, 4 needs attention (pins or ledger refused, a proof that did not
 verify, no time-stamp for the new anchor, or an attestation failure), 5 anchored and
-pinned on the phone but not pushed, 1 usage or setup error. A non-zero run also posts a
+pinned on the phone but not pushed, 6 GitHub unreachable and nothing signed (catch-up runs
+the day once the phone is online), 1 usage or setup error. A non-zero run also posts a
 Termux:API notification.
 
 A repository ruleset that blocks force-pushes and deletion on `rf-node-pins` makes the

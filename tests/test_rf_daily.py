@@ -12,6 +12,7 @@ import contextlib
 import datetime as dt
 import json
 import os
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -216,6 +217,33 @@ def phone(tmp_path):
     return Phone(tmp_path)
 
 
+def offline(phone: Phone) -> None:
+    """GitHub stops answering: origin leads to a repository that is not there."""
+    phone.git('config', '--unset', f'url.{phone.bare}.insteadOf')
+    phone.git('config', f'url.{phone.tmp / "offline.git"}.insteadOf', GITHUB_URL)
+
+
+def online(phone: Phone) -> None:
+    phone.git('config', '--unset', f'url.{phone.tmp / "offline.git"}.insteadOf')
+    phone.git('config', f'url.{phone.bare}.insteadOf', GITHUB_URL)
+
+
+def cron(phone: Phone, *args: str, **env: str) -> tuple[int, str]:
+    """A run as cron starts it, its output appended to cron.out: the exit code and that output."""
+    cron_out = phone.daily / 'cron.out'
+    phone.daily.mkdir(parents=True, exist_ok=True)
+    before = len(cron_out.read_text()) if cron_out.exists() else 0
+    line = f'"$BASH" {shlex.quote(str(SCRIPT))} "$@" >>{shlex.quote(str(cron_out))} 2>&1'
+    proc = subprocess.run([BASH, '-c', line, 'cron', *args], cwd=phone.tmp, env={**phone.env, **env},
+                          text=True, capture_output=True, timeout=600)
+    return proc.returncode, cron_out.read_text()[before:] + proc.stdout + proc.stderr
+
+
+def history(phone: Phone) -> list[dict]:
+    path = phone.daily / 'runs.jsonl'
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
+
+
 def test_first_run_migrates_checkout_pins_anchors_and_creates_the_branch(phone):
     migrated = (phone.repo / 'pins' / 'node-pins.jsonl').read_bytes()
     proc = phone.run()
@@ -333,12 +361,74 @@ def test_a_torn_log_that_also_lost_a_pinned_anchor_is_still_refused(phone):
     assert len(phone.anchors()) == 1 and phone.tip() == tip
 
 
-def test_unreachable_github_keeps_the_pin_and_the_next_run_pushes_it(phone):
+def test_a_day_is_signed_only_online_and_catch_up_runs_it_once_the_phone_is(phone):
     assert phone.run().returncode == 0
     before = phone.tip()
-    phone.git('config', '--unset', f'url.{phone.bare}.insteadOf')
-    phone.git('config', f'url.{phone.tmp / "offline.git"}.insteadOf', GITHUB_URL)
+    offline(phone)
     proc = phone.run()
+    assert proc.returncode == 6, proc.out
+    assert 'GitHub unreachable' in proc.out and 'nothing attested or signed' in proc.out
+    assert 'waiting' not in proc.out, 'a run you started does not wait'
+    assert 'ledger' in proc.out, 'the pins and the ledger are still checked'
+    assert phone.pin_seqs() == [1, 2] and len(phone.anchors()) == 2, 'nothing signed'
+    assert phone.entry_types().count('node.attestation') == 1
+    status = phone.status()
+    assert (status['result'], status['exit_code'], status['online'], status['trigger']) == ('offline', 6, False, 'manual')
+    assert status['anchor_seq'] is None and status['started_at'] <= status['finished_at']
+    assert 'offline' in phone.notifications()
+    # Twice an hour catch-up asks GitHub, and does nothing until it answers, however long.
+    assert phone.run('catch-up').out == ''
+    phone.last_run(hours_ago=30)
+    assert phone.run('catch-up').out == '' and phone.pin_seqs() == [1, 2]
+
+    online(phone)
+    proc = phone.run('catch-up')
+    assert proc.returncode == 0, proc.out
+    assert 'had no network and signed nothing: running the day now' in proc.out
+    assert phone.pin_seqs() == [1, 2, 3] and phone.published() == phone.pins.read_bytes()
+    assert phone.parents(phone.tip()) == [before]
+    assert phone.entry_types().count('node.attestation') == 2, 'the whole day, attestation included'
+    assert [(run['trigger'], run['online'], run['result'], run['anchor_seq']) for run in history(phone)] == [
+        ('manual', True, 'ok', 2), ('manual', False, 'offline', None), ('catch-up', True, 'ok', 3)]
+    assert phone.run('catch-up').out == ''
+
+
+def test_a_scheduled_run_waits_for_the_network_then_signs_nothing(phone):
+    assert phone.run().returncode == 0
+    offline(phone)
+    phone.stub('sleep', 'echo "$@" >> "$HOME/slept"\n')  # no real waiting here
+    rc, out = cron(phone)
+    assert rc == 6, out
+    assert 'waiting up to 300s for the network' in out and 'nothing attested or signed' in out
+    assert (phone.home / 'slept').read_text().split() == ['30'] * 10
+    assert phone.pin_seqs() == [1, 2]
+    last = history(phone)[-1]
+    assert (last['trigger'], last['online'], last['result'], last['exit_code']) == ('cron', False, 'offline', 6)
+    (phone.home / 'slept').unlink()
+    rc, out = cron(phone, RF_DAILY_NET_WAIT='0')
+    assert rc == 6 and 'waiting' not in out and not (phone.home / 'slept').exists(), out
+
+
+def test_a_scheduled_run_signs_once_the_network_is_back(phone):
+    assert phone.run().returncode == 0
+    offline(phone)
+    # The network comes back while the run waits for it.
+    repo, gone, bare = (shlex.quote(str(p)) for p in (phone.repo, phone.tmp / 'offline.git', phone.bare))
+    phone.stub('sleep', f'git -C {repo} config --unset url.{gone}.insteadOf 2>/dev/null'
+                        f' && git -C {repo} config url.{bare}.insteadOf {GITHUB_URL}; exit 0\n')
+    rc, out = cron(phone, RF_DAILY_NET_WAIT='10')
+    assert rc == 0, out
+    assert 'waiting up to 10s for the network' in out and 'back after 5s' in out
+    assert phone.pin_seqs() == [1, 2, 3] and phone.published() == phone.pins.read_bytes()
+    last = history(phone)[-1]
+    assert (last['trigger'], last['online'], last['result']) == ('cron', False, 'ok'), 'offline when it began'
+
+
+def test_offline_signing_keeps_the_pin_and_the_next_run_pushes_it(phone):
+    assert phone.run().returncode == 0
+    before = phone.tip()
+    offline(phone)
+    proc = phone.run(RF_DAILY_OFFLINE='sign')
     assert proc.returncode == 5, proc.out
     assert 'GitHub unreachable' in proc.out
     assert phone.pin_seqs() == [1, 2, 3], 'the pin is kept on the phone'
@@ -346,8 +436,7 @@ def test_unreachable_github_keeps_the_pin_and_the_next_run_pushes_it(phone):
     assert phone.status()['result'] == 'not_pushed'
     assert 'not_pushed' in phone.notifications()
 
-    phone.git('config', '--unset', f'url.{phone.tmp / "offline.git"}.insteadOf')
-    phone.git('config', f'url.{phone.bare}.insteadOf', GITHUB_URL)
+    online(phone)
     proc = phone.run()
     assert proc.returncode == 0, proc.out
     assert phone.pin_seqs() == [1, 2, 3, 4]
@@ -447,6 +536,9 @@ def test_a_night_the_phone_slept_through_is_made_up_once(phone):
     (2.1, {'result': 'error', 'published_commit': None, 'anchor_seq': None}, True),
     (1.9, {'result': 'not_pushed', 'published_commit': None}, False),
     (2.1, {'result': 'not_pushed', 'published_commit': None}, True),
+    # No network, nothing signed: the day is run as soon as GitHub answers, as it does here.
+    (0.1, {'result': 'offline', 'published_commit': None, 'anchor_seq': None}, True),
+    (30, {'result': 'offline', 'published_commit': None, 'anchor_seq': None}, True),
 ])
 def test_catch_up_runs_the_day_only_when_it_is_overdue(phone, hours, last, due):
     phone.last_run(hours, **last)
@@ -462,7 +554,7 @@ def test_an_anchor_that_could_not_be_pushed_is_published_once_the_phone_is_onlin
     assert phone.run().returncode == 0
     away = phone.tmp / 'unreachable'
     phone.bare.rename(away)
-    assert phone.run().returncode == 5
+    assert phone.run(RF_DAILY_OFFLINE='sign').returncode == 5
     assert phone.pin_seqs() == [1, 2, 3]
     attested = {key: phone.status()[key] for key in ('attestation', 'attestation_entry')}
     assert all(attested.values())
@@ -709,12 +801,88 @@ def test_status_reports_the_last_run_and_schedule(phone):
     assert f'{BRANCH} ' in proc.out
 
 
+def test_status_counts_the_scheduled_runs_that_found_no_network(phone):
+    phone.daily.mkdir(parents=True)
+
+    def runs(*rows):
+        (phone.daily / 'runs.jsonl').write_text(''.join(
+            json.dumps({'started_at': started, 'trigger': trigger, 'online': found, 'result': 'ok'}) + '\n'
+            for trigger, found, started in rows) + 'not json\n')
+
+    # Two weeks and more ago, and runs that cron did not start, do not count.
+    last_dark = stamp(24)
+    runs(('cron', False, stamp(15 * 24)), ('cron', True, stamp(72)), ('cron', False, stamp(48)),
+         ('catch-up', True, stamp(47)), ('cron', False, last_dark), ('manual', False, stamp(2)))
+    out = phone.run('status').out
+    assert f'2 of the last 3 scheduled run(s) found no network (last at {last_dark})' in out
+    assert 'Settings, Apps, Termux, Battery, Unrestricted' in out and 'Never sleeping apps' in out
+    runs(('cron', False, stamp(15 * 24)), ('cron', True, stamp(48)), ('cron', True, stamp(24)))
+    out = phone.run('status').out
+    assert 'the last 2 scheduled run(s) found the network' in out and 'Unrestricted' not in out
+    runs(('cron', False, stamp(15 * 24)))
+    assert 'no scheduled run recorded in the last 14 days' in phone.run('status').out
+
+
+def uptime() -> float:
+    return float(Path('/proc/uptime').read_text().split()[0])
+
+
+@pytest.mark.skipif(not Path('/proc/uptime').is_file(), reason='needs /proc/uptime')
+def test_install_writes_a_boot_script_that_starts_crond_with_the_phone(phone):
+    proc = phone.run('--install')
+    assert 'termux-services is not installed' in proc.out
+    assert 'after a restart nothing runs until Termux is opened' in phone.run('status').out
+    start = phone.prefix / 'etc' / 'profile.d' / 'start-services.sh'
+    start.parent.mkdir(parents=True)
+    start.write_text('# termux-services\n')
+    proc = phone.run('--install')
+    assert proc.returncode == 0, proc.out
+    script = phone.home / '.termux' / 'boot' / 'rf-start-services'
+    lines = script.read_text().splitlines()
+    assert lines[0] == f'#!{phone.prefix}/bin/sh' and lines[1].startswith(f'{TAG}: ')
+    assert lines[3:] == ['termux-wake-lock', f"touch '{phone.daily}/boot-ran'", f". '{start}'"]
+    assert script.stat().st_mode & 0o777 == 0o700
+    assert 'runs from the next start of the phone' in phone.run('status').out
+    # The phone restarts and Termux:Boot runs it.
+    (phone.daily / 'boot-ran').touch()
+    assert 'Termux:Boot started crond when the phone started' in phone.run('status').out
+    # A start of the phone that it missed: Termux:Boot is not there.
+    before = int(time.time() - uptime()) - 600
+    for path in (script, phone.daily / 'boot-ran'):
+        os.utime(path, (before, before))
+    assert 'did not run when the phone started' in phone.run('status').out
+    # Installed again, it stays as it was.
+    assert phone.run('--install').returncode == 0
+    assert script.stat().st_mtime == before
+
+
+def test_install_leaves_other_boot_scripts_alone(phone):
+    start = phone.prefix / 'etc' / 'profile.d' / 'start-services.sh'
+    start.parent.mkdir(parents=True)
+    start.write_text('# termux-services\n')
+    boot = phone.home / '.termux' / 'boot'
+    boot.mkdir(parents=True)
+    mine = boot / 'rf-start-services'
+    mine.write_text('#!/bin/sh\necho mine\n')
+    proc = phone.run('--install')
+    assert proc.returncode == 0 and 'was not written by rf-daily: left alone' in proc.out, proc.out
+    assert mine.read_text() == '#!/bin/sh\necho mine\n'
+    mine.unlink()
+    (boot / 'start-sshd').write_text('#!/bin/sh\ntermux-wake-lock\n. $PREFIX/etc/profile.d/start-services.sh\n')
+    proc = phone.run('--install')
+    assert '~/.termux/boot/start-sshd starts the services when the phone starts' in proc.out, proc.out
+    assert not mine.exists()
+    assert '~/.termux/boot/start-sshd starts the services' in phone.run('status').out
+
+
 @pytest.mark.parametrize('env', [
     {'RF_DAILY_SCHEDULE': '* * *'},
     {'RF_DAILY_SCHEDULE': '17 3 * * * rm -rf ~'},
     {'RF_DAILY_BRANCH': '../main'},
     {'RF_DAILY_BRANCH': '-rf'},
     {'RF_DAILY_RETRY_DELAYS': '30;reboot'},
+    {'RF_DAILY_OFFLINE': 'maybe'},
+    {'RF_DAILY_NET_WAIT': '5m'},
     {'RF_TSA_URLS': 'file:///etc/passwd'},
     {'RF_TSA_URLS': 'http://timestamp.example/;reboot'},
     {'RF_TSA_URLS': 'http://a.example/one http://a.example/two'},
@@ -975,7 +1143,7 @@ def test_revocation_evidence_is_published_and_filled_in_by_later_runs(tmp_path):
         assert all(phone.timestamps()[name] == blob for name, blob in stamps.items())
         assert '3 OCSP/CRL record(s) kept' in proc.out
         message = phone.github('log', '-1', '--format=%B', phone.tip()).stdout.decode()
-        assert 'revocation: 3\n' in message and 'rf-daily 1.7.0\n' in message
+        assert 'revocation: 3\n' in message and 'rf-daily 1.8.0\n' in message
         assert phone.status()['revocation'] == 3
         assert 'revocation/SSSSSSSS-HOST.ocsp' in phone.github('show', f'{BRANCH}:README.md').stdout.decode()
         assert 'revocation   3 of them with revocation evidence' in phone.run('status').out
@@ -1110,7 +1278,7 @@ def test_witnesses_cosign_the_anchor_log_every_run_and_the_buyer_check_holds_the
     assert published == (phone.data / 'witnessed_checkpoint.txt').read_bytes()
     assert b'\n\xe2\x80\x94 witness.test/daily ' in published
     message = phone.github('log', '-1', '--format=%B', phone.tip()).stdout.decode()
-    assert 'checkpoints: 1\n' in message and 'rf-daily 1.7.0\n' in message
+    assert 'checkpoints: 1\n' in message and 'rf-daily 1.8.0\n' in message
     assert phone.status()['checkpoints'] == 1 and phone.status()['witnessed_size'] == 2
     readme = phone.github('show', f'{BRANCH}:README.md').stdout.decode()
     assert 'checkpoints/SSSSSSSS.checkpoint' in readme and '--witness VKEY' in readme

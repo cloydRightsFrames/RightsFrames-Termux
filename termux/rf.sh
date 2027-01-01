@@ -438,6 +438,15 @@ else:
         status, fix = 'warn', 'rf up'
     elif finished is None or now - finished > 30 * 3600:
         status, fix = 'warn', 'rf up'
+# The scheduled runs of the last 14 days that found no network: Android cut Termux off.
+nights = [row for row in jsonl(os.path.join(daily_home, 'runs.jsonl')) or []
+          if isinstance(row, dict) and row.get('trigger') == 'cron'
+          and (parse_time(row.get('started_at')) or 0) > now - 14 * 86400]
+dark = sum(1 for row in nights if row.get('online') is False)
+if dark:
+    parts.append(f'{dark} of the last {len(nights)} nights without network')
+    if status == 'ok':
+        status, fix = 'warn', 'rf daily status'
 if scheduled:
     parts.append(f'cron {":".join(f"{int(v):02d}" if v.isdigit() else v for v in scheduled[1::-1])}')
     if not crond:
@@ -722,6 +731,7 @@ step_anchor() {
       0) record_step anchor ok "${message:-anchor published}" "$((SECONDS - t0))" ;;
       4) record_step anchor warn "${message:-needs attention}" "$((SECONDS - t0))" ;;
       5) record_step anchor warn "${message:-anchored and pinned on the phone, not pushed}; the next run pushes it" "$((SECONDS - t0))" ;;
+      6) record_step anchor warn "${message:-no network: nothing signed; catch-up runs the day once the phone is online}" "$((SECONDS - t0))" ;;
       *) record_step anchor fail "${message:-$(tool_failure "$rc")}" "$((SECONDS - t0))" ;;
     esac
     return 0
