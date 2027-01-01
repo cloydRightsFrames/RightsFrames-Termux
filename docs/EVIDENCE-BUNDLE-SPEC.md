@@ -295,7 +295,7 @@ entry is covered by what the caller holds: the newest pinned anchor or witnessed
 either the newest anchor. The digest can also be made without any program of ours:
 
 ```bash
-{ printf 'rf.private.v1\0'; printf "$(jq -r .salt disclosure.json | sed 's/../\\x&/g')"; jq -j .content disclosure.json; } | sha256sum
+{ printf 'rf.private.v1\0'; printf "$(jq -j .salt disclosure.json | sed 's/../\\x&/g')"; jq -j .content disclosure.json; } | sha256sum
 ```
 
 Once the operator has deleted the salt and the content, the ledger verifies as before, and the digest

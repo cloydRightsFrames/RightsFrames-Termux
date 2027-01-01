@@ -7,7 +7,7 @@
     "rf_cose.py": "bf94dfc0794e1ac685efb620a6f3468904a2e8a8d2020da9bf7a3c3daf691244",
     "rf_slhdsa.py": "158c8c9c4595da834cf74b77f56c6e87505b0204ebd4e333734fbea9302c58cc",
     "rf_timestamp.py": "52043f9550c640da8c966b5ca30aa3fa3ebc8bceacc25ef659a84cbc9c357929",
-    "rf_verify.py": "8588eea47d08809c0b32e614183eab5dfbbcd2bc741bb0ea80ad89e2ea1245e2",
+    "rf_verify.py": "a57486fba94492dcbfd5907eb1354c1a519e330fa63ac4298b0316560e6bb365",
     "rf_witness.py": "3d2d2e3f4ffcfcefa4f50b92267b0b6d0b64ab1d429a362e78a322d1df2a35a5",
     "tsa-roots.pem": "69c7a0fae841afffbcc040b97a7bd862f53fa6f3baaf8a991d0a60a95fdfc75a"
   }

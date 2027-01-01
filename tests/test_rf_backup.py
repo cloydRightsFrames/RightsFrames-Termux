@@ -19,7 +19,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT)]
 from core import rf_backup  # noqa: E402
-from test_rf_daily import BASH, Phone, stamp  # noqa: E402
+from test_rf_daily import BASH, GITHUB_URL, Phone, stamp  # noqa: E402
 
 SCRIPT = ROOT / 'termux' / 'rf-backup.sh'
 pytestmark = pytest.mark.skipif(
@@ -535,6 +535,39 @@ def test_an_anchor_stays_on_the_phone_while_no_backup_can_be_made(phone):
     proc = phone.run('catch-up')
     assert proc.returncode == 0 and phone.pin_seqs() == public(phone) == [1, 2, 3], proc.out
     assert held(phone) == [3] and proc.out.count('✖') == 0
+
+
+# What Termux's rclone 1.76.1 says on a phone without a network (tried there).
+NO_WAY_OUT = r"""
+cat >&2 <<'SAID'
+2027/01/01 23:01:23 CRITICAL: Failed to create file system for destination "gdrive:RightsFrames/": couldn't find root directory \
+ID: Get "https://www.googleapis.com/drive/v3/files/root?alt=json&fields=id&prettyPrint=false&supportsAllDrives=true": \
+dial tcp: lookup www.googleapis.com: no such host
+SAID
+exit 1
+""".replace('\\\n', '')
+
+
+def test_a_night_without_internet_is_called_that(phone):
+    """The backup goes first, so it is the one that finds no way out. A target at fault is still named."""
+    home = installed(phone, 'gdrive:RightsFrames')
+    phone.stub('rclone', NO_WAY_OUT)
+    proc = phone.run()
+    assert proc.returncode == 5 and 'once a backup holds it: gdrive:RightsFrames not backed up: ' in proc.out, proc.out
+    assert 'no such host' in proc.out and 'no internet' not in proc.out, 'GitHub answered: something else is wrong'
+
+    phone.git('config', '--unset', f'url.{phone.bare}.insteadOf')
+    phone.git('config', 'url.https://nobody.invalid/.insteadOf', GITHUB_URL)
+    phone.git('config', 'remote.origin.proxy', '')
+    proc = phone.run()
+    assert proc.returncode == 5 and phone.pin_seqs() == [1, 2, 3, 4] and public(phone) == [1, 2], proc.out
+    assert 'anchor #4 is signed and pinned, and is published once a backup holds it: this phone has no internet\n' in proc.out
+    assert 'this phone has no internet' in phone.run('status').out
+
+    take_the_card(phone)
+    (home / 'targets').write_text(f'{phone.card}\n')
+    proc = phone.run()
+    assert proc.returncode == 5 and 'is the card or drive in?' in proc.out and 'no internet' not in proc.out, proc.out
 
 
 @pytest.mark.parametrize('first, hours, code, last', [

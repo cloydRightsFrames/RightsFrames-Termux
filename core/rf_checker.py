@@ -8,6 +8,7 @@ Run as a program, this file makes one check of the node in RF_DATA_DIR and print
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -112,10 +113,8 @@ def _failed(reason: str) -> dict[str, Any]:
 def _bytes_to_read() -> int:
     total = 0
     for path in (_core.DB_PATH, _core.ANCHOR_PATH):
-        try:
+        with contextlib.suppress(OSError):
             total += path.stat().st_size
-        except OSError:
-            pass
     return total
 
 

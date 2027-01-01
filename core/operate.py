@@ -668,12 +668,12 @@ def _version() -> str:
 
 def _prepare(settings: Settings) -> None:
     """For this process and what it starts."""
-    import rf_telemetry
+    from rf_telemetry import set_up_logs
     os.umask(0o077)
     os.environ['LOGNAME'] = 'rightsframes-operator'  # who the ledger says has asked for an anchor
     os.environ['RF_SIGNING'] = 'on'  # should it have the settings of the server beside it
     os.environ.setdefault('RF_REQUIRE_SEALED_KEYS', '1')
-    rf_telemetry.set_up_logs(settings.log)
+    set_up_logs(settings.log)
     if settings.log == 'text':
         root = logging.getLogger()
         root.setLevel(logging.INFO)

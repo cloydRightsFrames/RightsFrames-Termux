@@ -1456,7 +1456,11 @@ def verify_bundle(path: str, pin_key_id: str | None = None,
     current = int(time.time()) if now is None else now
     disclosed = _read_disclosures(disclosures)
 
-    with contextlib.nullcontext(path) if hasattr(path, 'read') else _zip(open, path, 'rb') as handle:
+    try:
+        opened = contextlib.nullcontext(path) if hasattr(path, 'read') else open(path, 'rb')
+    except Exception as exc:
+        _fail(f'cannot read bundle: {type(exc).__name__}: {exc}')
+    with opened as handle:
         bundle = _Bundle(handle, MAX_MEMBER_BYTES if max_member_bytes is None else max_member_bytes)
         manifest = _verify_manifest(bundle)
         public_key, key_id = _load_public_key(bundle.read('signing_key.pub.pem'))

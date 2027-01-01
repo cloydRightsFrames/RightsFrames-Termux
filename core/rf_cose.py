@@ -177,7 +177,7 @@ def _append_roots(data_dir: Path, items: list[dict[str, Any]]) -> None:
         with path.open('r+b') as handle:
             handle.truncate(handle.seek(0, os.SEEK_END) - len(torn))
     _durable.append_lines(path, b''.join((json.dumps(item, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
-                                         for item in items), 0o600)
+                                         for item in items))
 
 
 def _verifier() -> Any:

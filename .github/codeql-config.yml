@@ -19,4 +19,10 @@ query-filters:
   - exclude:
       kind: "problem"
       precision: "low"
+  # A module of core/ is loaded as core.x, or as x by a program that has core/ on its path. These two
+  # rules of style take that for a module that imports itself.
+  - exclude:
+      id:
+        - py/cyclic-import
+        - py/import-own-module
 disable-default-queries: false

@@ -55,7 +55,7 @@ in [docs/VALIDATION.md](docs/VALIDATION.md). There has been no independent audit
   phone or after Android has stopped Termux. Until now both ended the runs until somebody opened
   Termux: 30 December 2026 has no anchor for that reason. `rf daily status` and the log name a
   restart as the reason. It needs the Termux:API app; `RF_DAILY_ALARM=off` leaves it alone.
-  A night without internet is now called that as well, instead of only a push that failed.
+  A night without internet is now called that as well, instead of only a push or a backup that failed.
 - **A next-key kit no longer needs a PC** (`rf kit`, [docs/CONTINUITY.md](docs/CONTINUITY.md#without-a-pc)). Type
   `n` after `rf kit send`, and the kit leaves the phone as one sealed file, through the phone's own
   Google Drive app. The phone deletes its copy once the same file has come back from there, byte for
@@ -91,6 +91,8 @@ in [docs/VALIDATION.md](docs/VALIDATION.md). There has been no independent audit
 - **Backups have a new format** (`rf.backup.v2`): sealed in pieces, so that a record of any size can be
   saved in little memory. The first one of each of the last 12 months is kept as well. Older backups
   can still be restored.
+- **A new anchor log or list of pins is for the node's user alone**, whatever the system's default is.
+  Files that are there keep their rights.
 - `verifier/` is now a copy of
   [rightsframes-verify](https://github.com/cloydRightsFrames/rightsframes-verify) 0.3.0.
 - **The papers say how many witnesses are enough: more than half.** With two of four, two histories could

@@ -155,7 +155,7 @@ def _blocks(handle: BinaryIO | gzip.GzipFile, size: int | None = None) -> Iterat
 def _create(path: Path) -> BinaryIO:
     """A new file, never another one that is there, for this user alone."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
-    return open(os.open(path, flags, 0o600), 'wb')
+    return os.fdopen(os.open(path, flags, 0o600), 'wb')
 
 
 def sha256_of(path: Path) -> str:
@@ -359,27 +359,26 @@ def snapshot(settings: Settings, temp: Path) -> Iterator[Snapshot]:
                 if name in big:
                     continue
                 try:
-                    handle = open(path, 'rb')  # noqa: SIM115 - closed with `opened`, or right below
+                    handle = open(path, 'rb')  # noqa: SIM115 - closed right below
                 except FileNotFoundError:
                     continue  # a log that was rotated away meanwhile
-                size = os.fstat(handle.fileno()).st_size
-                if handle.read(len(SQLITE_MAGIC)) == SQLITE_MAGIC:
-                    handle.close()
-                    live = opened.enter_context(contextlib.closing(sqlite3.connect(
-                        Path(path).as_uri() + '?mode=ro', uri=True, timeout=60, isolation_level=None)))
-                    live.execute('BEGIN')
-                    live.execute('SELECT COUNT(*) FROM sqlite_master').fetchone()
-                    databases[name] = live
-                elif size <= SMALL_BYTES and small + size <= SMALL_TOTAL_BYTES:
-                    handle.seek(0)
-                    data = handle.read()
-                    handle.close()
-                    files[name], small = _File(name, len(data), data), small + len(data)
-                elif handles < MAX_OPEN_FILES:
-                    files[name], handles = _File(name, size, opened.enter_context(handle)), handles + 1
-                else:
-                    handle.close()
-                    files[name] = _File(name, size, Path(path))
+                with handle:
+                    size = os.fstat(handle.fileno()).st_size
+                    if handle.read(len(SQLITE_MAGIC)) == SQLITE_MAGIC:
+                        live = opened.enter_context(contextlib.closing(sqlite3.connect(
+                            Path(path).as_uri() + '?mode=ro', uri=True, timeout=60, isolation_level=None)))
+                        live.execute('BEGIN')
+                        live.execute('SELECT COUNT(*) FROM sqlite_master').fetchone()
+                        databases[name] = live
+                    elif size <= SMALL_BYTES and small + size <= SMALL_TOTAL_BYTES:
+                        handle.seek(0)
+                        data = handle.read()
+                        files[name], small = _File(name, len(data), data), small + len(data)
+                    elif handles < MAX_OPEN_FILES:  # this very file, whatever takes its name meanwhile
+                        kept = opened.enter_context(os.fdopen(os.dup(handle.fileno()), 'rb'))
+                        files[name], handles = _File(name, size, kept), handles + 1
+                    else:
+                        files[name] = _File(name, size, Path(path))
         for number, (name, live) in enumerate(databases.items()):
             copy = temp / f'{number}.db'
             with contextlib.closing(sqlite3.connect(copy)) as target:
@@ -975,7 +974,8 @@ def _put_back(settings: Settings, root: Path, typed: bytes | None, tell: Tell) -
     if _is_new(data):
         if typed is not None and home is not None and not (keep := home / 'secrets' / 'rf_key_passphrase').exists():
             _durable.make_folder(keep.parent, 0o700)
-            _place(io.BytesIO(typed + b'\n'), keep)  # the node signs with it from now on
+            with _create(keep) as handle:  # the node signs with it from now on
+                handle.write(typed + b'\n')
             _durable.sync_file(keep)
             _durable.sync_folder(keep.parent)
             tell('ok', 'passphrase', f'it opened the backup: kept for this node in {keep} (mode 600)')

@@ -98,9 +98,8 @@ def main(argv: list[str] | None = None) -> int:
     if not os.environ.get('RF_DATA_DIR'):
         print('RF_DATA_DIR must be set', file=sys.stderr)
         return 2
-    sys.path.insert(0, str(ROOT / 'core'))
-    import rf_core
-    import rf_private
+    sys.path.insert(0, str(ROOT))
+    from core import rf_core, rf_private
 
     if not rf_core.DB_PATH.is_file():
         print(f'ERROR: there is no ledger at {rf_core.DB_PATH}', file=sys.stderr)

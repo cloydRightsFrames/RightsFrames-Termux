@@ -30,6 +30,7 @@ def _tls(certificate: str) -> ssl.SSLContext:
     """Trusts the certificate that the server is to have, whoever signed it, and no other. Its
     name is that of the server in the network, not 127.0.0.1, and does not matter here."""
     context = ssl.create_default_context(cafile=certificate)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.check_hostname = False
     context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
     return context

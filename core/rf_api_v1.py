@@ -175,11 +175,11 @@ def _throttle_fail(host: str) -> None:
             del _FAILURES[next(iter(_FAILURES))]  # the client quiet for longest
 
 
-def credential(authorization: str | None, x_api_key: str | None) -> str:
+def credential(authorization: str | None, token_header: str | None) -> str:
     """The credential a request presents: X-API-Key, else an Authorization header with the
     Bearer scheme, whose name is case-insensitive (RFC 9110 section 11.1). '' if none."""
-    if x_api_key and x_api_key.strip():
-        return x_api_key.strip()
+    if token_header and token_header.strip():
+        return token_header.strip()
     if authorization:
         scheme, _, value = authorization.strip().partition(' ')
         if scheme.lower() == 'bearer':
@@ -190,9 +190,9 @@ def credential(authorization: str | None, x_api_key: str | None) -> str:
 def require(scope: str) -> Callable[..., Awaitable[dict[str, Any]]]:
     async def dependency(request: Request,
                          authorization: str | None = Header(default=None),
-                         x_api_key: str | None = Header(default=None)) -> dict[str, Any]:
+                         token_header: str | None = Header(default=None, alias='x-api-key')) -> dict[str, Any]:
         host = request.client.host if request.client else 'unknown'
-        token = credential(authorization, x_api_key)
+        token = credential(authorization, token_header)
         # A token that was right before takes one look at its row, and is let through even while
         # its address is throttled, so that nobody can lock out a neighbour.
         principal = rf_auth.authenticate(token, only_known=True) if token else None
@@ -606,15 +606,15 @@ async def private_erase(body: EraseBody, principal: dict = Depends(require('priv
 async def entry_receipt(entry_id: int = PathParam(ge=1), anchor_seq: int | None = Query(None, ge=1),
                         principal: dict = Depends(require('ledger:read'))):
     """Single-entry inclusion receipt (rf.receipt.v1): proves one entry without the rest."""
+    number = min(entry_id, MAX_ID)
     try:
-        return JSONResponse(await PROOFS.run(rf_receipt.build_receipt, rf_core.DATA_DIR, min(entry_id, MAX_ID),
-                                             anchor_seq))
+        return JSONResponse(await PROOFS.run(rf_receipt.build_receipt, rf_core.DATA_DIR, number, anchor_seq))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except rf_receipt.ReceiptUnavailable as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, TypeError, OSError):
-        LOG.exception('no receipt for entry %d', entry_id)
+        LOG.exception('no receipt for entry %d', number)
         raise HTTPException(status_code=500,
                             detail='receipt self-check failed; verify ledger integrity') from None
 
@@ -625,14 +625,15 @@ async def entry_receipt(entry_id: int = PathParam(ge=1), anchor_seq: int | None 
 async def anchor_consistency(seq: int = PathParam(ge=1), to_seq: int | None = Query(None, ge=1),
                              principal: dict = Depends(require('ledger:read'))):
     """Append-only proof (rf.consistency.v1) from anchor `seq` to a later one; no entry disclosed."""
+    first = min(seq, MAX_ID)
     try:
-        return JSONResponse(await PROOFS.run(rf_consistency.build_consistency_proof, rf_core.DATA_DIR, seq, to_seq))
+        return JSONResponse(await PROOFS.run(rf_consistency.build_consistency_proof, rf_core.DATA_DIR, first, to_seq))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except rf_consistency.ConsistencyUnavailable as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, TypeError, OSError):
-        LOG.exception('no consistency proof from anchor %d', seq)
+        LOG.exception('no consistency proof from anchor %d', first)
         raise HTTPException(status_code=500,
                             detail='consistency self-check failed; verify ledger integrity') from None
 

@@ -728,6 +728,13 @@ backup_problem() {
           sub(/^(rf-backup:| *✖| *▲) */, "", line); gsub(/  +/, " ", line)
           print line != "" ? line : "unknown error" }'
 }
+# Whether git's words, or rclone's, mean that the phone is offline: no name is found, or there is no way out.
+offline() {
+  case $1 in
+    *"resolve host"* | *"Resolving timed out"* | *"is unreachable"* | *"dial tcp: lookup "*) return 0 ;;
+  esac
+  return 1
+}
 # How long the oldest anchor that is not public yet has waited, in seconds.
 waited() {
   local since
@@ -750,6 +757,8 @@ back_up_first() {
     return 0
   fi
   why="$(backup_problem "$out")"
+  # GitHub gave no answer either: then it is not the backup's target that is at fault.
+  if ((!ONLINE)) && offline "$why"; then why="this phone has no internet"; fi
   if ((rc == 3)); then
     why="no backup target is set up"
     if [[ $RF_BACKUP_FIRST != always ]]; then
@@ -1092,11 +1101,9 @@ publish() {
 # Why the push failed, from git's own words. Most often nothing is wrong but that the phone is offline.
 why_not() {
   local why
-  case $1 in
-    *"resolve host"* | *"Resolving timed out"* | *"is unreachable"*) printf 'this phone has no internet' ;;
-    *) why="$(sed -n '/^\(fatal\|error\|remote\): *[^ ]/{s/^[a-z]*: *//p;q}' <<<"$1")"
-      printf 'push to %s failed: %s (see %s)' "$RF_DAILY_BRANCH" "${why:0:160}" "$(tilde "$LOG_FILE")" ;;
-  esac
+  if offline "$1"; then printf 'this phone has no internet'; return 0; fi
+  why="$(sed -n '/^\(fatal\|error\|remote\): *[^ ]/{s/^[a-z]*: *//p;q}' <<<"$1")"
+  printf 'push to %s failed: %s (see %s)' "$RF_DAILY_BRANCH" "${why:0:160}" "$(tilde "$LOG_FILE")"
 }
 
 do_run() {

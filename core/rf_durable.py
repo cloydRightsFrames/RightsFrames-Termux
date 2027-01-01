@@ -113,12 +113,13 @@ def move_file(source: Path, place: Path) -> None:
         source.unlink()
 
 
-def write_file(path: Path, data: bytes, mode: int = 0o666) -> None:
-    """A whole file in the place of the one before: at any moment there is the one or the other."""
+def write_file(path: Path, data: bytes) -> None:
+    """A whole file, for this user alone, in the place of the one before: at any moment there is the
+    one or the other."""
     part = path.with_name(path.name + '.part')
     part.unlink(missing_ok=True)
     try:
-        with open(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _BINARY, mode), 'wb') as handle:
+        with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _BINARY, 0o600), 'wb') as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
@@ -134,13 +135,14 @@ def _beside(path: Path) -> Path:
     return path.with_name(path.name + '.append')
 
 
-def append_lines(path: Path, lines: bytes, mode: int = 0o666) -> None:
+def append_lines(path: Path, lines: bytes) -> None:
     """Add whole lines to a file that one program at a time adds to. Until the file has them, they
-    are kept beside it: finish_append() puts right whatever a power loss leaves of the file's end."""
+    are kept beside it: finish_append() puts right whatever a power loss leaves of the file's end.
+    A new file is for this user alone; one that is there keeps its rights."""
     size = path.stat().st_size if path.exists() else 0
-    write_file(_beside(path), b'%d\n' % size + lines, 0o600)
+    write_file(_beside(path), b'%d\n' % size + lines)
     try:
-        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | _BINARY, mode), 'ab') as handle:
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | _BINARY, 0o600), 'ab') as handle:
             handle.write(lines)
             handle.flush()
             os.fsync(handle.fileno())
@@ -167,7 +169,7 @@ def finish_append(path: Path) -> bool:
 
 def _put_end(path: Path, size: int, lines: bytes) -> None:
     """Make these lines what follows the first `size` bytes, which were on the disk before."""
-    with open(os.open(path, os.O_RDWR | os.O_CREAT | _BINARY, 0o600), 'r+b') as handle:
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | _BINARY, 0o600), 'r+b') as handle:
         if handle.seek(0, os.SEEK_END) < size:
             raise ValueError(f'{path} is shorter than it was: this is not what a power loss does')
         handle.seek(size)

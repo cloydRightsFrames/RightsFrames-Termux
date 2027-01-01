@@ -7,6 +7,7 @@ import stat
 import pytest
 
 from core import rf_core as rf
+from core import rf_durable
 
 
 posix_only = pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
@@ -44,6 +45,22 @@ def test_restrictive_creation(data_dir, monkeypatch):
     finally:
         os.umask(previous)
     assert set(observed) == {0o700}  # from its first moment on
+
+
+@posix_only
+def test_new_logs_are_for_this_user_alone(tmp_path):
+    """Whatever the umask says. One that is there keeps its rights."""
+    log, state = tmp_path / "anchors.jsonl", tmp_path / "state.json"
+    previous = os.umask(0)
+    try:
+        rf_durable.append_lines(log, b"one\n")
+        rf_durable.write_file(state, b"{}\n")
+        assert [stat.S_IMODE(path.stat().st_mode) for path in (log, state)] == [0o600, 0o600]
+        log.chmod(0o640)
+        rf_durable.append_lines(log, b"two\n")
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(log.stat().st_mode) == 0o640 and log.read_bytes() == b"one\ntwo\n"
 
 
 @posix_only
