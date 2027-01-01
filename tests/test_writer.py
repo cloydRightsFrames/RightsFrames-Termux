@@ -1,5 +1,6 @@
 """core/rf_writer.py: what waits together is committed together, and nobody hears of it before."""
 import contextlib
+import os
 import shutil
 import sqlite3
 import threading
@@ -206,6 +207,7 @@ def test_many_threads_write_a_sound_chain(writer):
     assert rf_core.verify_chain() == (True, 'verified 320 entries')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='Windows does not let anybody move a file that is open')
 def test_a_database_that_was_put_in_the_place_of_another_is_used(writer, tmp_path, monkeypatch):
     """A restore while the server runs: the old file must not go on being written to."""
     writer.run(_entry('old'))

@@ -252,6 +252,8 @@ On a Termux node the kit goes to a Windows PC over USB and from there to Google 
 phone deletes its copy only after the PC has compared both copies byte for byte with
 it, and `rf-kit check` warns every week if the kit the public record commits to goes
 missing from the PC ([docs/CONTINUITY.md](docs/CONTINUITY.md#keeping-the-kit-off-the-phone)).
+Without a PC, the phone's own apps take it to Google Drive and to a USB drive, and back
+([docs/CONTINUITY.md](docs/CONTINUITY.md#without-a-pc)).
 If the key passphrase may have been seen, `rf kit rekey` changes it right before a
 rotation, and `rf-kit retire` deletes the used kit's copies that the old one still opens.
 
@@ -264,8 +266,8 @@ keeps only the public key, and it verifies every signature the device returns be
 writing it. For ML-DSA it also sends the FIPS 204 external mu, for devices that sign
 one. Protocol and limits:
 [docs/EXTERNAL-SIGNERS.md](docs/EXTERNAL-SIGNERS.md). Every change is tested with a PKCS#11
-token in software (SoftHSM2, for the Ed25519 key); no hardware security module and no cloud key
-service has been tried yet.
+token in software (SoftHSM2, for the Ed25519 key). A key in the security chip of an Android phone
+was tried once, by hand; no hardware security module and no cloud key service has been tried yet.
 
 ## Signing Keys Sealed at Rest
 

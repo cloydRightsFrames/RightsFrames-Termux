@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -488,12 +489,15 @@ class Operator(Scene):
         __import__('rf_keyseal').ARGON2_DEFAULT = WEAK
         __import__('rf_core')
         point(root / 'node')
-        said = io.StringIO()
+        said, asked_to_stop = io.StringIO(), signal.getsignal(signal.SIGTERM)
         try:
             with contextlib.redirect_stdout(said):
                 code = operate.main(list(command))
         finally:
             logging.getLogger().handlers.clear()
+            # As it was: the service tidies up when it is asked to stop, and a process of the tests'
+            # pool that does so as well can miss that it is to end, which the pool waits for.
+            signal.signal(signal.SIGTERM, asked_to_stop)
         if code:
             raise AssertionError(f'{" ".join(command)}: exit {code}, {said.getvalue()[-600:]}')
         return code
@@ -575,6 +579,7 @@ class Oversight(Scene):
 
     def run(self, root, say):
         tool = self.tool(root)
+        tool.hide_from_command = lambda: None  # or strace sees what it does only as root; it changes no file
         for number in range(2):
             assert tool.run('bash', '022', 'no', f'run {number}', 'echo', 'what the run printed') == 0
             say('recorded', number)

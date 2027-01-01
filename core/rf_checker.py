@@ -75,7 +75,7 @@ class Checker:
             if reuse and now - last.ended < max(reuse, 9 * last.seconds):
                 return last
             wait = wait if last.seconds < wait else 0.0
-        return self._result(lambda result: result is not last if reuse else result.began >= now, wait) or last
+        return self._result(lambda result: result is not last and (reuse > 0 or result.began >= now), wait) or last
 
     def _result(self, wanted: Callable[[Result], bool], wait: float) -> Result | None:
         deadline = time.monotonic() + wait

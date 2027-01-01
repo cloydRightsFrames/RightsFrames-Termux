@@ -94,6 +94,7 @@ def _calls(trace: Path) -> Iterator[Call]:
                 files.append(whole.decode())
         plain = _TEXT.sub('', text)
         if plain.startswith('AT_FDCWD'):
+            assert files, f'strace may not look into the process {pid}: it hides itself, and strace does not run as root'
             where[pid] = files[0]
         elif name in ('chdir', 'fchdir'):
             where[pid] = os.path.join(where.get(pid, '/'), files[0] if files else texts[0].decode())

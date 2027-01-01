@@ -364,16 +364,27 @@ def test_unreachable_github_keeps_the_pin_and_the_next_run_pushes_it(phone):
     proc = phone.run()
     assert proc.returncode == 5, proc.out
     assert 'GitHub unreachable' in proc.out
+    assert re.search(r'push to rf-node-pins failed: .*offline\.git.* \(see ~/\.rightsframes/daily/rf-daily\.log\)', proc.out), proc.out
     assert phone.pin_seqs() == [1, 2, 3], 'the pin is kept on the phone'
     assert phone.tip() == before
     assert phone.status()['result'] == 'not_pushed'
     assert 'not_pushed' in phone.notifications()
 
+    # With no internet at all, that is what it says: nobody looks for a fault that there is not.
+    phone.git('config', '--unset', f'url.{phone.tmp / "offline.git"}.insteadOf')
+    phone.git('config', 'url.https://nobody.invalid/.insteadOf', GITHUB_URL)
+    phone.git('config', 'remote.origin.proxy', '')
+    proc = phone.run()
+    assert proc.returncode == 5 and 'this phone has no internet; pin #4 is kept on the phone' in proc.out, proc.out
+    assert 'this phone has no internet' in phone.run('status').out
+    phone.git('config', '--unset', 'url.https://nobody.invalid/.insteadOf')
+    phone.git('config', f'url.{phone.tmp / "offline.git"}.insteadOf', GITHUB_URL)
+
     phone.git('config', '--unset', f'url.{phone.tmp / "offline.git"}.insteadOf')
     phone.git('config', f'url.{phone.bare}.insteadOf', GITHUB_URL)
     proc = phone.run()
     assert proc.returncode == 0, proc.out
-    assert phone.pin_seqs() == [1, 2, 3, 4]
+    assert phone.pin_seqs() == [1, 2, 3, 4, 5]
     assert phone.published() == phone.pins.read_bytes()
     assert phone.parents(phone.tip()) == [before]
 
@@ -783,7 +794,8 @@ def termux_services(phone) -> Path:
 
 
 def ring(phone, **env: str) -> subprocess.CompletedProcess:
-    """Android runs the script as it is, in an environment of its own."""
+    """Android runs the script as it is, in an environment of its own, which names no TMPDIR."""
+    (phone.prefix / 'tmp').mkdir(exist_ok=True)  # as Termux has it: there is no /tmp on a phone
     kept = {name: phone.env[name] for name in phone.env
             if name.startswith(('GIT_', 'RF_', 'no_proxy', 'NO_PROXY'))}
     return subprocess.run([str(phone.daily / 'wake')], cwd='/', text=True, capture_output=True, timeout=600,
@@ -810,8 +822,8 @@ def test_android_itself_wakes_the_daily_run(phone):
     crond.unlink()
     phone.wake_log.unlink()
     published = phone.tip()
-    proc = ring(phone)
-    assert (proc.returncode, proc.stdout + proc.stderr) == (0, ''), 'what it says is in cron.out'
+    proc, said = ring(phone), (phone.daily / 'cron.out').read_text()
+    assert (proc.returncode, proc.stdout + proc.stderr) == (0, ''), said
     assert crond.exists(), "Termux's services run again"
     assert phone.status()['result'] == 'ok' and phone.tip() != published
     assert phone.wake_locks() >= 1, 'without the lock, Termux would end with the script'
@@ -819,10 +831,9 @@ def test_android_itself_wakes_the_daily_run(phone):
     assert anchored == 3
 
     # It rings every hour, and the day is done.
-    out = (phone.daily / 'cron.out').read_text()
     proc = ring(phone)
     assert proc.returncode == 0 and phone.status()['anchor_seq'] == anchored
-    assert (phone.daily / 'cron.out').read_text() == out, 'not a line every hour'
+    assert (phone.daily / 'cron.out').read_text() == said, 'not a line every hour'
     assert re.search(r'alarm +Android.s own, .*last rang: \d{4}-', phone.run('status').out)
 
     # Each day's run sets the alarm anew, since Android forgets it with a forced stop.

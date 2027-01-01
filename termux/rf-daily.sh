@@ -1032,7 +1032,7 @@ dir_entries() {
 count_entries() { if [[ -n $1 ]]; then printf '%s\n' "$1" | grep -c .; else printf '0'; fi; }
 
 publish() {
-  local blob readme tree remote_tree="" commit delay pushed=0 proofs stamps proofs_tree="" stamps_tree=""
+  local blob readme tree remote_tree="" commit delay pushed=0 said="" proofs stamps proofs_tree="" stamps_tree=""
   local checkpoints checkpoints_tree="" revocation revocation_tree=""
   blob="$(g hash-object -w -- "$RF_PINS_FILE")"
   readme="$(branch_readme | g hash-object -w --stdin)"
@@ -1075,19 +1075,28 @@ publish() {
       sleep "$delay"
     fi
     # A plain push: GitHub refuses anything but a fast-forward, and rf-daily never forces.
-    if gnet push -q origin "$commit:refs/heads/$RF_DAILY_BRANCH" >>"$LOG_FILE" 2>&1; then
-      pushed=1
-      break
-    fi
+    if said="$(gnet push -q origin "$commit:refs/heads/$RF_DAILY_BRANCH" 2>&1)"; then pushed=1; fi
+    [[ -z $said ]] || printf '%s\n' "$said" >>"$LOG_FILE"
+    ((pushed == 0)) || break
   done
   if ((pushed == 0)); then
     ATTENTION+=("pins not pushed to GitHub; the next run retries")
-    stop 5 "published" "push to $RF_DAILY_BRANCH failed (see $(tilde "$LOG_FILE")); pin #${SEQ:-?} is kept on the phone and goes out with the next run"
+    stop 5 "published" "$(why_not "$said"); pin #${SEQ:-?} is kept on the phone and goes out with the next run"
   fi
   g update-ref "refs/remotes/origin/$RF_DAILY_BRANCH" "$commit"
   PUBLISHED="$commit"
   PINS_GITHUB="$PINS_LOCAL"
   ok "published" "$RF_DAILY_BRANCH ${commit:0:12} ($PINS_LOCAL pin(s), $PROOFS_TOTAL proof(s), $STAMPS_TOTAL time-stamp(s), $CHECKPOINTS_TOTAL checkpoint(s), fast-forward)"
+}
+
+# Why the push failed, from git's own words. Most often nothing is wrong but that the phone is offline.
+why_not() {
+  local why
+  case $1 in
+    *"resolve host"* | *"Resolving timed out"* | *"is unreachable"*) printf 'this phone has no internet' ;;
+    *) why="$(sed -n '/^\(fatal\|error\|remote\): *[^ ]/{s/^[a-z]*: *//p;q}' <<<"$1")"
+      printf 'push to %s failed: %s (see %s)' "$RF_DAILY_BRANCH" "${why:0:160}" "$(tilde "$LOG_FILE")" ;;
+  esac
 }
 
 do_run() {

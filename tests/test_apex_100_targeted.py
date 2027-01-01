@@ -182,8 +182,10 @@ def test_rf_core_init_db_rolls_back_and_closes_on_failure(tmp_path, monkeypatch)
     assert conn.closed is True
 
 
-def test_rf_core_connect_closes_on_pragma_failure():
+def test_rf_core_connect_closes_on_pragma_failure(tmp_path, monkeypatch):
     from core import rf_core
+    monkeypatch.setattr(rf_core, 'DATA_DIR', tmp_path)
+    monkeypatch.setattr(rf_core, 'DB_PATH', tmp_path / 'ledger.db')
 
     class FakeConnection:
         def __init__(self):

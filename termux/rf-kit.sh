@@ -7,7 +7,8 @@
 #  ones in force are stolen. So it lives OFF the phone, in two places
 #  (docs/CONTINUITY.md): on the PC and in Google Drive. tools/rf-kit.ps1 is the PC's
 #  half. The two meet in the phone's Download folder, which the PC reaches over USB
-#  with adb.
+#  with adb. Without a PC, the phone's own apps take the kit to Google Drive and to a
+#  USB drive, and bring it back.
 #
 #  (rf kit ... runs the same commands.)
 #
@@ -16,9 +17,12 @@
 #                                          committed kit, put it in Download for the PC
 #                                          (rf-kit save), wait until the PC says it holds
 #                                          the same files on the PC and in Google Drive,
-#                                          then delete it from the phone
+#                                          then delete it from the phone. No PC: type n,
+#                                          and it leaves as one file, rf-kit-3.zip
 #    bash termux/rf-kit.sh take            take the kit the PC put in Download
-#                                          (rf-kit send) and check it
+#                                          (rf-kit send) and check it. No PC: the one that
+#                                          you downloaded from Google Drive, as one file,
+#                                          or the files of its folder (take rf-kit-3)
 #    bash termux/rf-kit.sh rotate          rotate the keys with the committed kit (a
 #                                          suite v5 node upgrades to v6), publish the
 #                                          rotation with rf-daily, then send the new kit
@@ -38,7 +42,10 @@
 #  A kit leaves the phone only when its private keys open with the key passphrase
 #  and match its public keys (rf_rotate_keys.py check-kit), only sealed, and only if
 #  it is the kit the record commits to. The phone deletes its copy only when the PC
-#  sends back the SHA-256 of every file it holds, and they all match.
+#  sends back the SHA-256 of every file it holds, and they all match; without a PC, only
+#  when the file that comes back from Google Drive is the same, and you say that a second
+#  place has it too. The login at Google Drive that rf backup uses never takes a kit there:
+#  it is on the phone, like the passphrase file, so whoever breaks in could open the kit.
 #
 #  In the Download folder, rf-kit-N.to-pc says the phone finished putting rf-kit-N
 #  there for the PC, rf-kit-N.to-phone that the PC finished putting it there for the
@@ -83,6 +90,7 @@ SENDING="$HOME/.rightsframes/rf-kit-sending"   # the kit a rotation made, until 
 REKEYED="$HOME/.rightsframes/rf-kit-rekeyed"   # the kit a passphrase change re-sealed, until it is used
 PYTHON="${PYTHON:-$(command -v python || command -v python3 || echo python)}"
 SEALED='BEGIN RF SEALED PRIVATE KEY'
+PC_HAS_IT='the PC and Google Drive hold the same files'
 if [[ -z ${RF_KEY_PASSPHRASE_FILE:-} && -z ${RF_KEY_PASSPHRASE:-} \
       && -r $HOME/.rightsframes/secrets/rf_key_passphrase ]]; then
   export RF_KEY_PASSPHRASE_FILE="$HOME/.rightsframes/secrets/rf_key_passphrase"
@@ -192,6 +200,23 @@ role_text() {
 unsealed_keys() {
   find "$1" -maxdepth 1 -type f -name '*.pem' ! -name '*.pub.pem' -exec grep -L -- "$SEALED" {} + 2>/dev/null
 }
+# one_file pack DIR FILE: a kit as one file. one_file unpack FILE DIR: back from it, or from the zip
+# that Google Drive makes of a kit's folder. Only the names that a kit has, and each of them once.
+one_file() {
+  "$PYTHON" -c 'import os, re, sys, zipfile
+what, source, target = sys.argv[1:]
+if what == "pack":
+    with zipfile.ZipFile(target, "w") as kit:
+        for name in sorted(os.listdir(source)):
+            kit.write(os.path.join(source, name), name)
+else:
+    with zipfile.ZipFile(source) as kit:
+        for entry in kit.infolist():
+            name = entry.filename.rpartition("/")[2]
+            if re.fullmatch(r"rf-next-key\.json|signing_key\w*(\.pub)?\.pem", name) and entry.file_size < 65536:
+                with open(os.path.join(target, name), "xb") as out:
+                    out.write(kit.read(entry))' "$@" 2>/dev/null
+}
 # receipt_ok DIR RECEIPT: the PC's receipt names every file of DIR, with its SHA-256.
 receipt_ok() {
   [[ -f $2 && -d $1 ]] || return 1
@@ -248,7 +273,7 @@ cmd_status() {
     found=1
     say "on phone ${d##*/} (${d}), commits to $(manifest_value "$d" next_key_digest | cut -c1-12)"
   done
-  ((found)) || say "on phone no kit (as it should be: kits live on the PC and in Google Drive)"
+  ((found)) || say "on phone no kit (as it should be: kits live off the phone, in two places)"
   if [[ -n ${RF_KEY_PASSPHRASE_FILE:-} && -e $RF_KEY_PASSPHRASE_FILE.new ]]; then
     say "passphrase a change of the key passphrase did not finish: run  bash termux/rf-kit.sh rekey"
   fi
@@ -261,12 +286,57 @@ cmd_status() {
 }
 
 # ---------------------------------------------------------------------- send ---
-finish_send() {  # finish_send NAME: the PC holds it; delete the phone's copies
-  local name=$1
+finish_send() {  # finish_send NAME WHERE: two places hold it; delete the phone's copies
+  local name=$1 file
+  while file="$(came_back "$name")"; do rm -f -- "$file" || break; done
   rm -rf -- "${HOME:?}/$name" "${SHARED:?}/$name" "$SHARED/$name.sha256" "$SHARED/$name.to-pc" \
-    "$SHARED/$name.to-phone"
+    "$SHARED/$name.to-phone" "$HOME/.rightsframes/$name.zip"
   if [[ -f $SENDING && $(cat "$SENDING") == "$name" ]]; then rm -f -- "$SENDING"; fi
-  say "$name is off the phone: the PC and Google Drive hold the same files."
+  say "$name is off the phone: $2."
+}
+came_back() {  # came_back NAME: the file in Download that is the same as the one that left without a PC
+  local file
+  for file in "$SHARED/$1"*.zip; do
+    cmp -s -- "$file" "$HOME/.rightsframes/$1.zip" && { say "$file"; return 0; }
+  done
+  return 1
+}
+
+# without_pc NAME: this phone's own apps take the kit to two places, as one file. The first place has
+# it once the same file came back from there.
+without_pc() {
+  local name=$1 file="$HOME/.rightsframes/$1.zip" waited=0 answer=
+  rm -rf -- "${SHARED:?}/$name" "$SHARED/$name.to-pc" "$file"
+  mkdir -p -- "${file%/*}" && one_file pack "$HOME/$name" "$file" \
+    || { rm -f -- "$file"; stop "could not write $file. Nothing was sent."; }
+  if ! came_back "$name" >/dev/null; then
+    say "1. A window opens: tap Drive, then Save."
+    termux-open --send "$file" 2>/dev/null || say "   No window? Take the file to Google Drive yourself: $file"
+    say "2. In the Google Drive app, tap the three dots next to $name.zip, then Download."
+    say "Waiting until it is back (Ctrl+C stops waiting; $name then stays on the phone)..."
+    until came_back "$name" >/dev/null; do
+      if ((waited >= WAIT_SECONDS)); then
+        say "$name.zip is not back yet: ~/$name stays on the phone. Run this again once it is in Download."
+        exit 3
+      fi
+      sleep 3; waited=$((waited + 3))
+    done
+  fi
+  say "OK: the file that came back is the same."
+  say "3. One place is not enough. Plug in a USB drive. In the app Files or My Files, copy $name.zip"
+  say "   from Download to it. Then type  done  and press Enter."
+  printf '> '
+  IFS= read -r answer || true
+  [[ $answer == 'done' ]] || stop "~/$name stays on the phone. Run this again once a second place has it."
+  finish_send "$name" "Google Drive gave back the same file, and you put it in a second place"
+}
+
+# pause: three seconds, or until a line is typed (ANSWER).
+pause() {
+  local rc=0
+  ANSWER=
+  IFS= read -r -t 3 ANSWER || rc=$?
+  ((rc == 0 || rc > 128)) || sleep 3  # nobody can type here
 }
 
 cmd_send() {
@@ -277,7 +347,7 @@ cmd_send() {
   if [[ ! -d $dir ]]; then
     stop "there is no ~/$name on this phone (bash termux/rf-kit.sh status shows what is here)"
   fi
-  if receipt_ok "$dir" "$receipt"; then finish_send "$name"; return 0; fi
+  if receipt_ok "$dir" "$receipt"; then finish_send "$name" "$PC_HAS_IT"; return 0; fi
   check_kit "$dir" || stop "~/$name is not a usable kit (above). Nothing was sent."
   case "$ROLE" in
     next|replacement) ;;
@@ -302,14 +372,16 @@ cmd_send() {
     || { rm -rf -- "$staged" "$SHARED/$name.to-pc"; stop "could not write to the Download folder. Nothing was sent."; }
   say "$name holds $(role_text). It is in the phone's Download folder now."
   say "On the PC, run:  rf-kit save"
+  say "No PC? Type  n  and press Enter."
   say "Waiting for the PC (Ctrl+C stops waiting; $name then stays on the phone)..."
   while ((waited < WAIT_SECONDS)); do
     if [[ -f $receipt ]]; then
-      if receipt_ok "$dir" "$receipt"; then finish_send "$name"; return 0; fi
+      if receipt_ok "$dir" "$receipt"; then finish_send "$name" "$PC_HAS_IT"; return 0; fi
       bad=$((bad + 1))
       ((bad >= 3)) && stop "the PC's confirmation ($receipt) does not match ~/$name: nothing was deleted. Send me this output."
     fi
-    sleep 3; waited=$((waited + 3))
+    pause; waited=$((waited + 3))
+    if [[ $ANSWER == [nN]* ]]; then without_pc "$name"; return; fi
     if ((waited >= next_note && waited < WAIT_SECONDS)); then
       say "still waiting for the PC ($((waited / 60)) min): run  rf-kit save  there"; next_note=$((next_note + 300))
     fi
@@ -320,13 +392,16 @@ cmd_send() {
 }
 
 # ---------------------------------------------------------------------- take ---
-# take_one STAGED: copy a kit from Download into ~ if it opens and is committed.
+# take_one NAME SOURCE...: copy a kit from Download into ~ if it opens and is committed. It is there
+# as a folder, as a zip, or as loose files.
 take_one() {
-  local src=$1 name=${1##*/} dst tmp
-  dst="$HOME/$name"
-  valid_name "$name" && [[ -f $src/rf-next-key.json ]] || return 1
+  local name=$1 dst="$HOME/$1" tmp; shift
   tmp="$(mktemp -d "$HOME/.rf-kit-take.XXXXXX")" || return 1
-  if ! cp -r -- "$src/." "$tmp/" || ! chmod 700 "$tmp" || ! chmod 600 "$tmp"/*; then
+  if ! case $1 in
+      *.zip) one_file unpack "$1" "$tmp" ;;
+      *.json) cp -- "$@" "$tmp/" ;;
+      *) cp -r -- "$1/." "$tmp/" ;;
+    esac || ! chmod 700 "$tmp" || ! chmod 600 "$tmp"/*; then
     rm -rf -- "$tmp"; say "could not copy $name out of the Download folder"; return 1
   fi
   if ! check_kit "$tmp"; then rm -rf -- "$tmp"; say "$name in the Download folder is not usable (above)"; return 1; fi
@@ -344,25 +419,39 @@ take_one() {
   else
     mv -- "$tmp" "$dst" || { rm -rf -- "$tmp"; return 1; }
   fi
-  rm -rf -- "$src" "$src.to-phone"
+  rm -rf -- "$1.to-phone" "$@"
   say "took $name into ~/$name: it holds $(role_text). Its copy in Download is deleted."
 }
-
-# take_any [NAME]: take the named kit, or any kit the PC finished sending (rf-kit-N.to-phone),
-# from Download. Never one this phone is sending to the PC (rf-kit-N.to-pc). A kit that was
-# not usable is tried again only once it changes.
+# try NAME SOURCE...: take_one, but a kit that was not usable is tried again only once it changes.
 declare -A TAKE_FAILED=()
+try() {
+  local sig
+  sig="$(find "${@:2}" "$2.to-phone" -maxdepth 1 -type f -printf '%f %s %T@\n' 2>/dev/null | sort | cksum)"
+  [[ ${TAKE_FAILED[$2]:-} != "$sig" ]] || return 1
+  take_one "$@" && return 0
+  TAKE_FAILED[$2]=$sig
+  return 1
+}
+
+# take_any [NAME]: take the named kit, or any kit the PC finished sending (rf-kit-N.to-phone), or any
+# that is one file, from Download. Never one this phone is sending to the PC (rf-kit-N.to-pc). With its
+# name also the files of its folder as Google Drive gives them back: loose, or in a zip of its own name.
 take_any() {
-  local d sig
-  for d in "$SHARED"/rf-kit-*; do
-    [[ -d $d && ! -e $d.to-pc ]] || continue
-    if [[ -n ${1:-} ]]; then [[ ${d##*/} == "$1" ]] || continue
-    else [[ -f $d.to-phone ]] || continue; fi
-    sig="$(find "$d" "$d.to-phone" -maxdepth 1 -type f -printf '%f %s %T@\n' 2>/dev/null | sort | cksum)"
-    [[ ${TAKE_FAILED[$d]:-} == "$sig" ]] && continue
-    take_one "$d" && return 0
-    TAKE_FAILED[$d]=$sig
+  local d name loose=()
+  for d in "$SHARED"/rf-kit-* ${1:+"$SHARED"/drive-download-*.zip}; do
+    name="${d##*/}"
+    if [[ -d $d ]]; then
+      [[ -f $d/rf-next-key.json && ! -e $d.to-pc && ( -n ${1:-} || -f $d.to-phone ) ]] || continue
+    elif [[ -f $d && $name =~ ^(rf-kit-[1-9][0-9]{0,5})([^0-9].*)?[.]zip$ ]]; then name="${BASH_REMATCH[1]}"
+    elif [[ -f $d && $name == drive-download-* ]]; then name=$1
+    else continue; fi
+    valid_name "$name" && [[ $name == "${1:-$name}" ]] || continue
+    try "$name" "$d" && return 0
   done
+  if [[ -n ${1:-} && -f $SHARED/rf-next-key.json ]]; then
+    for d in "$SHARED"/signing_key{,_mldsa65,_mldsa87,_slhdsa}{,.pub}.pem; do [[ ! -f $d ]] || loose+=("$d"); done
+    try "$1" "$SHARED/rf-next-key.json" "${loose[@]}" && return 0
+  fi
   return 1
 }
 
@@ -372,6 +461,11 @@ cmd_take() {
   need_shared
   take_any "$name" && return 0
   say "No usable kit in the phone's Download folder yet. On the PC, run:  rf-kit send${name:+ $name}"
+  say "No PC? Download the kit in the Google Drive app: one file, or all files of its folder."
+  if [[ -z $name && -f $SHARED/rf-next-key.json ]]; then
+    say "Files of a kit are in Download already. Take them with its name in Google Drive:"
+    say "bash termux/rf-kit.sh take rf-kit-N"
+  fi
   say "Waiting for it (Ctrl+C stops waiting)..."
   while ((waited < WAIT_SECONDS)); do
     sleep 3; waited=$((waited + 3))
@@ -423,7 +517,8 @@ drop_used_kit() {
   if [[ -f $REKEYED ]]; then
     rm -f -- "$REKEYED"
     say "The old passphrase still opens the copies of $1 on the PC and in Google Drive. On the PC, after"
-    say "rf-kit save, run  rf-kit retire: it deletes them, here and in Google Drive."
+    say "rf-kit save, run  rf-kit retire: it deletes them, here and in Google Drive. No PC? Delete $1 in"
+    say "Google Drive, from its bin too, and on your USB drive."
   fi
 }
 
@@ -438,6 +533,8 @@ committed_kit() {
   fi
   if [[ -z $KIT ]]; then
     say "The committed kit is not on the phone. On the PC, run:  rf-kit send"
+    say "No PC? Press Ctrl+C, download the kit in the Google Drive app, and take it by its name there:"
+    say "bash termux/rf-kit.sh take rf-kit-N . Then run this again."
     say "Waiting for it (Ctrl+C stops waiting)..."
     while [[ -z $KIT ]] && ((waited < WAIT_SECONDS)); do
       sleep 3; waited=$((waited + 3))

@@ -34,16 +34,16 @@ def _token_file(path: str | None) -> Iterator[int | None]:
     if path is None:
         yield None
         return
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    descriptor, holds_it = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600), False
     try:
         yield descriptor
         os.fsync(descriptor)
         rf_durable.sync_folder(Path(path).absolute().parent)
-    except BaseException:
-        os.unlink(path)
-        raise
+        holds_it = True
     finally:
         os.close(descriptor)
+        if not holds_it:
+            os.unlink(path)  # once it is closed: Windows deletes no open file
 
 
 def _hand_over(token: str, descriptor: int | None, path: str | None) -> None:

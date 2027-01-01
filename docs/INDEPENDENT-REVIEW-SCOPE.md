@@ -48,7 +48,7 @@ claims 1 to 13, phase 2 claims 14 to 19, phase 3 claims 20 to 30.
 | Signature suite v6 | `verifier/rf_slhdsa.py`, `core/rf_keys.py` | ~920 | SLH-DSA (FIPS 205) against the standard and NIST's vectors; key roles, files and ids of both suites; the suite transition rules in the verifier | 2 |
 | Daily run | `termux/rf-daily.sh`, `tools/rf_pin_proofs.py`, `tools/rf_pin_anchor.py`, `tools/rf_timestamp_anchor.py` | ~2,200 | What makes a run stop; that it only ever adds to the published record; runs that break off, and catching up | 3 |
 | Backups and recovery | `core/rf_backup.py`, `tools/rf_backup.py`, `termux/rf-backup.sh` | ~1,360 | The sealed archive; what counts as proven; restoring an archive that is hostile, changed or old | 3 |
-| Kit custody | `termux/rf-kit.sh`, `tools/rf-kit.ps1` | ~1,680 | That no kit and no passphrase is lost, or left behind, between the phone, the PC and Google Drive | 3 |
+| Kit custody | `termux/rf-kit.sh`, `tools/rf-kit.ps1` | ~1,780 | That no kit and no passphrase is lost, or left behind, between the phone, the PC and Google Drive, or without a PC | 3 |
 | Recorded runs | `tools/rf_oversight.py`, `termux/rf-oversight.sh` | ~730 | What a command can do to the record of its own run | 3 |
 | Node command, updates, upkeep | `termux/rf.sh`, `termux/rf-all.sh`, `termux/rf-sync.sh`, `termux/rf-attest.sh`, `termux/rf-reclaim.sh`, `termux/rf-pinnacle.sh` | ~5,100 | Updates from the pinned origin only, and forward only; nothing deleted that cannot be rebuilt; no secret on the screen, in a log or in a commit | 3 |
 | HTTP API | `core/app.py`, `core/rf_api_v1.py`, `core/rf_api_models.py`, `core/rf_writer.py`, `core/rf_checker.py`, `core/rf_telemetry.py`, `core/serve.py` | ~2,120 | Authentication, scopes, limits, idempotency, commits that several requests share; what logs and metrics say | 3 |
@@ -194,8 +194,9 @@ Each claim is falsifiable. A finding is any input that violates one.
     ledger that is behind the public pins is not anchored, so it cannot fork the record. With
     the next-key kit, the owner's rotation shuts out whoever holds the lost phone.
 23. **Kit custody.** The phone deletes a next-key kit only when the PC has sent back the
-    SHA-256 of every file it holds and they all match. A kit leaves the phone only sealed,
-    and only if it is the one the record commits to.
+    SHA-256 of every file it holds and they all match, or, without a PC, when the same file has
+    come back from Google Drive and the owner says that a second place has it. A kit leaves the
+    phone only sealed, and only if it is the one the record commits to.
 24. **Recorded runs.** Within the limits README.md states, a run that `rf oversight run`
     records cannot be taken out of the record, given another end than its own, or have its
     log changed, without `rf oversight verify` or the next anchor failing.

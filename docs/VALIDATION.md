@@ -31,7 +31,10 @@ The tests named here run on GitHub on every change. This project wrote them and 
 3. **A lost phone has been rehearsed, not survived.** The plan was played through on throwaway
    nodes and in an empty Termux, with stand-ins for the sign-ins at Google and GitHub.
 4. **No hardware security module and no cloud key service has been tried,** only a token in
-   software (claim 16).
+   software (claim 16), and once the security chip of an Android phone. There, on 1 January 2027,
+   the maintainer had a practice ledger move its Ed25519 key into the chip and sign an anchor with
+   it, which the verifier accepted; Google's certificates for the key say that secure hardware made
+   it. The program for that is not part of this repository, so nobody can repeat it from here yet.
 5. **One node, one maintainer.** Nobody else runs a node in public, nobody is known to run the
    server edition, and the two people who review changes besides the maintainer are close to them.
 6. **One loss still ends a record:** a public anchor that no backup holds. From v0.9.0 on, a node

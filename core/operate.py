@@ -682,6 +682,7 @@ def _prepare(settings: Settings) -> None:
 
 
 def _leave(_signal: int, _frame: Any) -> None:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # whoever asks again does not break off the tidying up
     raise SystemExit(143)  # and tidy up on the way out
 
 
@@ -742,6 +743,7 @@ def run(settings: Settings) -> int:
         if child.exitcode not in (0, 4, 5):
             _broke_off(settings, child.exitcode)
         stop.wait(max(1.0, min(LOOK_SECONDS, -_age(read_state(settings.data).get('next_look')))))
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # asked again on its way out, it still ends well
     return 0
 
 

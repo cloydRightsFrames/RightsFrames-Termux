@@ -25,6 +25,7 @@ from test_outside_backups import S3, SFTP, OpenSSH, Versity  # noqa: E402
 pytestmark = needs('git')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason="Git for Windows asks Windows whom to trust, not GIT_SSL_CAINFO")
 def test_the_record_goes_to_a_git_server_with_https_and_a_token(server, monkeypatch):  # noqa: F811
     there = GitOverHttps(server.tmp)
     server.bare = there.bare

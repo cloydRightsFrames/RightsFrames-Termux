@@ -89,7 +89,7 @@ Losing the phone that runs the node must not lose the record.
 |---|---|---|
 | Sealed signing keys and data directory | The node, plus a backup off the phone before each new anchor is published, each proven to restore (`rf backup`), and once a month fetched and restored as a test (`rf backup drill`) | Rebuilding the node on a new device |
 | Key passphrase | Off the phone, in two places | Opening the sealed keys and checkpoint key |
-| Next-key kit (`rf_rotate_keys.py prepare --kit`) | On the PC and in Google Drive, checked weekly (`rf-kit`, below), never on the phone | Rotating to new keys if the current ones are lost or stolen (`rotate --recovery`), without them. If the kit itself is lost, see below |
+| Next-key kit (`rf_rotate_keys.py prepare --kit`) | Off the phone, in two places: on the PC and in Google Drive, checked weekly (`rf-kit`, below), or [without a PC](#without-a-pc) in Google Drive and on a USB drive | Rotating to new keys if the current ones are lost or stolen (`rotate --recovery`), without them. If the kit itself is lost, see below |
 | Checkpoint key (`checkpoint_key.pem`, sealed) | The node, plus a copy next to the key kit | Continuing to submit to witnesses without asking each one to accept a new key |
 | `rf-node-pins` branch | GitHub, every clone, every buyer's mirror | The published record itself |
 | Repository | GitHub; source in every clone | Running the node and the verifier anywhere |
@@ -123,7 +123,8 @@ record, with the same keys, or with those of the kit if the old ones may have be
    ```
 
 4. **If it was stolen, change the keys**: `rf-kit send` on the PC, `rf kit rotate` on the
-   new phone, `rf-kit save` on the PC. The next-key kit was never on the phone, so a thief
+   new phone, `rf-kit save` on the PC. [Without a PC](#without-a-pc), the new phone takes the
+   kit from Google Drive. The next-key kit was never on the phone, so a thief
    cannot do this, and from that anchor on the old keys sign nothing that verifies. Anyone
    who checked the record before sees the rotation, and sees an anchor of the thief's fail.
 
@@ -178,6 +179,30 @@ Install on the PC (one line, then `rf-kit` works in every new window):
 ```
 iwr https://raw.githubusercontent.com/cloydRightsFrames/RightsFrames-Termux/main/tools/rf-kit.ps1 -OutFile $env:TEMP\rf-kit.ps1; powershell -ExecutionPolicy Bypass -File $env:TEMP\rf-kit.ps1 install
 ```
+
+### Without a PC
+
+The phone's own apps move the kit then, to Google Drive and to a USB drive.
+
+- **Away from the phone:** `rf kit send rf-kit-N`, then `n` and Enter. The kit becomes one file,
+  `rf-kit-N.zip`, and Android's share window opens: Drive, then Save. Download the file again in
+  the Google Drive app. Once the one in the Download folder is the same, byte for byte, the phone
+  asks for a second place: copy the file to a USB drive with the phone's file manager, then type
+  `done`. Only then the phone deletes its copies.
+- **Back to the phone:** download it in the Google Drive app, or copy it from the USB drive into
+  the Download folder, then `rf kit take`. A kit that a PC has saved is a folder in Google Drive:
+  select all its files there, download them, and give the kit's name, `rf kit take rf-kit-N`.
+- **Changing the keys or the passphrase:** `rf kit take` first. `rf kit rotate` and `rf kit rekey`
+  then go on as above, and the new kit leaves the phone in the same way.
+
+The login at Google Drive that `rf backup` uses never takes a kit there. It is on the phone, and so
+is the passphrase file: whoever breaks into the node could fetch the kit with the one and open it
+with the other.
+
+Without the PC, nothing looks after the two copies every week. Take the kit back once in a while:
+`rf kit take` says whether it still opens and is the one that the record commits to, and
+`rf kit send` takes it away again. The daily record check on GitHub's machines goes on as before, and
+mails the owner of the repository when the record stops growing.
 
 ## If the next-key kit is lost
 

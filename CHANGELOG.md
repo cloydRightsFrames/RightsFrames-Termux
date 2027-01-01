@@ -55,6 +55,12 @@ in [docs/VALIDATION.md](docs/VALIDATION.md). There has been no independent audit
   phone or after Android has stopped Termux. Until now both ended the runs until somebody opened
   Termux: 30 December 2026 has no anchor for that reason. `rf daily status` and the log name a
   restart as the reason. It needs the Termux:API app; `RF_DAILY_ALARM=off` leaves it alone.
+  A night without internet is now called that as well, instead of only a push that failed.
+- **A next-key kit no longer needs a PC** (`rf kit`, [docs/CONTINUITY.md](docs/CONTINUITY.md#without-a-pc)). Type
+  `n` after `rf kit send`, and the kit leaves the phone as one sealed file, through the phone's own
+  Google Drive app. The phone deletes its copy once the same file has come back from there, byte for
+  byte, and a second place has it too. `rf kit take` takes that file, or the files of a kit that a PC
+  has saved.
 - **More is proven, on every change.** The node is started in each of about 9,400 states that a power
   loss can leave (`tests/test_power_loss.py`). Porcupine, a checker that others wrote, looks for one
   order that explains every answer that twelve clients got while the server was killed three times.

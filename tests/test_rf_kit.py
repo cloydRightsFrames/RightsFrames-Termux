@@ -1,6 +1,7 @@
 """Kit custody: check-kit, the phone's termux/rf-kit.sh and the PC's tools/rf-kit.ps1.
 
-A next-key kit lives on the PC and in Google Drive, never on the phone (docs/CONTINUITY.md).
+A next-key kit lives off the phone, on the PC and in Google Drive, or without a PC in Google
+Drive and in a second place of the owner's choice (docs/CONTINUITY.md).
 check-kit runs in process against a real node. The phone's script runs with bash against a
 real node, and the PC's tool with Windows PowerShell 5.1 and PowerShell 7 (whichever exist)
 through a stand-in adb whose /sdcard is a folder here. The public record is written by the
@@ -594,6 +595,117 @@ def test_the_phone_changes_the_passphrase_only_with_a_kit_to_rotate_with(phone):
     assert not phone.passphrase.with_name('rf_key_passphrase.new').exists()
 
 
+# --------------------------------------------------------- without a PC ---
+def _apps(phone) -> tuple[Path, dict[str, str]]:
+    """This phone's own apps. What Termux's share window is given goes to Google Drive."""
+    drive, apps = phone.tmp / 'drive', phone.tmp / 'apps'
+    drive.mkdir()
+    apps.mkdir()
+    (apps / 'termux-open').write_text(f'#!{BASH}\n[ "$1" = --send ] && cp -- "$2" {drive}/part && mv {drive}/part {drive}/"${{2##*/}}"\n')
+    (apps / 'termux-open').chmod(0o755)
+    return drive, {'PATH': f'{apps}:{os.environ["PATH"]}'}
+
+
+def _zip(path: Path, files: dict[str, bytes]) -> Path:
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as made:
+        for name, data in files.items():
+            made.writestr(name, data)
+    return path
+
+
+@pq
+@phone_runs
+def test_without_a_pc_the_kit_leaves_once_google_drive_has_given_it_back(phone):
+    kit, (drive, apps) = phone.home / 'rf-kit-1', _apps(phone)
+    sums, sent = _sums(kit), drive / 'rf-kit-1.zip'
+    sending = phone.start('send', 'rf-kit-1', input='n\n', **apps)
+    _wait_for(sent.exists, what='the phone to open the share window')
+    assert sorted(os.listdir(phone.download)) == [], 'nothing waits for a PC any more'
+    with zipfile.ZipFile(sent) as made:
+        assert {name: hashlib.sha256(made.read(name)).hexdigest() for name in made.namelist()} == sums
+    back = phone.download / 'rf-kit-1 (1).zip'
+    back.write_bytes(sent.read_bytes()[:-1])  # half a download, or a damaged one
+    time.sleep(3.5)
+    assert kit.exists() and sending.poll() is None
+    back.write_bytes(sent.read_bytes())
+    out = sending.communicate(timeout=120)[0]  # nobody says that a second place has it
+    assert sending.returncode == 1 and 'the file that came back is the same' in out and 'stays on the phone' in out, out
+    assert _sums(kit) == sums and back.exists()
+    # Again: the file is back already, so no window opens.
+    sent.unlink()
+    result = phone.sh('send', 'rf-kit-1', input='n\ndone\n', **apps)
+    assert result.returncode == 0 and 'rf-kit-1 is off the phone: Google Drive gave back the same file' in result.stdout
+    assert not sent.exists() and not kit.exists() and sorted(os.listdir(phone.download)) == []
+    assert not list((phone.home / '.rightsframes').glob('*.zip'))
+
+
+@pq
+@phone_runs
+def test_without_a_pc_a_kit_comes_back_from_google_drive(phone):
+    kit = phone.home / 'rf-kit-1'
+    sums, files = _sums(kit), {path.name: path.read_bytes() for path in sorted(kit.iterdir())}
+    shutil.rmtree(kit)
+
+    def taken(*args: str) -> str:
+        result = phone.sh('take', *args, RF_KIT_WAIT_SECONDS='3')
+        assert result.returncode == 0 and 'took rf-kit-1 into ~/rf-kit-1: it holds the next keys' in result.stdout, result.stdout
+        assert _sums(kit) == sums and kit.stat().st_mode & 0o077 == 0
+        assert all(path.stat().st_mode & 0o077 == 0 for path in kit.iterdir())
+        shutil.rmtree(kit)
+        return result.stdout
+
+    # The one file that the phone sent, and the zip that Google Drive makes of a folder (here with more in it).
+    _zip(phone.download / 'rf-kit-1 (1).zip', files)
+    taken()
+    _zip(phone.download / 'rf-kit-1-20270101T220000Z-001.zip',
+         {f'rf-kit-1/{name}': data for name, data in files.items()} | {'../../evil.sh': b'x', 'rf-kit-1/desktop.ini': b'x'})
+    taken()
+    assert not list(phone.tmp.rglob('evil.sh')) and sorted(os.listdir(phone.download)) == []
+    # Several files at once have no name of the kit: loose, or in a zip. So it is asked for.
+    _zip(phone.download / 'drive-download-20270101T220000Z-001.zip', files)
+    taken('rf-kit-1')
+    for name, data in files.items():
+        (phone.download / name).write_bytes(data)
+    (phone.download / 'holiday.pem').write_bytes(b'mine')
+    result = phone.sh('take', RF_KIT_WAIT_SECONDS='3')
+    assert result.returncode == 3 and 'take rf-kit-N' in result.stdout and not kit.exists()
+    taken('rf-kit-1')
+    assert os.listdir(phone.download) == ['holiday.pem'], 'only the files of the kit are deleted'
+
+    # What is not the whole kit, or not only one, is not taken, and stays where it is.
+    one, other = list(files)[:3], list(files)[3:]
+    for bad in ({name: files[name] for name in one}, {name: b'x' + data for name, data in files.items()},
+                files | {f'rf-kit-1/{other[0]}': b'another one'}, {}):
+        bad_zip = _zip(phone.download / 'rf-kit-1.zip', bad)
+        result = phone.sh('take', RF_KIT_WAIT_SECONDS='3')
+        assert result.returncode == 3 and bad_zip.exists() and not kit.exists(), result.stdout
+    bad_zip.write_bytes(b'no zip at all')
+    assert phone.sh('take', RF_KIT_WAIT_SECONDS='3').returncode == 3
+    assert not list(phone.home.glob('.rf-kit-take*'))
+
+
+@pq
+@phone_runs
+def test_without_a_pc_the_phone_rotates_from_google_drive_to_google_drive(phone):
+    kit, (drive, apps) = phone.home / 'rf-kit-1', _apps(phone)
+    used = _manifest(kit)
+    _zip(phone.download / 'rf-kit-1.zip', {path.name: path.read_bytes() for path in kit.iterdir()})
+    shutil.rmtree(kit)
+    rotating = phone.start('rotate', '--yes', input='no PC\ndone\n', **apps)
+    sent = drive / 'rf-kit-2.zip'
+    _wait_for(sent.exists, timeout=300, what='the rotation and rf-kit-2')
+    shutil.copy(sent, phone.download)
+    out = rotating.communicate(timeout=180)[0]
+    assert rotating.returncode == 0 and 'Rotated: the node signs with suite v6 keys now' in out, out
+    assert 'rf-kit-2 is off the phone: Google Drive gave back the same file' in out
+    status = phone.rotate_keys('status')
+    assert status['key_id'] == used['key_id']
+    with zipfile.ZipFile(sent) as made:
+        assert json.loads(made.read('rf-next-key.json'))['next_key_digest'] == status['next_key_digest']
+    assert not list(phone.home.glob('rf-kit-*')) and sorted(os.listdir(phone.download)) == []
+    assert not (phone.home / '.rightsframes' / 'rf-kit-sending').exists()
+
+
 # -------------------------------------------------------------- the PC ---
 MOCK_ADB = r'''
 import hashlib, os, shutil, sys
@@ -819,13 +931,14 @@ class PC:
         shutil.rmtree(self.phone)
         self.phone.mkdir()
 
-    def drive_zip(self, kit: Path, drop: tuple = (), change: tuple = ()) -> Path:
-        """What the browser saves when Google Drive downloads a folder: a zip of it."""
-        part = self.downloads / f'{kit.name}-20261219T153000Z-001.zip.crdownload'
+    def drive_zip(self, kit: Path, drop: tuple = (), change: tuple = (), from_phone: bool = False) -> Path:
+        """What the browser saves when Google Drive downloads a folder: a zip of it. Or the file that a
+        phone without a PC has put there."""
+        part = self.downloads / (f'{kit.name}.zip.crdownload' if from_phone else f'{kit.name}-20261219T153000Z-001.zip.crdownload')
         with zipfile.ZipFile(part, 'w') as z:
             for f in sorted(kit.iterdir()):
                 if f.name not in drop:
-                    z.writestr(f'{kit.name}/{f.name}', f.read_bytes() + (b'x' if f.name in change else b''))
+                    z.writestr(f.name if from_phone else f'{kit.name}/{f.name}', f.read_bytes() + (b'x' if f.name in change else b''))
         return part.rename(part.with_name(part.name[:-len('.crdownload')]))
 
     def drive_folder(self, kit: Path) -> Path:
@@ -1010,6 +1123,12 @@ def test_the_pc_sends_the_committed_kit_restoring_it_from_google_drive_if_needed
     assert sorted(os.listdir(pc.downloads)) == []
     code, out = pc.run('check')
     assert code == 0, out
+    # It is gone from this PC, and a phone without a PC has put it in Google Drive, as one file.
+    shutil.rmtree(pc.keys / 'rf-kit-3')
+    pc.clear_phone()
+    code, out = pc.run('send', react={'click Download': lambda: pc.drive_zip(drive_copy, from_phone=True)})
+    assert code == 0 and 'Restored rf-kit-3 on this PC from Google Drive' in out, out
+    assert _sums(pc.keys / 'rf-kit-3') == _sums(drive_copy) == _sums(pc.phone / 'rf-kit-3')
     # The phone pulled out half way: nothing half-sent stays behind.
     pc.clear_phone()
     code, out = pc.run('send', RF_TEST_PUSH_FAIL='.to-phone')

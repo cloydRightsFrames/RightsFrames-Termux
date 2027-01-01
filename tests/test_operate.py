@@ -115,6 +115,12 @@ class Server:
         """The anchors at which the backups end."""
         return [int(name[-12:-4]) for name in sorted(os.listdir(self.backups))] if self.backups.is_dir() else []
 
+    def lose(self) -> None:
+        """The machine is gone, with all that the node had there."""
+        for path in self.data.rglob('*'):
+            path.chmod(0o700)  # git's objects are read-only, and Windows deletes no such file
+        shutil.rmtree(self.data)
+
     def types(self) -> list[str]:
         with contextlib.closing(sqlite3.connect(self.data / 'ledger.db')) as conn:
             return [row[0] for row in conn.execute('SELECT entry_type FROM ledger_entries ORDER BY id')]
@@ -411,7 +417,7 @@ def test_a_lost_node_is_restored_and_goes_on_with_its_record(server, capsys):
     server.write()
     assert server.round(DAY) == 0
     types = server.types()
-    shutil.rmtree(server.data)
+    server.lose()
     # The place where a new volume is mounted cannot be replaced by a folder, and is not quite empty.
     (server.data / 'lost+found').mkdir(parents=True)
     assert operate.restore(server.settings(), str(server.backups)) == 0, capsys.readouterr().out
@@ -427,7 +433,7 @@ def test_an_old_backup_is_restored_with_a_warning_and_signs_nothing(server, caps
     [old] = server.backups.iterdir()
     server.write()
     assert server.round(DAY) == 0
-    shutil.rmtree(server.data)
+    server.lose()
     assert operate.restore(server.settings(), str(old)) == 4
     assert 'ends 1 anchor(s) behind the public pins' in capsys.readouterr().out
     server.write()
@@ -458,7 +464,7 @@ def test_an_empty_data_directory_does_not_begin_a_new_record_where_one_was_lost(
     assert server.round() == 0
     assert prepare() == (0, f'ok   prepare     {server.data} holds a node\n')
     entries = server.types()
-    shutil.rmtree(server.data)
+    server.lose()
     code, said = prepare()
     assert code == 4 and '1 anchor(s) of a node are published' in said and 'RF_RESTORE_FROM' in said
     server.bare.rename(server.tmp / 'away')
@@ -680,16 +686,21 @@ def test_the_program_says_what_was_done_and_what_is_wrong(server):
     assert done.returncode == 2 and 'RF_BACKUP_TO is not set' in done.stdout and 'Traceback' not in done.stdout
 
 
-@pytest.mark.skipif(shutil.which('timeout') is None, reason='needs the timeout command')
+# Starts a program, and after some seconds asks it and what it has started to stop, again and again
+# until they have: systemd asks both, and some ask twice.
+STOP = 'set -m; n=$1; shift; "$@" & sleep "$n"; while kill -TERM -- "-$!" 2>/dev/null; do sleep 0.002; done; wait "$!"'
+
+
+@pytest.mark.skipif(os.name == 'nt' or shutil.which('bash') is None, reason='Windows asks no program to stop')
 def test_the_service_works_until_it_is_asked_to_stop(server):
-    done = command(server, 'run', before=('timeout', '--preserve-status', '-s', 'TERM', '12'))
+    done = command(server, 'run', before=('bash', '-c', STOP, 'stop', '12'))
     assert done.returncode == 0, done.stdout
     assert done.stdout.count('a round begins') == 1 and 'anchor #1 is public' in done.stdout, done.stdout
     assert not list((server.data / 'tmp').iterdir())
     # Asked to stop in the middle of a round, it tidies up and takes it up again the next time.
     server.live_in(server.tmp / 'new' / 'data')
     server.env['RF_PUBLISH_BRANCH'] = 'another'
-    done = command(server, 'run', before=('timeout', '--preserve-status', '-s', 'TERM', '1.2'))
+    done = command(server, 'run', before=('bash', '-c', STOP, 'stop', '1.2'))
     assert done.returncode == 0, done.stdout
     if (server.data / 'tmp').exists():
         assert not [path for path in (server.data / 'tmp').iterdir()]

@@ -53,7 +53,7 @@
 #    rf rotate|seal|witness|repair|pin [ARGS]  key rotation, key sealing,
 #                                          witnesses, anchor-log repair, pins
 #    rf kit status|send|take|rotate|passphrase|rekey  next-key kits kept OFF the phone,
-#                                          on the PC and in Google Drive (rf-kit.sh)
+#                                          in two places, with a PC or without (rf-kit.sh)
 #    rf oversight run|verify|list|show|close  test, scan and AI-agent runs that cannot
 #                                          disappear, nor their logs be edited, unnoticed
 #    rf logs [up|sync|daily|attest|pinnacle] [LINES]

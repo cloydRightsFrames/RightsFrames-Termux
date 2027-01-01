@@ -118,8 +118,9 @@ within 60 seconds is an error, and no anchor is written.
 - **Tested against a software token, not hardware.** CI (`PKCS#11 signer on
   SoftHSM2`) moves a ledger's Ed25519 key into a real PKCS#11 token (SoftHSM2) by a
   signed rotation, signs anchors there and has the independent verifier accept them.
-  No hardware HSM or cloud KMS has been tested yet, and ML-DSA and SLH-DSA over PKCS#11
-  are not supported yet. Test your wrapper against `tests/test_external_signer.py`
+  The same was done once by hand, on 1 January 2027, with a practice ledger and the security
+  chip of an Android phone. No hardware HSM or cloud KMS has been tested yet, and ML-DSA and
+  SLH-DSA over PKCS#11 are not supported yet. Test your wrapper against `tests/test_external_signer.py`
   before using it in production.
 - **Post-quantum support varies.** Check that your device supports ML-DSA-65 or
   ML-DSA-87 with a context string, or an external-mu mode, and SLH-DSA-SHA2-256s in pure
