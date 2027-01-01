@@ -38,7 +38,9 @@ body:
         - macOS
         - Windows
         - Android (Termux)
-        - Docker (core/docker-compose.yml)
+        - Docker, the API alone (core/docker-compose.yml)
+        - Docker Compose, the server edition (deploy/compose.yml)
+        - Kubernetes, the server edition (deploy/kubernetes.yml)
     validations:
       required: true
   - type: input

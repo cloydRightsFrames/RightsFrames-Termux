@@ -60,7 +60,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-readonly RF_ATTEST_VERSION="1.2.4"
+readonly RF_ATTEST_VERSION="1.2.5"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 readonly REPORT_SCHEMA="rf.node-attestation.v1"
 

@@ -22,8 +22,9 @@ jobs:
   outside:
     # RightsFrames against programs and libraries that others wrote: two witness programs, two
     # storage servers behind rclone, other implementations of COSE, Merkle trees and signatures,
-    # evidence, sealed keys and backups checked and opened without a line of its own code, and a
-    # fuzzer that holds the API to its contract.
+    # evidence, sealed keys and backups checked and opened without a line of its own code, a
+    # fuzzer that holds the API to its contract, and a checker (Porcupine) that looks for the one
+    # order that explains what many clients were told at the same time.
     name: Outside programs
     runs-on: ubuntu-24.04
     timeout-minutes: 20

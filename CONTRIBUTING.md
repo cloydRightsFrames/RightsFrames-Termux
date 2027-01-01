@@ -12,9 +12,10 @@ Python 3.12, 3.13, 3.14 or 3.15. Every install is hash-locked:
 
 ## Before opening a pull request
 
-    python -m pytest -q
-    python -m pip install --require-hashes -r .github/scripts/requirements-lint.txt
+    python tests/run_all.py    # every test file, several at a time; or: python -m pytest -q tests/test_...
+    python -m pip install --require-hashes -r .github/scripts/requirements-lint.txt -r .github/scripts/requirements-types.txt
     ruff check .
+    mypy
     python3 tools/verify_supply_chain_policy.py
 
 `tools/verify_supply_chain_policy.py` is the same gate CI runs. It fails if

@@ -91,7 +91,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-readonly RF_CLI_VERSION="1.1.0"
+readonly RF_CLI_VERSION="1.2.0"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 # rf-daily's cron line ends with this tag, and the one that makes up for a missed night with
 # this tag and "catch-up" (termux/rf-daily.sh, CRON_TAG and CATCH_UP_TAG).

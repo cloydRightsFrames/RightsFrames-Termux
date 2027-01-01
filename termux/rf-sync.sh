@@ -61,7 +61,7 @@ fi
 set -Eeuo pipefail
 umask 077
 
-readonly RF_SYNC_VERSION="1.1.3"
+readonly RF_SYNC_VERSION="1.1.4"
 readonly EXPECTED_REPO="cloydRightsFrames/RightsFrames-Termux"
 
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"

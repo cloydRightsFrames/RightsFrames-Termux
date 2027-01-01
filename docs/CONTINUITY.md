@@ -2,7 +2,8 @@
 
 RightsFrames has one maintainer. This page says what keeps working if that person
 stops, what stops, how a buyer protects themselves in advance, and what the maintainer
-keeps ready so the record can survive the loss of the node.
+keeps ready so the record can survive the loss of the node. Whoever runs a node of their own on a
+server finds the same for that one in [OPERATIONS.md](OPERATIONS.md#the-data-are-lost).
 
 ## What keeps working without the maintainer
 
