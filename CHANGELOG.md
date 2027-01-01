@@ -149,6 +149,8 @@ in [docs/VALIDATION.md](docs/VALIDATION.md). There has been no independent audit
   signatures of public proofs and of test files, and two made-up addresses, for keys: 11 finds in
   the last such run, no real key among them. There it now counts only a key that works, or one that
   could not be tried. In every new change, anything that looks like a key still fails the check.
+  Only Go's lists of public checksums (`go.sum`) are now left to the second program there, GitGuardian:
+  the first one, TruffleHog, takes a checksum beside the name "yunify" for a key of UnifyID.
 - **The buyer check says what to do in an unpacked release archive** (1.6.2). The record is on a
   branch of the repository, so the check needs a clone. It said only "not a git checkout"; now it
   gives the command that gets one.

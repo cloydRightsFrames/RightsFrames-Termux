@@ -188,8 +188,11 @@ jobs:
           path: ./
           # The weekly run reads the whole history. Its public proofs and made-up test values look
           # like keys, so there only a key that works, or that could not be tried, fails the check.
+          # Go's two lists of public checksums are left out: a checksum beside the name "yunify"
+          # passes for a key of UnifyID. GitGuardian, below, reads them too.
           extra_args: >-
             --debug
+            --exclude-globs=deploy/rclone/go.sum,tests/outside/go.sum
             ${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '--results=verified,unknown' || '' }}
       - uses: GitGuardian/ggshield-action@60b8b0ad58c307757756e0aa127e23170ef73c2f
         env:

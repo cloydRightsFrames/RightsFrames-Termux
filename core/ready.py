@@ -40,13 +40,11 @@ def problem(env: Mapping[str, str]) -> str | None:
     address = _address(env.get('RF_HOST', '').strip())
     port = int(env.get('RF_PORT', '').strip() or 8000)
     certificate = env.get('RF_TLS_CERT_FILE', '').strip()
-    if certificate:
-        connection: http.client.HTTPConnection = http.client.HTTPSConnection(
-            address, port, timeout=SECONDS, context=_tls(certificate))
-    else:
-        connection = http.client.HTTPConnection(address, port, timeout=SECONDS)
+    connection = http.client.HTTPConnection(address, port, timeout=SECONDS)
     try:
         connection.connect()
+        if certificate:
+            connection.sock = _tls(certificate).wrap_socket(connection.sock)
         if certificate and env.get('RF_TLS_CLIENT_CA_FILE', '').strip():
             return None  # it has shown its certificate; the rest is for clients that have one too
         connection.request('GET', '/readyz', headers={'Host': _name(env.get('RF_ALLOWED_HOSTS', ''))})
